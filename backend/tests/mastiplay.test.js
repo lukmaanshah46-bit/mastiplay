@@ -350,6 +350,10 @@ test('Separate Online Movies Search & Live TV Mode (Free + VIP) endpoints work c
     assert.equal(movRes.movies.some((m) => m.type === 'youtube'), true);
     assert.equal(movRes.movies.some((m) => m.type === 'mp4'), true);
 
+    const movHindi = await fetch(`${baseUrl}/api/videos/movies/search?q=action&lang=Hindi`).then((r) => r.json());
+    assert.equal(movHindi.language, 'Hindi');
+    assert.equal(movHindi.movies[0].language, 'Hindi');
+
     const tvMusic = await fetch(`${baseUrl}/api/videos/livetv?category=music`).then((r) => r.json());
     assert.equal(Array.isArray(tvMusic.channels), true);
     assert.equal(tvMusic.channels.some((c) => c.name.includes('9XM')), true);

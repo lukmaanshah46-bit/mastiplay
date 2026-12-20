@@ -74,6 +74,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isScreenSharing = false;
   bool _remoteScreenActive = false;
   String _currentMediaUrl = 'https://media.w3.org/2010/05/bunny/movie.mp4';
+  String _currentMovieTitle = '';
+  String _currentMoviePoster = '';
+  String _movieAudioLanguage = 'Auto';
+  bool _showPlayerControls = true;
+  String _screenFitMode = 'fit'; // half | fit | fill
+  Timer? _controlsHideTimer;
+  Timer? _progressSaveTimer;
 
   bool _micMuted = false;
   bool _speakerOn = true;
@@ -418,14 +425,86 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
   }
 
+  String _formatMs(int ms) {
+    final totalSec = (ms / 1000).floor().clamp(0, 86400);
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final s = totalSec % 60;
+    if (h > 0) return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  void _resetControlsAutoHide() {
+    _controlsHideTimer?.cancel();
+    if (!_videoModeEnabled) return;
+    _controlsHideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || !_videoModeEnabled) return;
+      final isShowingMedia = _youtubeMode || _liveTvMode || (_videoCtrl?.value.isInitialized == true);
+      if (isShowingMedia && _showPlayerControls) {
+        setState(() => _showPlayerControls = false);
+      }
+    });
+  }
+
+  void _togglePlayerControls() {
+    if (!_videoModeEnabled) return;
+    setState(() => _showPlayerControls = !_showPlayerControls);
+    if (_showPlayerControls) _resetControlsAutoHide();
+  }
+
+  void _cycleScreenFitMode() {
+    setState(() {
+      if (_screenFitMode == 'fit') {
+        _screenFitMode = 'fill';
+      } else if (_screenFitMode == 'fill') {
+        _screenFitMode = 'half';
+      } else {
+        _screenFitMode = 'fit';
+      }
+      _showPlayerControls = true;
+    });
+    _resetControlsAutoHide();
+    if (mounted) {
+      final label = _screenFitMode == 'fill'
+          ? 'Screen Adjust: Full Zoom Fill'
+          : (_screenFitMode == 'half' ? 'Screen Adjust: Half Screen' : 'Screen Adjust: Fit Screen');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(label), duration: const Duration(milliseconds: 1100)),
+      );
+    }
+  }
+
+  Future<void> _saveCurrentWatchProgress() async {
+    if (_audioPlayerMode) return;
+    final url = _youtubeMode ? _youtubeWebUrl : _currentMediaUrl;
+    if (url.trim().isEmpty) return;
+    final ctrl = _videoCtrl;
+    final posMs = (!_youtubeMode && ctrl != null && ctrl.value.isInitialized) ? ctrl.value.position.inMilliseconds : 0;
+    final durMs = (!_youtubeMode && ctrl != null && ctrl.value.isInitialized) ? ctrl.value.duration.inMilliseconds : 0;
+    final title = _currentMovieTitle.isNotEmpty
+        ? _currentMovieTitle
+        : (_liveTvMode && _liveTvChannelName.isNotEmpty ? 'LIVE TV: $_liveTvChannelName' : (_youtubeMode ? 'YouTube Video' : 'MastiPlay Cinema'));
+    await _app.recordMovieProgress(
+      title: title,
+      streamUrl: url,
+      posterUrl: _currentMoviePoster,
+      type: _youtubeMode ? 'youtube' : 'mp4',
+      positionMs: posMs,
+      durationMs: durMs,
+    );
+  }
+
   Future<void> _switchMovieSource(String newUrl, {bool isContentUri = false, bool audioOnly = false}) async {
+    await _saveCurrentWatchProgress();
     _currentMediaUrl = newUrl;
+    _progressSaveTimer?.cancel();
     if (mounted) {
       setState(() {
         _youtubeMode = false;
         _audioPlayerMode = audioOnly;
         _videoModeEnabled = !audioOnly;
         if (audioOnly) _liveTvMode = false;
+        _showPlayerControls = true;
         _videoBuffering = true;
         _videoError = null;
       });
@@ -450,6 +529,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       await nextCtrl.initialize().timeout(const Duration(seconds: 22));
       await nextCtrl.setVolume(_movieVolume);
       await oldCtrl?.dispose();
+      final savedMs = (!audioOnly && !_liveTvMode) ? _app.getSavedResumePositionMs(newUrl) : 0;
+      final totalMs = nextCtrl.value.duration.inMilliseconds;
+      final canResume = savedMs > 3000 && (totalMs == 0 || savedMs < totalMs - 4000);
+      if (canResume) {
+        await nextCtrl.seekTo(Duration(milliseconds: savedMs));
+      }
       if (mounted) {
         setState(() {
           _videoBuffering = false;
@@ -458,6 +543,19 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         if (_videoModeEnabled || _audioPlayerMode) {
           await nextCtrl.play();
           if (_audioPlayerMode) _audioDiscCtrl.repeat();
+          if (!audioOnly) {
+            _resetControlsAutoHide();
+            if (canResume && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Resumed playback from ${_formatMs(savedMs)}'),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+            await _saveCurrentWatchProgress();
+            _progressSaveTimer = Timer.periodic(const Duration(seconds: 4), (_) => _saveCurrentWatchProgress());
+          }
         }
       }
     } catch (e) {
@@ -650,6 +748,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _minimizeRoom() {
+    _saveCurrentWatchProgress();
+    _controlsHideTimer?.cancel();
+    _progressSaveTimer?.cancel();
     _minimizedOnExit = true;
     final ctrlToKeep = _videoCtrl;
     _videoCtrl = null; // Hand controller over so dispose() keeps video/audio running live!
@@ -672,6 +773,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _exitRoom() async {
+    await _saveCurrentWatchProgress();
+    _controlsHideTimer?.cancel();
+    _progressSaveTimer?.cancel();
     _minimizedOnExit = false;
     await _app.exitActiveRoom();
     if (mounted) Navigator.of(context).pop();
@@ -679,6 +783,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _saveCurrentWatchProgress();
+    _controlsHideTimer?.cancel();
+    _progressSaveTimer?.cancel();
     _previewTimer?.cancel();
     _micLevelTimer?.cancel();
     _micLevelNotifier.dispose();
@@ -941,218 +1048,289 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     final video = _videoCtrl;
     final height = _isFullscreen
         ? double.infinity
-        : (_isMiniPlayer ? 132.0 : 210.0);
+        : (_screenFitMode == 'half'
+            ? MediaQuery.of(context).size.height * 0.42
+            : (_isMiniPlayer ? 132.0 : 210.0));
 
     return SizedBox(
       height: _isFullscreen ? null : height,
       width: double.infinity,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Container(
-            color: Colors.black,
-            child: _isScreenSharing
-                ? RTCVideoView(_rt.screenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
-                : (_remoteScreenActive && _rt.hasRemoteScreen
-                    ? RTCVideoView(_rt.remoteScreenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
-                    : (_youtubeMode
-                        ? KeyedSubtree(
-                            key: ValueKey(_youtubeWebUrl),
-                            child: AndroidView(
-                              viewType: 'com.mastiplay/youtube_webview',
-                              creationParams: {'url': _youtubeWebUrl},
-                              creationParamsCodec: const StandardMessageCodec(),
-                            ),
-                          )
-                        : (video != null && video.value.isInitialized
-                            ? (_audioPlayerMode
-                                ? _buildOnlineAudioPlayerCard(app, theme, video)
-                                : Center(
-                                    child: AspectRatio(
-                                      aspectRatio: video.value.aspectRatio,
-                                      child: VideoPlayer(video),
-                                    ),
-                                  ))
-                            : (_videoBuffering
-                                ? const Center(child: CircularProgressIndicator())
-                                : _buildReadyMediaChooser(app, theme))))),
-          ),
-          Positioned(
-            top: 6,
-            left: 8,
-            right: 8,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: _liveTvMode ? Colors.redAccent.withValues(alpha: 0.85) : Colors.black54,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    _liveTvMode
-                        ? 'LIVE TV • ${_liveTvChannelName.isEmpty ? "Channel ${_liveTvIndex + 1}" : _liveTvChannelName}'
-                        : (_youtubeMode
-                            ? (_youtubeWebUrl.contains('youtube.com') ? 'YouTube • 480p Cap' : 'Web Cinema • Built-in')
-                            : (_previewUnlocked
-                                ? 'Full Access Unlocked'
-                                : 'Preview: ${_previewRemainingSec ~/ 60}:${(_previewRemainingSec % 60).toString().padLeft(2, '0')}')),
-                    style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_youtubeMode)
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: 'YouTube Home',
-                        icon: const Icon(Icons.home_rounded, color: Colors.white, size: 18),
-                        onPressed: () => app.native.ytGoHome(),
-                      ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: _isMiniPlayer ? 'Normal Player Size' : 'Mini Player Size',
-                      icon: Icon(_isMiniPlayer ? Icons.picture_in_picture_alt : Icons.branding_watermark, color: Colors.white, size: 18),
-                      onPressed: () => setState(() => _isMiniPlayer = !_isMiniPlayer),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Rotate Fullscreen',
-                      icon: Icon(Icons.screen_rotation, color: _isLandscape ? theme.accent : Colors.white, size: 18),
-                      onPressed: _rotateScreenToggle,
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
-                      icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
-                      onPressed: _toggleFullscreen,
-                    ),
-                    if (!_youtubeMode)
-                      PopupMenuButton<String>(
-                        initialValue: _selectedQuality,
-                        onSelected: (q) {
-                          setState(() => _selectedQuality = q);
-                          _rt.emitWithAck('media:action', {
-                            'roomId': widget.roomSummary.id,
-                            'action': 'quality',
-                            'quality': q,
-                          });
-                        },
-                        itemBuilder: (_) => _abrQualities.map((q) => PopupMenuItem(value: q, child: Text('Quality: $q'))).toList(),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(color: theme.primary.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(14)),
-                          child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: _togglePlayerControls,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(
+              color: Colors.black,
+              child: _isScreenSharing
+                  ? RTCVideoView(_rt.screenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
+                  : (_remoteScreenActive && _rt.hasRemoteScreen
+                      ? RTCVideoView(_rt.remoteScreenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
+                      : (_youtubeMode
+                          ? KeyedSubtree(
+                              key: ValueKey(_youtubeWebUrl),
+                              child: AndroidView(
+                                viewType: 'com.mastiplay/youtube_webview',
+                                creationParams: {'url': _youtubeWebUrl},
+                                creationParamsCodec: const StandardMessageCodec(),
+                              ),
+                            )
+                          : (video != null && video.value.isInitialized
+                              ? (_audioPlayerMode
+                                  ? _buildOnlineAudioPlayerCard(app, theme, video)
+                                  : (_screenFitMode == 'fill'
+                                      ? ClipRect(
+                                          child: FittedBox(
+                                            fit: BoxFit.cover,
+                                            child: SizedBox(
+                                              width: video.value.size.width > 0 ? video.value.size.width : 1280,
+                                              height: video.value.size.height > 0 ? video.value.size.height : 720,
+                                              child: VideoPlayer(video),
+                                            ),
+                                          ),
+                                        )
+                                      : Center(
+                                          child: AspectRatio(
+                                            aspectRatio: video.value.aspectRatio,
+                                            child: VideoPlayer(video),
+                                          ),
+                                        )))
+                              : (_videoBuffering
+                                  ? const Center(child: CircularProgressIndicator())
+                                  : _buildReadyMediaChooser(app, theme))))),
+            ),
+            Positioned(
+              top: 6,
+              left: 8,
+              right: 8,
+              child: AnimatedOpacity(
+                opacity: (_showPlayerControls || _videoError != null || _videoBuffering) ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                child: IgnorePointer(
+                  ignoring: !(_showPlayerControls || _videoError != null || _videoBuffering),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _liveTvMode ? Colors.redAccent.withValues(alpha: 0.85) : Colors.black54,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          _liveTvMode
+                              ? 'LIVE TV • ${_liveTvChannelName.isEmpty ? "Channel ${_liveTvIndex + 1}" : _liveTvChannelName}'
+                              : (_youtubeMode
+                                  ? (_youtubeWebUrl.contains('youtube.com') ? 'YouTube • 480p' : 'Web Cinema')
+                                  : (_previewUnlocked
+                                      ? 'Full Access'
+                                      : 'Preview: ${_previewRemainingSec ~/ 60}:${(_previewRemainingSec % 60).toString().padLeft(2, '0')}')),
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Select / Change Video',
-                      icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
-                      onPressed: () => _openShareSheet(app),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Exit Video Player',
-                      icon: const Icon(Icons.close_rounded, color: Colors.redAccent, size: 20),
-                      onPressed: () async {
-                        if (_isFullscreen) {
-                          await _toggleFullscreen();
-                        }
-                        if (_isScreenSharing) {
-                          await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
-                        }
-                        await _videoCtrl?.pause();
-                        if (mounted) {
-                          setState(() {
-                            _isScreenSharing = false;
-                            _youtubeMode = false;
-                            _liveTvMode = false;
-                            _audioPlayerMode = false;
-                            _videoModeEnabled = false;
-                          });
-                        }
-                      },
-                    ),
-                  ],
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_youtubeMode)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'YouTube Home',
+                              icon: const Icon(Icons.home_rounded, color: Colors.white, size: 18),
+                              onPressed: () {
+                                _resetControlsAutoHide();
+                                app.native.ytGoHome();
+                              },
+                            ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Audio Language ($_movieAudioLanguage)',
+                            icon: Icon(
+                              Icons.translate_rounded,
+                              color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
+                              size: 18,
+                            ),
+                            onPressed: () {
+                              _resetControlsAutoHide();
+                              _openMovieLanguageSheet(app);
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Adjust Screen (Half / Fit / Zoom Fill)',
+                            icon: Icon(
+                              Icons.aspect_ratio_rounded,
+                              color: _screenFitMode == 'fit' ? Colors.white : theme.accent,
+                              size: 18,
+                            ),
+                            onPressed: _cycleScreenFitMode,
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: _isMiniPlayer ? 'Normal Player Size' : 'Mini Player Size',
+                            icon: Icon(_isMiniPlayer ? Icons.picture_in_picture_alt : Icons.branding_watermark, color: Colors.white, size: 18),
+                            onPressed: () {
+                              setState(() => _isMiniPlayer = !_isMiniPlayer);
+                              _resetControlsAutoHide();
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Horizontal Landscape Fullscreen',
+                            icon: Icon(Icons.screen_rotation, color: _isLandscape ? theme.accent : Colors.white, size: 18),
+                            onPressed: _rotateScreenToggle,
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                            icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
+                            onPressed: _toggleFullscreen,
+                          ),
+                          if (!_youtubeMode)
+                            PopupMenuButton<String>(
+                              initialValue: _selectedQuality,
+                              onSelected: (q) {
+                                setState(() => _selectedQuality = q);
+                                _resetControlsAutoHide();
+                                _rt.emitWithAck('media:action', {
+                                  'roomId': widget.roomSummary.id,
+                                  'action': 'quality',
+                                  'quality': q,
+                                });
+                              },
+                              itemBuilder: (_) => _abrQualities.map((q) => PopupMenuItem(value: q, child: Text('Quality: $q'))).toList(),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(color: theme.primary.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(14)),
+                                child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
+                              ),
+                            ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Select / Change Video',
+                            icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
+                            onPressed: () {
+                              _resetControlsAutoHide();
+                              _openShareSheet(app);
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Exit Video Player',
+                            icon: const Icon(Icons.close_rounded, color: Colors.redAccent, size: 20),
+                            onPressed: () async {
+                              await _saveCurrentWatchProgress();
+                              _controlsHideTimer?.cancel();
+                              _progressSaveTimer?.cancel();
+                              if (_isFullscreen) {
+                                await _toggleFullscreen();
+                              }
+                              if (_isScreenSharing) {
+                                await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
+                              }
+                              await _videoCtrl?.pause();
+                              if (mounted) {
+                                setState(() {
+                                  _isScreenSharing = false;
+                                  _youtubeMode = false;
+                                  _liveTvMode = false;
+                                  _audioPlayerMode = false;
+                                  _videoModeEnabled = false;
+                                });
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-          if (!_youtubeMode && video != null && video.value.isInitialized)
-            Positioned(
-              bottom: 4,
-              left: 6,
-              right: 6,
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(video.value.isPlaying ? Icons.pause_circle : Icons.play_circle, color: Colors.white, size: 30),
-                    onPressed: () {
-                      final isPlaying = video.value.isPlaying;
-                      final pos = video.value.position.inMilliseconds;
-                      _rt.emitWithAck('media:action', {
-                        'roomId': widget.roomSummary.id,
-                        'action': isPlaying ? 'pause' : 'play',
-                        'positionMs': pos,
-                      });
-                      if (isPlaying) {
-                        video.pause();
-                      } else if (!_isPreviewLocked) {
-                        video.play();
-                      }
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.forward_10, color: Colors.white),
-                    onPressed: () {
-                      final next = video.value.position.inMilliseconds + 10000;
-                      video.seekTo(Duration(milliseconds: next));
-                      _rt.emitWithAck('media:action', {
-                        'roomId': widget.roomSummary.id,
-                        'action': 'seek',
-                        'positionMs': next,
-                      });
-                    },
-                  ),
-                  if (_liveTvMode && _liveTvChannels.isNotEmpty) ...[
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      icon: const Icon(Icons.skip_previous, size: 16),
-                      label: const Text('CH-', style: TextStyle(fontSize: 11)),
-                      onPressed: () {
-                        final prev = (_liveTvIndex - 1 + _liveTvChannels.length) % _liveTvChannels.length;
-                        _tuneLiveTvChannel(app, _liveTvChannels[prev], _liveTvChannels, prev);
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      icon: const Icon(Icons.skip_next, size: 16),
-                      label: const Text('CH+', style: TextStyle(fontSize: 11)),
-                      onPressed: () {
-                        final nextIdx = (_liveTvIndex + 1) % _liveTvChannels.length;
-                        _tuneLiveTvChannel(app, _liveTvChannels[nextIdx], _liveTvChannels, nextIdx);
-                      },
-                    ),
-                    IconButton(
-                      tooltip: 'All TV Channels',
-                      icon: const Icon(Icons.live_tv, color: Colors.amberAccent, size: 20),
-                      onPressed: () => _openLiveTvModeSheet(app),
-                    ),
-                  ],
-                  const Spacer(),
-                ],
               ),
             ),
+            if (!_youtubeMode && video != null && video.value.isInitialized)
+              Positioned(
+                bottom: 4,
+                left: 6,
+                right: 6,
+                child: AnimatedOpacity(
+                  opacity: _showPlayerControls ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 220),
+                  child: IgnorePointer(
+                    ignoring: !_showPlayerControls,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          icon: Icon(video.value.isPlaying ? Icons.pause_circle : Icons.play_circle, color: Colors.white, size: 30),
+                          onPressed: () {
+                            _resetControlsAutoHide();
+                            final isPlaying = video.value.isPlaying;
+                            final pos = video.value.position.inMilliseconds;
+                            _rt.emitWithAck('media:action', {
+                              'roomId': widget.roomSummary.id,
+                              'action': isPlaying ? 'pause' : 'play',
+                              'positionMs': pos,
+                            });
+                            if (isPlaying) {
+                              video.pause();
+                              _saveCurrentWatchProgress();
+                            } else if (!_isPreviewLocked) {
+                              video.play();
+                            }
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.forward_10, color: Colors.white),
+                          onPressed: () {
+                            _resetControlsAutoHide();
+                            final next = video.value.position.inMilliseconds + 10000;
+                            video.seekTo(Duration(milliseconds: next));
+                            _rt.emitWithAck('media:action', {
+                              'roomId': widget.roomSummary.id,
+                              'action': 'seek',
+                              'positionMs': next,
+                            });
+                          },
+                        ),
+                        if (_liveTvMode && _liveTvChannels.isNotEmpty) ...[
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            icon: const Icon(Icons.skip_previous, size: 16),
+                            label: const Text('CH-', style: TextStyle(fontSize: 11)),
+                            onPressed: () {
+                              _resetControlsAutoHide();
+                              final prev = (_liveTvIndex - 1 + _liveTvChannels.length) % _liveTvChannels.length;
+                              _tuneLiveTvChannel(app, _liveTvChannels[prev], _liveTvChannels, prev);
+                            },
+                          ),
+                          const SizedBox(width: 4),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            icon: const Icon(Icons.skip_next, size: 16),
+                            label: const Text('CH+', style: TextStyle(fontSize: 11)),
+                            onPressed: () {
+                              _resetControlsAutoHide();
+                              final nextIdx = (_liveTvIndex + 1) % _liveTvChannels.length;
+                              _tuneLiveTvChannel(app, _liveTvChannels[nextIdx], _liveTvChannels, nextIdx);
+                            },
+                          ),
+                          IconButton(
+                            tooltip: 'All TV Channels',
+                            icon: const Icon(Icons.live_tv, color: Colors.amberAccent, size: 20),
+                            onPressed: () => _openLiveTvModeSheet(app),
+                          ),
+                        ],
+                        const Spacer(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
           if (_isPreviewLocked)
             Container(
               color: Colors.black87,
@@ -1194,6 +1372,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ),
             ),
         ],
+      ),
       ),
     );
   }
@@ -3324,7 +3503,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         _youtubeWebUrl = url;
         _youtubeMode = true;
         _videoModeEnabled = true;
+        _showPlayerControls = true;
       });
+      _resetControlsAutoHide();
+      await app.recordMovieProgress(
+        title: title,
+        streamUrl: url,
+        posterUrl: _currentMoviePoster,
+        type: 'youtube',
+      );
     }
   }
 
@@ -3492,12 +3679,121 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
-  Future<void> _openOnlineMoviesSheet(AppState app) async {
-    final searchCtrl = TextEditingController();
+  Future<void> _openMovieLanguageSheet(AppState app) async {
+    const langs = [
+      {'name': 'Auto', 'code': 'en', 'subtitle': 'Original audio & tracks'},
+      {'name': 'Hindi', 'code': 'hi', 'subtitle': 'हिंदी ऑडियो / डब्ड व कैप्शन'},
+      {'name': 'English', 'code': 'en', 'subtitle': 'English audio & subtitles'},
+      {'name': 'Tamil', 'code': 'ta', 'subtitle': 'தமிழ் / Tamil dubbed & CC'},
+      {'name': 'Telugu', 'code': 'te', 'subtitle': 'తెలుగు / Telugu dubbed & CC'},
+      {'name': 'Punjabi', 'code': 'pa', 'subtitle': 'ਪੰਜਾਬੀ / Punjabi audio & CC'},
+      {'name': 'Urdu', 'code': 'ur', 'subtitle': 'اردو / Urdu audio & CC'},
+      {'name': 'Bengali', 'code': 'bn', 'subtitle': 'বাংলা / Bengali audio & CC'},
+    ];
+
+    await showModalBottomSheet(
+      context: context,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.translate_rounded, color: app.activeTheme.accent),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Movie Audio & Language Switcher',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                ),
+                Chip(label: Text(_movieAudioLanguage, style: const TextStyle(fontSize: 11))),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Select a language to switch audio/CC tracks on supported players OR find the dubbed movie stream.',
+              style: TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: langs.map((l) {
+                final name = l['name']!;
+                final code = l['code']!;
+                final selected = _movieAudioLanguage == name;
+                return ChoiceChip(
+                  label: Text(name, style: const TextStyle(fontSize: 12)),
+                  selected: selected,
+                  onSelected: (_) async {
+                    Navigator.pop(context);
+                    setState(() => _movieAudioLanguage = name);
+                    if (_youtubeMode) {
+                      await app.native.ytSetLanguage(code, name);
+                    }
+                    if (!mounted) return;
+                    if (name == 'Auto') {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Audio & Captions set to Auto/Original')),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Language set to $name (audio/CC applied if stream supports it)'),
+                          action: SnackBarAction(
+                            label: 'Find $name Dub',
+                            onPressed: () => _openOnlineMoviesSheet(
+                              app,
+                              initialLang: name,
+                              initialQuery: _currentMovieTitle,
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.movie_filter_rounded),
+              label: Text(
+                _movieAudioLanguage == 'Auto'
+                    ? 'Browse Movies by Language'
+                    : 'Find Movies in $_movieAudioLanguage Audio',
+              ),
+              onPressed: () {
+                Navigator.pop(context);
+                _openOnlineMoviesSheet(
+                  app,
+                  initialLang: _movieAudioLanguage == 'Auto' ? 'Hindi' : _movieAudioLanguage,
+                  initialQuery: _currentMovieTitle,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openOnlineMoviesSheet(
+    AppState app, {
+    String? initialQuery,
+    String initialLang = 'all',
+  }) async {
+    final searchCtrl = TextEditingController(text: initialQuery ?? '');
     final urlCtrl = TextEditingController(text: _movieUrlCtrl.text);
-    List<Map<String, dynamic>> movies = app.instantDefaultMovies('latest');
+    String selectedLang = initialLang;
+    List<Map<String, dynamic>> movies = app.instantDefaultMovies(
+      (initialQuery?.trim().isNotEmpty == true) ? initialQuery! : 'latest',
+    );
     bool loading = true;
-    String selectedTag = 'Latest';
+    String selectedTag = initialLang != 'all' ? initialLang : 'Latest';
     if (!mounted) return;
 
     await showModalBottomSheet(
@@ -3505,10 +3801,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       isScrollControlled: true,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setSheetState) {
-          Future<void> searchNow([String? overrideQ]) async {
+          Future<void> searchNow([String? overrideQ, String? overrideLang]) async {
             final q = (overrideQ ?? searchCtrl.text).trim();
+            final lg = overrideLang ?? selectedLang;
             setSheetState(() => loading = true);
-            final list = await app.searchOnlineMovies(q.isEmpty ? 'latest' : q);
+            final list = await app.searchOnlineMovies(q.isEmpty ? 'latest' : q, lang: lg);
             if (!ctx.mounted) return;
             setSheetState(() {
               movies = list;
@@ -3516,9 +3813,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             });
           }
 
-          if (loading && movies.length == app.instantDefaultMovies('latest').length && selectedTag == 'Latest') {
+          if (loading && movies.length == app.instantDefaultMovies('latest').length) {
             Future.microtask(() async {
-              final fresh = await app.searchOnlineMovies('latest');
+              final fresh = await app.searchOnlineMovies(
+                (initialQuery?.trim().isNotEmpty == true) ? initialQuery! : 'latest',
+                lang: selectedLang,
+              );
               if (!ctx.mounted) return;
               setSheetState(() {
                 movies = fresh;
@@ -3534,9 +3834,33 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(
-                    'Online Movies List, Multi-Search & URL Player',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Online Movies List, Multi-Search & URL Player',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                      ),
+                      DropdownButton<String>(
+                        value: selectedLang == 'Auto' ? 'all' : selectedLang,
+                        underline: const SizedBox.shrink(),
+                        items: const [
+                          DropdownMenuItem(value: 'all', child: Text('All Lang', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'Hindi', child: Text('Hindi', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'English', child: Text('English', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'Tamil', child: Text('Tamil', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'Telugu', child: Text('Telugu', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'Punjabi', child: Text('Punjabi', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(value: 'Urdu', child: Text('Urdu', style: TextStyle(fontSize: 12))),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          setSheetState(() => selectedLang = v);
+                          searchNow(null, v);
+                        },
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
                   Row(
@@ -3569,20 +3893,49 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: ['Latest', 'Hindi', 'Action', 'Sci-Fi', 'Comedy', 'Classic'].map((tag) {
-                        return Padding(
+                      children: [
+                        Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
-                            label: Text(tag, style: const TextStyle(fontSize: 11)),
-                            selected: selectedTag == tag,
+                            avatar: const Icon(Icons.history, size: 14),
+                            label: Text('History (${app.watchHistory.length})', style: const TextStyle(fontSize: 11)),
+                            selected: selectedTag == 'History',
                             onSelected: (_) {
-                              selectedTag = tag;
-                              searchCtrl.text = tag == 'Latest' ? '' : tag;
-                              searchNow(tag == 'Latest' ? 'latest' : '$tag movie');
+                              setSheetState(() {
+                                selectedTag = 'History';
+                                loading = false;
+                                movies = app.watchHistory.map((h) {
+                                  final posMs = (h['positionMs'] as num?)?.toInt() ?? 0;
+                                  final durMs = (h['durationMs'] as num?)?.toInt() ?? 0;
+                                  final posStr = _formatMs(posMs);
+                                  final durStr = durMs > 0 ? ' / ${_formatMs(durMs)}' : '';
+                                  return {
+                                    ...h,
+                                    'year': 'Resume',
+                                    'category': 'Watched Recently',
+                                    'badge': posMs > 3000 ? 'Resume $posStr$durStr' : 'Watched',
+                                    'supportedLanguages': const ['Resume Playback'],
+                                  };
+                                }).toList();
+                              });
                             },
                           ),
-                        );
-                      }).toList(),
+                        ),
+                        ...['Latest', 'Hindi', 'Action', 'Sci-Fi', 'Comedy', 'Classic'].map((tag) {
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(tag, style: const TextStyle(fontSize: 11)),
+                              selected: selectedTag == tag,
+                              onSelected: (_) {
+                                selectedTag = tag;
+                                searchCtrl.text = tag == 'Latest' ? '' : tag;
+                                searchNow(tag == 'Latest' ? 'latest' : '$tag movie');
+                              },
+                            ),
+                          );
+                        }),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -3622,7 +3975,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         final isWeb = m['type'] == 'web';
                         final posterUrl = m['posterUrl']?.toString() ?? '';
                         final movieTitle = m['title']?.toString() ?? 'Online Movie';
+                        final rawLangs = (m['supportedLanguages'] is List)
+                            ? (m['supportedLanguages'] as List).map((e) => e.toString()).toList()
+                            : <String>[];
+                        final isDual = m['dualAudio'] == true;
+                        final savedMs = app.getSavedResumePositionMs(m['streamUrl']?.toString() ?? '');
                         void launchSelectedMovie() {
+                          _currentMovieTitle = movieTitle;
+                          _currentMoviePoster = posterUrl;
                           Navigator.pop(ctx);
                           _playCustomMediaOrWebsiteUrl(
                             app,
@@ -3685,19 +4045,46 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                           '${m['year'] ?? 'HD'} • ${m['category'] ?? 'Cinema'}',
                                           style: const TextStyle(color: Colors.white70, fontSize: 11),
                                         ),
+                                        if (rawLangs.isNotEmpty || isDual) ...[
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            '${isDual ? "Dual Audio • " : "Audio: "}${rawLangs.join(" / ")}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(color: Colors.cyanAccent, fontSize: 10, fontWeight: FontWeight.w500),
+                                          ),
+                                        ],
                                         const SizedBox(height: 4),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: isYt
-                                                ? Colors.redAccent.withValues(alpha: 0.25)
-                                                : Colors.deepPurpleAccent.withValues(alpha: 0.28),
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            m['badge']?.toString() ?? 'Playable',
-                                            style: const TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.w600),
-                                          ),
+                                        Wrap(
+                                          spacing: 4,
+                                          runSpacing: 4,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: isYt
+                                                    ? Colors.redAccent.withValues(alpha: 0.25)
+                                                    : Colors.deepPurpleAccent.withValues(alpha: 0.28),
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                              child: Text(
+                                                m['badge']?.toString() ?? 'Playable',
+                                                style: const TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.w600),
+                                              ),
+                                            ),
+                                            if (savedMs > 3000 && selectedTag != 'History')
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.greenAccent.withValues(alpha: 0.2),
+                                                  borderRadius: BorderRadius.circular(8),
+                                                ),
+                                                child: Text(
+                                                  'Resume ${_formatMs(savedMs)}',
+                                                  style: const TextStyle(color: Colors.greenAccent, fontSize: 10, fontWeight: FontWeight.w600),
+                                                ),
+                                              ),
+                                          ],
                                         ),
                                       ],
                                     ),

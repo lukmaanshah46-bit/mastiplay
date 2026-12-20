@@ -250,4 +250,9 @@ class NativeBridge {
     if (!isAndroidNative) return;
     await _channel.invokeMethod('yt.toggleFullscreen', {'fullscreen': fullscreen});
   }
+
+  Future<void> ytSetLanguage(String langCode, String langName) async {
+    if (!isAndroidNative) return;
+    await _channel.invokeMethod('yt.setLanguage', {'langCode': langCode, 'langName': langName});
+  }
 }

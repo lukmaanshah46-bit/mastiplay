@@ -52,6 +52,7 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> downloadedSongs = [];
   List<Map<String, dynamic>> recentSongs = [];
   List<Map<String, dynamic>> phoneLibrarySongs = [];
+  List<Map<String, dynamic>> watchHistory = [];
   List<Map<String, dynamic>> liveUsers = [];
   sio.Socket? _presenceSocket;
   bool _apksLoaded = false;
@@ -156,6 +157,13 @@ class AppState extends ChangeNotifier {
           recentSongs = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
         }
       }
+      final rawWatch = await native.loadPref('watch_history_v1');
+      if (rawWatch != null && rawWatch.isNotEmpty) {
+        final decoded = jsonDecode(rawWatch);
+        if (decoded is List) {
+          watchHistory = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
       final rawAiPrefs = await native.loadPref('masti_ai_prefs_v1');
       if (rawAiPrefs != null && rawAiPrefs.isNotEmpty) {
         final p = Map<String, dynamic>.from(jsonDecode(rawAiPrefs) as Map);
@@ -181,6 +189,45 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> recordMovieProgress({
+    required String title,
+    required String streamUrl,
+    String posterUrl = '',
+    String type = 'mp4',
+    int positionMs = 0,
+    int durationMs = 0,
+  }) async {
+    final cleanUrl = streamUrl.trim();
+    if (cleanUrl.isEmpty) return;
+    watchHistory.removeWhere((h) => h['streamUrl']?.toString() == cleanUrl);
+    watchHistory.insert(0, {
+      'title': title.trim().isEmpty ? 'Watched Video' : title.trim(),
+      'streamUrl': cleanUrl,
+      'posterUrl': posterUrl,
+      'type': type,
+      'positionMs': positionMs < 0 ? 0 : positionMs,
+      'durationMs': durationMs < 0 ? 0 : durationMs,
+      'watchedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+    if (watchHistory.length > 35) {
+      watchHistory = watchHistory.sublist(0, 35);
+    }
+    try {
+      await native.savePref('watch_history_v1', jsonEncode(watchHistory));
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  int getSavedResumePositionMs(String streamUrl) {
+    final clean = streamUrl.trim();
+    for (final h in watchHistory) {
+      if (h['streamUrl']?.toString() == clean) {
+        return (h['positionMs'] as num?)?.toInt() ?? 0;
+      }
+    }
+    return 0;
+  }
+
   List<Map<String, dynamic>> instantDefaultMovies([String query = 'latest']) {
     final q = query.trim().isEmpty ? 'Bollywood Full Movie' : query.trim();
     return [
@@ -189,6 +236,8 @@ class AppState extends ChangeNotifier {
         'title': 'Big Buck Bunny — Full HD Animated Comedy',
         'year': '2024 HD',
         'category': 'Comedy / Family',
+        'supportedLanguages': ['Universal', 'Hindi CC', 'English CC'],
+        'dualAudio': true,
         'posterUrl': 'https://upload.wikimedia.org/wikipedia/commons/c/c5/Big_buck_bunny_poster_big.jpg',
         'streamUrl': 'https://media.w3.org/2010/05/bunny/movie.mp4',
         'type': 'mp4',
@@ -199,6 +248,8 @@ class AppState extends ChangeNotifier {
         'title': 'Charlie Chaplin Festival — Full Classic Comedy Film',
         'year': 'Classic',
         'category': 'Comedy / Classic',
+        'supportedLanguages': ['Silent / Music', 'Hindi CC', 'English'],
+        'dualAudio': true,
         'posterUrl': 'https://archive.org/services/img/charlie_chaplin_film_fest',
         'streamUrl': 'https://archive.org/download/charlie_chaplin_film_fest/charlie_chaplin_film_fest.mp4',
         'type': 'mp4',
@@ -209,6 +260,8 @@ class AppState extends ChangeNotifier {
         'title': 'The Fast and the Furious — Classic Action Thriller',
         'year': 'Classic',
         'category': 'Action / Thrill',
+        'supportedLanguages': ['English', 'Hindi CC'],
+        'dualAudio': false,
         'posterUrl': 'https://archive.org/services/img/TheFastandtheFuriousJohnIreland1954goofyrip',
         'streamUrl': 'https://archive.org/download/TheFastandtheFuriousJohnIreland1954goofyrip/TheFastandtheFuriousJohnIreland1954goofyrip.mp4',
         'type': 'mp4',
@@ -219,6 +272,8 @@ class AppState extends ChangeNotifier {
         'title': 'His Girl Friday — Evergreen Romance & Drama',
         'year': 'Classic',
         'category': 'Drama / Romance',
+        'supportedLanguages': ['English', 'Hindi CC'],
+        'dualAudio': false,
         'posterUrl': 'https://archive.org/services/img/his_girl_friday',
         'streamUrl': 'https://archive.org/download/his_girl_friday/his_girl_friday.mp4',
         'type': 'mp4',
@@ -229,6 +284,8 @@ class AppState extends ChangeNotifier {
         'title': 'View From A Blue Moon — Ultra HD Action Adventure',
         'year': 'HD Cinema',
         'category': 'Action / Adventure',
+        'supportedLanguages': ['English', 'Multi-CC'],
+        'dualAudio': false,
         'posterUrl': 'https://cdn.plyr.io/static/demo/View_From_A_Blue_Moon_Trailer-HD.jpg',
         'streamUrl': 'https://cdn.plyr.io/static/demo/View_From_A_Blue_Moon_Trailer-576p.mp4',
         'type': 'mp4',
@@ -239,6 +296,8 @@ class AppState extends ChangeNotifier {
         'title': 'Sintel — Fantasy Warrior Action Film (HD)',
         'year': 'HD',
         'category': 'Action / Fantasy',
+        'supportedLanguages': ['English', 'Hindi CC', 'Multi-Sub'],
+        'dualAudio': true,
         'posterUrl': 'https://picsum.photos/seed/sintel_dragon/300/420',
         'streamUrl': 'https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4',
         'type': 'mp4',
@@ -249,6 +308,8 @@ class AppState extends ChangeNotifier {
         'title': 'Blender 4K Adaptive Stream Showcase',
         'year': 'Live HD',
         'category': 'Sci-Fi / Action',
+        'supportedLanguages': ['Dual Audio', 'English', 'Hindi CC'],
+        'dualAudio': true,
         'posterUrl': 'https://picsum.photos/seed/blender_hls/300/420',
         'streamUrl': 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
         'type': 'mp4',
@@ -259,6 +320,8 @@ class AppState extends ChangeNotifier {
         'title': 'Search & Watch "$q" on YouTube (480p)',
         'year': 'Latest & Old',
         'category': 'YouTube Cinema',
+        'supportedLanguages': ['Hindi', 'English', 'Tamil', 'Telugu', 'Dubbed'],
+        'dualAudio': true,
         'posterUrl': 'https://picsum.photos/seed/yt_cinema_poster/300/420',
         'streamUrl': 'https://m.youtube.com/results?search_query=${Uri.encodeComponent('$q full movie')}',
         'type': 'youtube',
@@ -267,11 +330,11 @@ class AppState extends ChangeNotifier {
     ];
   }
 
-  Future<List<Map<String, dynamic>>> searchOnlineMovies(String query) async {
+  Future<List<Map<String, dynamic>>> searchOnlineMovies(String query, {String lang = 'all'}) async {
     final q = query.trim().isEmpty ? 'latest' : query.trim();
     try {
       final res = await api.getJson(
-        '/videos/movies/search?q=${Uri.encodeComponent(q)}',
+        '/videos/movies/search?q=${Uri.encodeComponent(q)}&lang=${Uri.encodeComponent(lang)}',
         timeout: const Duration(seconds: 25),
       );
       if (res['movies'] is List && (res['movies'] as List).isNotEmpty) {

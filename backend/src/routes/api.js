@@ -485,7 +485,8 @@ function createApiRouter({
   // --- Online Movies Search & Live TV Mode Channels ---
   router.get('/videos/movies/search', async (req, res) => {
     const q = req.query.q || 'hindi classic movie';
-    const result = await videoCatalogService.searchMovies(q);
+    const lang = req.query.lang || 'all';
+    const result = await videoCatalogService.searchMovies(q, lang);
     res.json(result);
   });
 
@@ -503,7 +504,7 @@ function createApiRouter({
     const abiRaw = String(req.query.abi || 'arm64-v8a').toLowerCase();
     const isX86 = abiRaw.includes('x86_64');
     const abiKey = isX86 ? 'x86_64' : 'arm64-v8a';
-    const latestVersionCode = isX86 ? 9015 : 7015;
+    const latestVersionCode = isX86 ? 9017 : 7017;
     const candidates = isX86
       ? [
           path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-x86_64-release.apk'),
@@ -521,17 +522,17 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Fixed 403 Forbidden broken movie streams — replaced with verified HTTP 200 Direct HD MP4 & HLS cinema streams',
-      'Added real Movie Posters, bright Movie Titles & whole-card tap-to-play in Online Movies List',
-      'True Landscape Fullscreen Video & YouTube WebView expansion (HTML5 onShowCustomView + Expanded viewport)',
-      'Continuous smooth YouTube/Web playback without buffering stalls or room-sync pauses',
-      'NSFW/Safety Filter applied to Online Movies search pipeline'
+      'Clean Video Player: Auto-hides all overlay icons after 3 seconds & tap anywhere to bring them back',
+      'Screen Size Adjust & Horizontal Landscape Fullscreen toggle (Half Screen / Fit / Zoom Fill)',
+      'Watch History & Auto Resume Playback: resumes any movie from the exact second you left off',
+      'Dual-Audio & Dubbed Language tags visible directly on movie cards + 1-tap Audio Language switcher',
+      'Verified HTTP 200 Direct HD MP4 & HLS streams + real Posters + 1-tap OTA installer'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.13',
+      latestVersionName: '1.0.15',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,

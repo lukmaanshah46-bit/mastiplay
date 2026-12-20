@@ -52,6 +52,46 @@ class YouTubePlatformViewFactory : PlatformViewFactory(StandardMessageCodec.INST
                 web.evaluateJavascript(js, null)
             }
         }
+
+        fun setAudioLanguage(langCode: String, langName: String) {
+            val web = activeWebView ?: return
+            web.post {
+                val safeCode = langCode.replace("'", "")
+                val safeName = langName.replace("'", "")
+                val js = """
+                    (function(){
+                      try {
+                        var now = Date.now();
+                        localStorage.setItem('yt-player-caption-display-settings', JSON.stringify({
+                          data: JSON.stringify({ trackLanguage: '$safeCode' }),
+                          expiration: now + 31536000000,
+                          creation: now
+                        }));
+                        var p = document.getElementById('movie_player');
+                        if (p && p.setOption) {
+                          try { p.loadModule('captions'); p.setOption('captions', 'track', { languageCode: '$safeCode' }); } catch(e1) {}
+                        }
+                        var v = document.querySelector('video');
+                        if (v && v.audioTracks && v.audioTracks.length > 1) {
+                          for (var i = 0; i < v.audioTracks.length; i++) {
+                            var t = v.audioTracks[i];
+                            var match = (t.language || '').toLowerCase().indexOf('$safeCode'.toLowerCase()) >= 0 ||
+                                        (t.label || '').toLowerCase().indexOf('$safeName'.toLowerCase()) >= 0;
+                            t.enabled = match;
+                          }
+                        }
+                        if (v && v.textTracks) {
+                          for (var j = 0; j < v.textTracks.length; j++) {
+                            var tt = v.textTracks[j];
+                            tt.mode = ((tt.language || '').toLowerCase().indexOf('$safeCode'.toLowerCase()) >= 0) ? 'showing' : 'disabled';
+                          }
+                        }
+                      } catch(e) {}
+                    })();
+                """.trimIndent()
+                web.evaluateJavascript(js, null)
+            }
+        }
     }
 
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {

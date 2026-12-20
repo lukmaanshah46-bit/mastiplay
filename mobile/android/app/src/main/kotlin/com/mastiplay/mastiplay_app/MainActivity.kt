@@ -272,6 +272,12 @@ class MainActivity : FlutterActivity() {
                         YouTubePlatformViewFactory.setVideoFullscreen(fs)
                         result.success(true)
                     }
+                    "yt.setLanguage" -> {
+                        val code = call.argument<String>("langCode") ?: "hi"
+                        val name = call.argument<String>("langName") ?: "Hindi"
+                        YouTubePlatformViewFactory.setAudioLanguage(code, name)
+                        result.success(true)
+                    }
                     "media.checkImageSafety" -> {
                         val path = call.argument<String>("path") ?: ""
                         backgroundExecutor.execute {

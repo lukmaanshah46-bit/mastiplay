@@ -99,6 +99,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'Big Buck Bunny — Full HD Animated Comedy',
     year: '2024 HD',
     category: 'Comedy / Family',
+    supportedLanguages: ['Universal (No Dialogue)', 'Hindi CC', 'English CC'],
+    dualAudio: true,
     posterUrl: 'https://upload.wikimedia.org/wikipedia/commons/c/c5/Big_buck_bunny_poster_big.jpg',
     streamUrl: 'https://media.w3.org/2010/05/bunny/movie.mp4',
     type: 'mp4',
@@ -109,6 +111,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'Charlie Chaplin Festival — Full Classic Comedy Film',
     year: 'Classic',
     category: 'Comedy / Classic',
+    supportedLanguages: ['Silent / Music', 'Hindi CC', 'English'],
+    dualAudio: true,
     posterUrl: 'https://archive.org/services/img/charlie_chaplin_film_fest',
     streamUrl: 'https://archive.org/download/charlie_chaplin_film_fest/charlie_chaplin_film_fest.mp4',
     type: 'mp4',
@@ -119,6 +123,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'The Fast and the Furious — Classic Action Thriller',
     year: 'Classic',
     category: 'Action / Thrill',
+    supportedLanguages: ['English', 'Hindi CC'],
+    dualAudio: false,
     posterUrl: 'https://archive.org/services/img/TheFastandtheFuriousJohnIreland1954goofyrip',
     streamUrl: 'https://archive.org/download/TheFastandtheFuriousJohnIreland1954goofyrip/TheFastandtheFuriousJohnIreland1954goofyrip.mp4',
     type: 'mp4',
@@ -129,6 +135,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'His Girl Friday — Evergreen Romance & Drama',
     year: 'Classic',
     category: 'Drama / Romance',
+    supportedLanguages: ['English', 'Hindi CC'],
+    dualAudio: false,
     posterUrl: 'https://archive.org/services/img/his_girl_friday',
     streamUrl: 'https://archive.org/download/his_girl_friday/his_girl_friday.mp4',
     type: 'mp4',
@@ -139,6 +147,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'View From A Blue Moon — Ultra HD Action Adventure',
     year: 'HD Cinema',
     category: 'Action / Adventure',
+    supportedLanguages: ['English', 'Multi-CC'],
+    dualAudio: false,
     posterUrl: 'https://cdn.plyr.io/static/demo/View_From_A_Blue_Moon_Trailer-HD.jpg',
     streamUrl: 'https://cdn.plyr.io/static/demo/View_From_A_Blue_Moon_Trailer-576p.mp4',
     type: 'mp4',
@@ -149,6 +159,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'Sintel — Fantasy Warrior Action Film (HD)',
     year: 'HD',
     category: 'Action / Fantasy',
+    supportedLanguages: ['English', 'Hindi CC', 'Multi-Sub'],
+    dualAudio: true,
     posterUrl: 'https://picsum.photos/seed/sintel_dragon/300/420',
     streamUrl: 'https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4',
     type: 'mp4',
@@ -159,6 +171,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'Blender 4K Adaptive Stream Showcase',
     year: 'Live HD',
     category: 'Sci-Fi / Action',
+    supportedLanguages: ['Dual Audio', 'English', 'Hindi CC'],
+    dualAudio: true,
     posterUrl: 'https://picsum.photos/seed/blender_hls/300/420',
     streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
     type: 'mp4',
@@ -169,6 +183,8 @@ const CURATED_ONLINE_MOVIES = [
     title: 'Ocean & Mountain Cinema Reel (Fast Play)',
     year: 'HD',
     category: 'Family',
+    supportedLanguages: ['Universal', 'Hindi CC'],
+    dualAudio: false,
     posterUrl: 'https://picsum.photos/seed/ocean_cinema/300/420',
     streamUrl: 'https://media.w3.org/2010/05/video/movie_300.mp4',
     type: 'mp4',
@@ -182,14 +198,19 @@ class VideoCatalogService {
     this.tvCache = { ts: 0, channels: [] };
   }
 
-  async searchMovies(rawQuery) {
+  async searchMovies(rawQuery, rawLang = 'all') {
     const q = String(rawQuery || '').trim();
+    const lang = String(rawLang || 'all').trim();
+    const langLow = lang.toLowerCase();
+    const isLangFiltered = langLow && langLow !== 'all' && langLow !== 'auto';
     const isDefault = !q || /^(latest|all|featured|trending|popular)$/i.test(q);
-    const effectiveQ = isDefault ? 'classic feature film' : q;
-    const cacheKey = isDefault ? '__latest__' : q.toLowerCase();
+    const effectiveQ = isDefault
+      ? (isLangFiltered ? `${lang} feature film` : 'classic feature film')
+      : (isLangFiltered && !q.toLowerCase().includes(langLow) ? `${q} ${lang} dubbed` : q);
+    const cacheKey = `${isDefault ? '__latest__' : q.toLowerCase()}::${langLow || 'all'}`;
     const cached = this.movieCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-      return { query: q || 'Latest Movies', movies: cached.movies, cached: true };
+      return { query: q || 'Latest Movies', language: lang, movies: cached.movies, cached: true };
     }
 
     const movies = [];
@@ -279,23 +300,35 @@ class VideoCatalogService {
       }
     } catch (_) {}
 
-    // 3. Built-in YouTube 480p Cinema & Official Free Stream Search
+    // 3. Built-in YouTube 480p Cinema & Official Free Stream Search (Language-aware!)
     const cleanTopic = q || 'Bollywood Full Movie';
-    pushMovie({
+    const ytQuery = isLangFiltered ? `${cleanTopic} in ${lang} dubbed full movie` : `${cleanTopic} full movie`;
+    const ytEntry = {
       id: `yt_search_${encodeURIComponent(cacheKey).slice(0, 24)}`,
-      title: `Search & Watch "${cleanTopic}" on YouTube (480p)`,
+      title: isLangFiltered
+        ? `Watch "${cleanTopic}" in ${lang} Audio / Dubbed (YouTube 480p)`
+        : `Search & Watch "${cleanTopic}" on YouTube (480p)`,
       year: 'Latest & Old',
-      category: 'YouTube Cinema',
+      category: isLangFiltered ? `${lang} Dubbed Cinema` : 'YouTube Cinema',
+      language: isLangFiltered ? lang : 'Multi-Language',
+      supportedLanguages: isLangFiltered ? [lang, 'Original'] : ['Hindi', 'English', 'Tamil', 'Telugu', 'Dubbed'],
+      dualAudio: true,
       posterUrl: 'https://picsum.photos/seed/yt_cinema_poster/300/420',
-      streamUrl: `https://m.youtube.com/results?search_query=${encodeURIComponent(`${cleanTopic} full movie`)}`,
+      streamUrl: `https://m.youtube.com/results?search_query=${encodeURIComponent(ytQuery)}`,
       type: 'youtube',
-      badge: 'YouTube 480p'
-    });
+      badge: isLangFiltered ? `${lang} Audio • YT` : 'YouTube 480p'
+    };
+    if (isLangFiltered) {
+      movies.unshift(ytEntry);
+    } else {
+      pushMovie(ytEntry);
+    }
     pushMovie({
       id: `plex_search_${encodeURIComponent(cacheKey).slice(0, 20)}`,
       title: `Browse "${cleanTopic}" on Plex Free Cinema`,
       year: 'Official FTA',
       category: 'Official Free Web',
+      language: 'Multi-Audio',
       posterUrl: 'https://picsum.photos/seed/plex_free_poster/300/420',
       streamUrl: `https://watch.plex.tv/search?query=${encodeURIComponent(cleanTopic)}`,
       type: 'web',
@@ -307,7 +340,7 @@ class VideoCatalogService {
       const first = this.movieCache.keys().next().value;
       this.movieCache.delete(first);
     }
-    return { query: cleanTopic, movies, cached: false };
+    return { query: cleanTopic, language: lang, movies, cached: false };
   }
 
   async listLiveTvChannels({ category = 'all', q = '' } = {}) {
