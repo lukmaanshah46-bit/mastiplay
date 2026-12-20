@@ -181,15 +181,63 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<List<Map<String, dynamic>>> searchOnlineMovies(String query) async {
-    final q = query.trim().isEmpty ? 'hindi classic movie' : query.trim();
-    try {
-      final res = await api.getJson('/videos/movies/search?q=${Uri.encodeComponent(q)}');
-      if (res['movies'] is List) {
-        return (res['movies'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      }
-    } catch (_) {}
+  List<Map<String, dynamic>> instantDefaultMovies([String query = 'latest']) {
+    final q = query.trim().isEmpty ? 'Bollywood Full Movie' : query.trim();
     return [
+      {
+        'id': 'mov_tears_of_steel',
+        'title': 'Tears of Steel — Sci-Fi Action Feature (HD)',
+        'year': '2012',
+        'category': 'Action / Sci-Fi',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+      {
+        'id': 'mov_sintel',
+        'title': 'Sintel — Epic Fantasy Action Film (HD)',
+        'year': '2010',
+        'category': 'Action / Fantasy',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+      {
+        'id': 'mov_big_buck_bunny',
+        'title': 'Big Buck Bunny — Comedy Animated Film (HD)',
+        'year': '2008',
+        'category': 'Comedy / Family',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+      {
+        'id': 'mov_elephants_dream',
+        'title': 'Elephants Dream — Classic Sci-Fi Cinema',
+        'year': '2006',
+        'category': 'Classic / Sci-Fi',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+      {
+        'id': 'mov_for_bigger_blazes',
+        'title': 'For Bigger Blazes — Action Cinema Showcase',
+        'year': '2024',
+        'category': 'Action / Thrill',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+      {
+        'id': 'mov_for_bigger_escapes',
+        'title': 'For Bigger Escapes — Adventure Film HD',
+        'year': '2024',
+        'category': 'Adventure',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
       {
         'id': 'yt_local_q',
         'title': 'Watch "$q" on YouTube Cinema (480p)',
@@ -199,16 +247,21 @@ class AppState extends ChangeNotifier {
         'type': 'youtube',
         'badge': 'YouTube 480p',
       },
-      {
-        'id': 'mov_sintel_fb',
-        'title': 'Sintel (Fantasy Action HD)',
-        'year': '2010',
-        'category': 'Action',
-        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
-        'type': 'mp4',
-        'badge': 'Direct HD MP4',
-      },
     ];
+  }
+
+  Future<List<Map<String, dynamic>>> searchOnlineMovies(String query) async {
+    final q = query.trim().isEmpty ? 'latest' : query.trim();
+    try {
+      final res = await api.getJson(
+        '/videos/movies/search?q=${Uri.encodeComponent(q)}',
+        timeout: const Duration(seconds: 25),
+      );
+      if (res['movies'] is List && (res['movies'] as List).isNotEmpty) {
+        return (res['movies'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return instantDefaultMovies(q);
   }
 
   Future<List<Map<String, dynamic>>> fetchLiveTvChannels({String category = 'all', String query = ''}) async {
@@ -601,7 +654,6 @@ class AppState extends ChangeNotifier {
     final candidates = {
       if (api.baseUrl.isNotEmpty) api.baseUrl,
       ApiClient.permanentCloudServerUrl,
-      ApiClient.defaultPublicServerUrl,
       ...ApiClient.fallbackUrls,
     };
     for (final url in candidates) {
@@ -609,7 +661,7 @@ class AppState extends ChangeNotifier {
         api.baseUrl = url;
         final upd = await api.getJson(
           '/app-update?currentVersionCode=$vCode&abi=$abi',
-          timeout: const Duration(seconds: 5),
+          timeout: Duration(seconds: url.contains('onrender.com') ? 22 : 5),
         );
         availableUpdate = upd;
         backendOnline = true;
@@ -629,13 +681,15 @@ class AppState extends ChangeNotifier {
       final bootstrapCandidates = {
         if (api.baseUrl.isNotEmpty) api.baseUrl,
         ApiClient.permanentCloudServerUrl,
-        ApiClient.defaultPublicServerUrl,
         ...ApiClient.fallbackUrls,
       };
       for (final candidate in bootstrapCandidates) {
         try {
           api.baseUrl = candidate;
-          cfg = await api.getJson('/config', timeout: const Duration(seconds: 4));
+          cfg = await api.getJson(
+            '/config',
+            timeout: Duration(seconds: candidate.contains('onrender.com') ? 22 : 4),
+          );
           break;
         } catch (_) {}
       }

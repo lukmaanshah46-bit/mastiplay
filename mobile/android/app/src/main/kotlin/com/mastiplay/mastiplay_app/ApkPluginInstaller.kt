@@ -47,7 +47,7 @@ class ApkPluginInstaller(private val context: Context) {
                 val dest = File(apkDir, "mastiplay_update.apk")
 
                 val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20000
+                    connectTimeout = 45000
                     readTimeout = 120000
                     instanceFollowRedirects = true
                     setRequestProperty("Accept-Encoding", "identity")

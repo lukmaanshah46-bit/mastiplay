@@ -245,4 +245,9 @@ class NativeBridge {
     if (!isAndroidNative) return null;
     return _channel.invokeMethod<String>('yt.getUrl');
   }
+
+  Future<void> ytToggleFullscreen(bool fullscreen) async {
+    if (!isAndroidNative) return;
+    await _channel.invokeMethod('yt.toggleFullscreen', {'fullscreen': fullscreen});
+  }
 }

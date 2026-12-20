@@ -1814,12 +1814,23 @@ class _HomeShellState extends State<HomeShell> {
                         progSub = null;
                         if (!ctx.mounted) return;
                         if (res['ok'] == true && res['downloadedPath'] != null) {
+                          final localApk = res['downloadedPath'].toString();
                           setDlgState(() {
                             downloading = false;
                             downloadPercent = 100;
-                            downloadedPath = res['downloadedPath'].toString();
-                            statusMsg = 'Download complete (100%)! Tap Install Update to upgrade in-place.';
+                            downloadedPath = localApk;
+                            statusMsg = 'Download complete (100%)! Launching installer...';
                           });
+                          final inst = await app.native.installApkFile(localApk);
+                          if (!ctx.mounted) return;
+                          if (inst['ok'] == true) {
+                            Navigator.pop(ctx);
+                            _showSnack('Installing v$verName — MastiPlay will restart automatically!');
+                          } else {
+                            setDlgState(() {
+                              statusMsg = (inst['message'] ?? inst['error'] ?? 'Allow unknown apps permission, then tap Install Update.').toString();
+                            });
+                          }
                         } else {
                           setDlgState(() {
                             downloading = false;
@@ -1834,11 +1845,16 @@ class _HomeShellState extends State<HomeShell> {
                 label: const Text('Install Update'),
                 onPressed: () async {
                   progSub?.cancel();
-                  Navigator.pop(ctx);
-                  final res = await app.native.installApkFile(downloadedPath!);
-                  _showSnack(res['ok'] == true
-                      ? 'Installing v$verName — MastiPlay will restart automatically!'
-                      : (res['message'] ?? res['error'] ?? 'Grant install permission').toString());
+                  final inst = await app.native.installApkFile(downloadedPath!);
+                  if (!ctx.mounted) return;
+                  if (inst['ok'] == true) {
+                    Navigator.pop(ctx);
+                    _showSnack('Installing v$verName — MastiPlay will restart automatically!');
+                  } else {
+                    setDlgState(() {
+                      statusMsg = (inst['message'] ?? inst['error'] ?? 'Allow install permission in Settings, then tap Install Update again.').toString();
+                    });
+                  }
                 },
               ),
           ],

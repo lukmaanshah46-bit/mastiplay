@@ -4,10 +4,9 @@ import 'package:http/http.dart' as http;
 
 class ApiClient {
   static const String permanentCloudServerUrl = 'https://mastiplay-backend.onrender.com/api';
-  static const String defaultPublicServerUrl = 'https://stylish-tracks-twenty-announces.trycloudflare.com/api';
+  static const String defaultPublicServerUrl = permanentCloudServerUrl;
   static const List<String> fallbackUrls = [
     permanentCloudServerUrl,
-    defaultPublicServerUrl,
     'http://127.0.0.1:4000/api',
     'http://10.0.2.2:4000/api',
   ];

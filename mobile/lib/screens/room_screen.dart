@@ -399,6 +399,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _applySyncedMedia(Map<String, dynamic> media) async {
+    if (_youtubeMode || _liveTvMode || _audioPlayerMode) return;
     final incomingUrl = media['mediaUrl']?.toString();
     if (incomingUrl != null && incomingUrl.isNotEmpty && incomingUrl != _currentMediaUrl) {
       await _switchMovieSource(incomingUrl);
@@ -529,33 +530,48 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       (_accessMode == 'preview_3m' && !_previewUnlocked && _previewRemainingSec <= 0);
 
   Future<void> _toggleFullscreen() async {
-    setState(() => _isFullscreen = !_isFullscreen);
-    if (_isFullscreen) {
+    final nextFs = !_isFullscreen;
+    setState(() {
+      _isFullscreen = nextFs;
+      _isLandscape = nextFs;
+    });
+    if (nextFs) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       await SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
-        DeviceOrientation.portraitUp,
       ]);
+      if (_youtubeMode) {
+        await _app.native.ytToggleFullscreen(true);
+      }
     } else {
-      _isLandscape = false;
+      if (_youtubeMode) {
+        await _app.native.ytToggleFullscreen(false);
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
   }
 
   Future<void> _rotateScreenToggle() async {
+    final nextLs = !_isLandscape;
     setState(() {
-      _isLandscape = !_isLandscape;
-      _isFullscreen = _isLandscape;
+      _isLandscape = nextLs;
+      _isFullscreen = nextLs;
     });
-    if (_isLandscape) {
+    if (nextLs) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       await SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
+      if (_youtubeMode) {
+        await _app.native.ytToggleFullscreen(true);
+      }
     } else {
+      if (_youtubeMode) {
+        await _app.native.ytToggleFullscreen(false);
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
@@ -809,10 +825,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   : null),
         ),
         child: SafeArea(
+          top: !_isFullscreen,
+          bottom: !_isFullscreen,
+          left: !_isFullscreen,
+          right: !_isFullscreen,
           child: Stack(
             children: [
               // Royal MastiPlay Logo & Filigree Backdrop behind seats and comments
-              if (_customBgImagePath == null)
+              if (_customBgImagePath == null && !_isFullscreen)
                 Positioned.fill(
                   child: IgnorePointer(
                     child: RepaintBoundary(
@@ -827,7 +847,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ),
               Column(
                 children: [
-                  if (_videoModeEnabled) RepaintBoundary(child: _buildVideoSection(app, theme)),
+                  if (_videoModeEnabled)
+                    (_isFullscreen
+                        ? Expanded(child: RepaintBoundary(child: _buildVideoSection(app, theme)))
+                        : RepaintBoundary(child: _buildVideoSection(app, theme))),
                   if (!_isFullscreen) ...[
                     Expanded(
                       child: SingleChildScrollView(
@@ -913,11 +936,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Widget _buildVideoSection(AppState app, MastiTheme theme) {
     final video = _videoCtrl;
     final height = _isFullscreen
-        ? MediaQuery.of(context).size.height - 20
-        : (_isMiniPlayer ? 132.0 : 200.0);
+        ? double.infinity
+        : (_isMiniPlayer ? 132.0 : 210.0);
 
     return SizedBox(
-      height: height,
+      height: _isFullscreen ? null : height,
       width: double.infinity,
       child: Stack(
         fit: StackFit.expand,
@@ -3468,8 +3491,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Future<void> _openOnlineMoviesSheet(AppState app) async {
     final searchCtrl = TextEditingController();
     final urlCtrl = TextEditingController(text: _movieUrlCtrl.text);
-    List<Map<String, dynamic>> movies = await app.searchOnlineMovies('hindi classic movie');
-    bool loading = false;
+    List<Map<String, dynamic>> movies = app.instantDefaultMovies('latest');
+    bool loading = true;
+    String selectedTag = 'Latest';
     if (!mounted) return;
 
     await showModalBottomSheet(
@@ -3477,9 +3501,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       isScrollControlled: true,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setSheetState) {
-          Future<void> searchNow() async {
+          Future<void> searchNow([String? overrideQ]) async {
+            final q = (overrideQ ?? searchCtrl.text).trim();
             setSheetState(() => loading = true);
-            final list = await app.searchOnlineMovies(searchCtrl.text);
+            final list = await app.searchOnlineMovies(q.isEmpty ? 'latest' : q);
             if (!ctx.mounted) return;
             setSheetState(() {
               movies = list;
@@ -3487,15 +3512,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             });
           }
 
+          if (loading && movies.length == app.instantDefaultMovies('latest').length && selectedTag == 'Latest') {
+            Future.microtask(() async {
+              final fresh = await app.searchOnlineMovies('latest');
+              if (!ctx.mounted) return;
+              setSheetState(() {
+                movies = fresh;
+                loading = false;
+              });
+            });
+          }
+
           return SizedBox(
-            height: MediaQuery.of(ctx).size.height * 0.78,
+            height: MediaQuery.of(ctx).size.height * 0.80,
             child: Padding(
               padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'Online Movies Search & Website URL Player',
+                    'Online Movies List, Multi-Search & URL Player',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                   ),
                   const SizedBox(height: 8),
@@ -3504,19 +3540,48 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       Expanded(
                         child: TextField(
                           controller: searchCtrl,
-                          onSubmitted: (_) => searchNow(),
+                          onSubmitted: (_) {
+                            selectedTag = 'Custom';
+                            searchNow();
+                          },
                           decoration: const InputDecoration(
-                            hintText: 'Search New & Old Movies (title / actor / year)',
+                            hintText: 'Search Any New or Old Movie (Hindi, Action, Sci-Fi...)',
                             isDense: true,
                             prefixIcon: Icon(Icons.movie_creation_outlined),
                           ),
                         ),
                       ),
                       const SizedBox(width: 6),
-                      FilledButton(onPressed: searchNow, child: const Text('Search')),
+                      FilledButton(
+                        onPressed: () {
+                          selectedTag = 'Custom';
+                          searchNow();
+                        },
+                        child: const Text('Search'),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: ['Latest', 'Hindi', 'Action', 'Sci-Fi', 'Comedy', 'Classic'].map((tag) {
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(tag, style: const TextStyle(fontSize: 11)),
+                            selected: selectedTag == tag,
+                            onSelected: (_) {
+                              selectedTag = tag;
+                              searchCtrl.text = tag == 'Latest' ? '' : tag;
+                              searchNow(tag == 'Latest' ? 'latest' : '$tag movie');
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
@@ -3550,15 +3615,27 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       itemBuilder: (_, i) {
                         final m = movies[i];
                         final isYt = m['type'] == 'youtube';
+                        final isWeb = m['type'] == 'web';
                         return Card(
                           child: ListTile(
                             dense: true,
                             leading: CircleAvatar(
-                              backgroundColor: isYt ? Colors.redAccent.withValues(alpha: 0.25) : Colors.deepPurple.withValues(alpha: 0.25),
-                              child: Icon(isYt ? Icons.ondemand_video : Icons.movie, color: isYt ? Colors.redAccent : Colors.amberAccent, size: 18),
+                              backgroundColor: isYt
+                                  ? Colors.redAccent.withValues(alpha: 0.25)
+                                  : (isWeb ? Colors.teal.withValues(alpha: 0.25) : Colors.deepPurple.withValues(alpha: 0.25)),
+                              child: Icon(
+                                isYt ? Icons.ondemand_video : (isWeb ? Icons.language : Icons.movie),
+                                color: isYt ? Colors.redAccent : (isWeb ? Colors.tealAccent : Colors.amberAccent),
+                                size: 18,
+                              ),
                             ),
-                            title: Text(m['title']?.toString() ?? 'Movie', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                            subtitle: Text('${m['year']} • ${m['badge']}', style: const TextStyle(fontSize: 11)),
+                            title: Text(
+                              m['title']?.toString() ?? 'Movie',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text('${m['year']} • ${m['category'] ?? ''} • ${m['badge']}', style: const TextStyle(fontSize: 11)),
                             trailing: FilledButton(
                               onPressed: () {
                                 Navigator.pop(ctx);

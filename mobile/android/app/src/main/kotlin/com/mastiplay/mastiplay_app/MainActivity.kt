@@ -267,6 +267,11 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "yt.toggleFullscreen" -> {
+                        val fs = call.argument<Boolean>("fullscreen") ?: false
+                        YouTubePlatformViewFactory.setVideoFullscreen(fs)
+                        result.success(true)
+                    }
                     "media.checkImageSafety" -> {
                         val path = call.argument<String>("path") ?: ""
                         backgroundExecutor.execute {

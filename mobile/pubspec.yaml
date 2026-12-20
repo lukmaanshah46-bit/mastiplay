@@ -1,7 +1,7 @@
 name: mastiplay_app
 description: "MastiPlay - Cross-platform live streaming, 10-seat HD WebRTC voice, mini-games, and App-in-App APK platform."
 publish_to: 'none'
-version: 1.0.11+5013
+version: 1.0.12+5014
 
 environment:
   sdk: ^3.14.2
