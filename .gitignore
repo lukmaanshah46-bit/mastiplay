@@ -1,0 +1,8 @@
+node_modules/
+mobile/build/
+mobile/.dart_tool/
+mobile/android/.gradle/
+mobile/android/app/build/
+tools/
+.DS_Store
+*.log

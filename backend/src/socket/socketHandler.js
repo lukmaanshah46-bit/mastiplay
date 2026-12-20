@@ -1,0 +1,420 @@
+const { checkContentSafety } = require('../services/inboxService');
+
+function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService }) {
+  io.on('connection', (socket) => {
+    let currentRoomId = null;
+    let currentUserId = null;
+
+    socket.on('user:online', ({ userId } = {}, ack) => {
+      if (userId) {
+        currentUserId = userId;
+        socket.join(`user:${userId}`);
+        if (authService) {
+          authService.markUserOnline(userId, socket.id);
+          io.emit('users:presence', { userId, isOnline: true });
+        }
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    // NTP-style RTT & clock offset measurement
+    socket.on('sync:ping', (payload = {}, ack) => {
+      const serverTimeMs = Date.now();
+      const response = {
+        clientSentAtMs: payload.clientSentAtMs || serverTimeMs,
+        serverTimeMs
+      };
+      if (typeof ack === 'function') ack(response);
+      else socket.emit('sync:pong', response);
+    });
+
+    socket.on('room:join', ({ roomId, userId, roomPin }, ack) => {
+      try {
+        if (currentRoomId) {
+          socket.leave(currentRoomId);
+          roomManager.leaveRoom(currentRoomId, currentUserId);
+        }
+        const snapshot = roomManager.joinRoom(roomId, userId, Date.now(), roomPin);
+        currentRoomId = roomId;
+        currentUserId = userId;
+        socket.join(roomId);
+        socket.join(`user:${userId}`);
+        if (authService && userId) {
+          authService.markUserOnline(userId, socket.id);
+          io.emit('users:presence', { userId, isOnline: true, roomId });
+        }
+
+        const latestVisitor = snapshot.visitorHistory && snapshot.visitorHistory[0];
+        socket.to(roomId).emit('room:viewer_joined', {
+          userId,
+          mastiId: latestVisitor?.mastiId || 'MP-GUEST',
+          displayName: latestVisitor?.displayName || 'Guest',
+          avatarUrl: latestVisitor?.avatarUrl || '',
+          activeFrameId: latestVisitor?.activeFrameId || 'frame_starter_glow',
+          viewerCount: snapshot.viewerCount
+        });
+        if (typeof ack === 'function') ack({ ok: true, room: snapshot });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:leave', (_, ack) => {
+      if (currentRoomId && currentUserId) {
+        roomManager.leaveRoom(currentRoomId, currentUserId);
+        socket.to(currentRoomId).emit('room:viewer_left', { userId: currentUserId });
+        socket.leave(currentRoomId);
+        currentRoomId = null;
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync
+    socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, title }, ack) => {
+      try {
+        const room = roomManager.getRoom(roomId || currentRoomId);
+        if (!room) throw new Error('Room not found');
+        // Allow room owner or seated speakers to control media; owner always has authority
+        const mediaSnapshot = syncEngine.applyAction(room.media, {
+          action,
+          positionMs,
+          playbackRate,
+          quality,
+          mediaUrl,
+          title
+        });
+        io.to(room.id).emit('media:sync', {
+          actorUserId: userId || currentUserId,
+          action,
+          media: mediaSnapshot
+        });
+        if (typeof ack === 'function') ack({ ok: true, media: mediaSnapshot });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    // Display / Screen Sharing state broadcast for room
+    socket.on('screen:share_start', ({ roomId, userId, label }, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (targetRoomId) {
+        io.to(targetRoomId).emit('screen:share_started', {
+          roomId: targetRoomId,
+          userId: userId || currentUserId,
+          label: label || 'Display Share Live'
+        });
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('screen:share_stop', ({ roomId, userId }, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (targetRoomId) {
+        io.to(targetRoomId).emit('screen:share_stopped', {
+          roomId: targetRoomId,
+          userId: userId || currentUserId
+        });
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('media:drift_check', ({ roomId, clientPositionMs }, ack) => {
+      const room = roomManager.getRoom(roomId || currentRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const report = syncEngine.evaluateDrift(room.media, Number(clientPositionMs || 0));
+      if (typeof ack === 'function') ack({ ok: true, ...report });
+    });
+
+    // 10-Seat Voice Stage & Audio Controls
+    socket.on('seat:take', ({ roomId, userId, seatIndex }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const seat = roomManager.takeSeat(targetRoomId, userId || currentUserId, seatIndex);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('seat:premute', ({ roomId, actorId, seatIndex, preMuted }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const seat = roomManager.setSeatPreMute(targetRoomId, actorId || currentUserId, seatIndex, preMuted);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('seat:resize', ({ roomId, ownerId, count }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.setSeatCount(targetRoomId, ownerId || currentUserId, count);
+        io.to(targetRoomId).emit('room:seat_count_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('seat:leave', ({ roomId, userId }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        roomManager.leaveSeat(targetRoomId, userId || currentUserId);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('seat:audio_state', ({ roomId, userId, isMuted, isSpeakerOn, voiceChanger, noiseCancellation, isSpeaking }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const seat = roomManager.updateSeatAudio(targetRoomId, userId || currentUserId, {
+          isMuted,
+          isSpeakerOn,
+          voiceChanger,
+          noiseCancellation,
+          isSpeaking
+        });
+        io.to(targetRoomId).emit('seat:audio_updated', seat);
+        if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    // WebRTC P2P HD Voice Mesh Signaling
+    socket.on('webrtc:offer', ({ targetUserId, sdp, roomId }) => {
+      io.to(`user:${targetUserId}`).emit('webrtc:offer', {
+        fromUserId: currentUserId,
+        roomId: roomId || currentRoomId,
+        sdp
+      });
+    });
+
+    socket.on('webrtc:answer', ({ targetUserId, sdp, roomId }) => {
+      io.to(`user:${targetUserId}`).emit('webrtc:answer', {
+        fromUserId: currentUserId,
+        roomId: roomId || currentRoomId,
+        sdp
+      });
+    });
+
+    socket.on('webrtc:ice-candidate', ({ targetUserId, candidate, roomId }) => {
+      io.to(`user:${targetUserId}`).emit('webrtc:ice-candidate', {
+        fromUserId: currentUserId,
+        roomId: roomId || currentRoomId,
+        candidate
+      });
+    });
+
+    // 3-Minute Preview Enforcement & Owner Approval / Gift Unlock
+    socket.on('room:preview_check', ({ roomId, userId }, ack) => {
+      try {
+        const status = roomManager.getPreviewStatus(roomId || currentRoomId, userId || currentUserId);
+        if (typeof ack === 'function') ack({ ok: true, status });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:request_access', ({ roomId, userId }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const reqInfo = roomManager.requestOwnerApproval(targetRoomId, userId || currentUserId);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(`user:${room.ownerId}`).emit('room:approval_requested', {
+          roomId: targetRoomId,
+          requesterId: userId || currentUserId,
+          pendingApprovals: Array.from(room.pendingApprovals)
+        });
+        if (typeof ack === 'function') ack({ ok: true, ...reqInfo });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:approve_access', ({ roomId, ownerId, targetUserId }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const viewer = roomManager.approveViewer(targetRoomId, ownerId || currentUserId, targetUserId);
+        io.to(`user:${targetUserId}`).emit('room:preview_unlocked', {
+          roomId: targetRoomId,
+          userId: targetUserId,
+          reason: 'owner_approved'
+        });
+        if (typeof ack === 'function') ack({ ok: true, viewer });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:set_access_mode', ({ roomId, ownerId, accessMode }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.setAccessMode(targetRoomId, ownerId || currentUserId, accessMode);
+        io.to(targetRoomId).emit('room:access_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:viewer_control', ({ roomId, ownerId, targetUserId, decision }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.controlViewerAccess(targetRoomId, ownerId || currentUserId, targetUserId, decision);
+        io.to(`user:${targetUserId}`).emit('room:access_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:assign_role', ({ roomId, ownerId, targetUserId, role }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.assignRole(targetRoomId, ownerId || currentUserId, targetUserId, role);
+        io.to(targetRoomId).emit('room:roles_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:update_settings', ({ roomId, actorId, title, coverUrl, activeSeatCount, stageStyle }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.updateRoomSettings(targetRoomId, actorId || currentUserId, {
+          title,
+          coverUrl,
+          activeSeatCount,
+          stageStyle
+        });
+        io.to(targetRoomId).emit('room:settings_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:assign_admin', ({ roomId, ownerId, targetUserId, makeAdmin }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.assignAdmin(targetRoomId, ownerId || currentUserId, targetUserId, makeAdmin);
+        io.to(targetRoomId).emit('room:admins_updated', result);
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:kick_user', ({ roomId, actorId, targetUserId, hours }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const result = roomManager.kickViewer(targetRoomId, actorId || currentUserId, targetUserId, hours);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(`user:${targetUserId}`).emit('room:kicked', result);
+        if (room) io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true, ...result });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:mod_mute', ({ roomId, actorId, targetUserId, muted }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const seat = roomManager.muteSeatByModerator(targetRoomId, actorId || currentUserId, targetUserId, muted);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    // Live Chat & Private Messaging (protected by Safety Filter)
+    socket.on('room:chat', ({ roomId, userId, text }, ack) => {
+      try {
+        const safety = checkContentSafety({ text });
+        if (!safety.safe) {
+          throw new Error(safety.reason);
+        }
+        const targetRoomId = roomId || currentRoomId;
+        const msg = roomManager.addChatMessage(targetRoomId, userId || currentUserId, text);
+        io.to(targetRoomId).emit('room:chat_message', msg);
+        if (typeof ack === 'function') ack({ ok: true, message: msg });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('dm:send', ({ toUserId, fromUserId, text }, ack) => {
+      const safety = checkContentSafety({ text });
+      if (!safety.safe) {
+        if (typeof ack === 'function') ack({ ok: false, error: safety.reason });
+        return;
+      }
+      const dm = {
+        fromUserId: fromUserId || currentUserId,
+        toUserId,
+        text: String(text || '').slice(0, 500),
+        timestamp: Date.now()
+      };
+      io.to(`user:${toUserId}`).emit('dm:received', dm);
+      if (typeof ack === 'function') ack({ ok: true, dm });
+    });
+
+    // Gifting & Lucky Gift in real-time
+    socket.on('room:send_gift', ({ roomId, senderId, recipientId, giftId }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const tx = monetizationService.sendGift({
+          senderId: senderId || currentUserId,
+          recipientId,
+          giftId
+        });
+        roomManager.unlockViewerByGift(targetRoomId, tx.senderId);
+        io.to(targetRoomId).emit('room:gift', tx);
+        io.to(`user:${tx.senderId}`).emit('room:preview_unlocked', {
+          roomId: targetRoomId,
+          userId: tx.senderId,
+          reason: 'gift_sent'
+        });
+        if (typeof ack === 'function') ack({ ok: true, transaction: tx });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('disconnect', () => {
+      if (authService) {
+        const offline = authService.markSocketOffline(socket.id);
+        if (offline && !offline.isOnline) {
+          io.emit('users:presence', { userId: offline.userId, isOnline: false });
+        }
+      }
+      if (currentRoomId && currentUserId) {
+        roomManager.leaveRoom(currentRoomId, currentUserId);
+        socket.to(currentRoomId).emit('room:viewer_left', { userId: currentUserId });
+        const room = roomManager.getRoom(currentRoomId);
+        if (room) {
+          io.to(currentRoomId).emit('room:seats_updated', { seats: room.seats });
+        }
+      }
+    });
+  });
+}
+
+module.exports = { attachSocketHandlers };

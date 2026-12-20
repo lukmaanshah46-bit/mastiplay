@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Smart TV Frame -->
+    <path
+        android:fillColor="#18142E"
+        android:pathData="M18,28h50a4,4 0 0,1 4,4v34a4,4 0 0,1 -4,4H18a4,4 0 0,1 -4,-4V32a4,4 0 0,1 4,-4z" />
+    <!-- TV Screen -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M21,31h44a2,2 0 0,1 2,2v27a2,2 0 0,1 -2,2H21a2,2 0 0,1 -2,-2V33a2,2 0 0,1 2,-2z" />
+    <!-- Play Triangle on TV -->
+    <path
+        android:fillColor="#18142E"
+        android:pathData="M38,38l13,8.5L38,55z" />
+    <!-- TV Stand -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,70h8v6h-8zM31,75h24a2,2 0 0,1 0,4H31a2,2 0 0,1 0,-4z" />
+    <!-- Remote Body -->
+    <path
+        android:fillColor="#121024"
+        android:pathData="M68,36h18a5,5 0 0,1 5,5v38a5,5 0 0,1 -5,5H68a5,5 0 0,1 -5,-5V41a5,5 0 0,1 5,-5z" />
+    <!-- Remote Power Button -->
+    <path
+        android:fillColor="#FF4060"
+        android:pathData="M71,41a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0" />
+    <!-- Remote D-Pad -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M71,54a6,6 0 1,0 12,0a6,6 0 1,0 -12,0" />
+    <path
+        android:fillColor="#18142E"
+        android:pathData="M74.5,54a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0" />
+    <!-- Remote Keypad Buttons -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M71,65a2,2 0 1,0 4,0a2,2 0 1,0 -4,0 M79,65a2,2 0 1,0 4,0a2,2 0 1,0 -4,0 M71,72a2,2 0 1,0 4,0a2,2 0 1,0 -4,0 M79,72a2,2 0 1,0 4,0a2,2 0 1,0 -4,0" />
+</vector>

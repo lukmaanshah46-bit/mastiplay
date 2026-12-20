@@ -1,0 +1,1653 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:socket_io_client/socket_io_client.dart' as sio;
+import 'package:video_player/video_player.dart';
+import '../models/masti_models.dart';
+import '../services/api_client.dart';
+import '../services/native_bridge.dart';
+import '../services/realtime_service.dart';
+
+class AppState extends ChangeNotifier {
+  final ApiClient api = ApiClient();
+  final NativeBridge native = NativeBridge();
+
+  MastiUser? user;
+  bool loading = false;
+  String? errorMessage;
+  bool backendOnline = false;
+  Map<String, dynamic>? availableUpdate;
+
+  String appName = 'MastiPlay';
+  String tagline = 'Watch, Voice Chat & Play Together';
+  String launcherAlias = 'com.mastiplay.mastiplay_app.LauncherDefault';
+
+  List<MastiTheme> themes = _fallbackThemes;
+  List<DpFrame> dpFrames = _fallbackFrames;
+  List<RoomSummary> rooms = _fallbackRooms;
+  List<GiftItem> gifts = _fallbackGifts;
+  List<ApkPluginItem> apkPlugins = _fallbackApks;
+  List<Map<String, dynamic>> localApkFiles = [];
+  List<Map<String, dynamic>> installedUserApps = [];
+  Set<String> permittedAppPackages = {};
+  bool _sessionRestored = false;
+  String deviceId = '';
+  List<Map<String, dynamic>> coinLedger = [];
+  Map<String, dynamic>? ownerDirectory;
+  RealtimeService? activeRealtime;
+  RoomSummary? activeMinimizedRoom;
+  VideoPlayerController? minimizedVideoCtrl;
+  bool minimizedVideoMode = false;
+  bool minimizedYoutubeMode = false;
+  bool minimizedAudioMode = false;
+  String minimizedAudioTitle = '';
+  String minimizedAudioArtist = '';
+  String minimizedAudioArtUrl = '';
+  List<Map<String, dynamic>> minimizedAudioPlaylist = [];
+  int minimizedAudioIndex = 0;
+  bool minimizedIsMiniPlayer = false;
+  String minimizedQuality = 'auto';
+  String minimizedMediaUrl = '';
+  List<Map<String, dynamic>> downloadedSongs = [];
+  List<Map<String, dynamic>> recentSongs = [];
+  List<Map<String, dynamic>> phoneLibrarySongs = [];
+  List<Map<String, dynamic>> liveUsers = [];
+  sio.Socket? _presenceSocket;
+  bool _apksLoaded = false;
+
+  // Masti AI Assistant Framework (Memory, Tasks, Schedules, Privacy & Modularity)
+  String aiResponseMode = 'standard'; // compact | standard | comprehensive
+  bool aiPrivacyMask = true;
+  String aiLanguage = 'hi';
+  List<Map<String, dynamic>> aiTasks = [];
+  List<Map<String, dynamic>> aiHistory = [];
+  List<Map<String, dynamic>> aiSavedNotes = [];
+  int get aiPendingTasksCount => aiTasks.where((t) => t['status'] != 'done').length;
+  List<Map<String, String>> events = [
+    {
+      'id': 'evt_ipl_mega',
+      'title': 'IPL Mega Watch & Voice Party',
+      'time': 'LIVE NOW • Cricket & 10-Seat Voice',
+      'reward': 'Win up to 50x Lucky Coins',
+    },
+    {
+      'id': 'evt_greedy_cup',
+      'title': 'Greedy Gaming Royal Cup',
+      'time': 'Starts in 20m • Mini-Game Event',
+      'reward': '5,000 Coin Prize Pool',
+    },
+    {
+      'id': 'evt_bollywood_premiere',
+      'title': 'Friday Bollywood 720p Premiere',
+      'time': 'Tonight 9:00 PM • 3m Free Preview',
+      'reward': 'Free Blazing Crown DP Frame',
+    },
+  ];
+
+  String formatCoins(int amount) {
+    if (amount >= 1000000000000) return '${(amount / 1000000000000).toStringAsFixed(1)}T';
+    if (amount >= 1000000000) return '${(amount / 1000000000).toStringAsFixed(1)}B';
+    if (amount >= 1000000) return '${(amount / 1000000).toStringAsFixed(1)}M';
+    if (amount >= 1000) return '${(amount / 1000).toStringAsFixed(1)}K';
+    return '$amount';
+  }
+
+  List<Map<String, dynamic>> get visibleAllowedApps {
+    if (permittedAppPackages.isEmpty) return [];
+    return installedUserApps
+        .where((app) => permittedAppPackages.contains(app['packageName']?.toString()))
+        .toList();
+  }
+
+  Future<void> _saveSession() async {
+    try {
+      if (user != null) {
+        await native.savePref('saved_user', jsonEncode(user!.toJson()));
+      }
+      await native.savePref('api_base_url', api.baseUrl);
+    } catch (_) {}
+  }
+
+  Future<void> restoreSession() async {
+    if (_sessionRestored) return;
+    _sessionRestored = true;
+    try {
+      final savedUrl = await native.loadPref('api_base_url');
+      if (savedUrl != null &&
+          savedUrl.isNotEmpty &&
+          !savedUrl.contains('127.0.0.1') &&
+          !savedUrl.contains('lhr.life') &&
+          !savedUrl.contains('serveousercontent.com') &&
+          !savedUrl.contains('trycloudflare.com')) {
+        api.baseUrl = savedUrl;
+      }
+      var storedDevice = await native.loadPref('device_id');
+      if (storedDevice == null || storedDevice.isEmpty) {
+        storedDevice = 'dev_${DateTime.now().millisecondsSinceEpoch}';
+        await native.savePref('device_id', storedDevice);
+      }
+      deviceId = storedDevice;
+      final rawPermitted = await native.loadPref('permitted_apps');
+      if (rawPermitted != null && rawPermitted.isNotEmpty) {
+        final decoded = jsonDecode(rawPermitted);
+        if (decoded is List) {
+          permittedAppPackages = decoded.map((e) => e.toString()).toSet();
+        }
+      }
+      final rawUser = await native.loadPref('saved_user');
+      if (rawUser != null && rawUser.isNotEmpty) {
+        user = MastiUser.fromJson(Map<String, dynamic>.from(jsonDecode(rawUser) as Map));
+      }
+      final rawDl = await native.loadPref('downloaded_songs_v1');
+      if (rawDl != null && rawDl.isNotEmpty) {
+        final decoded = jsonDecode(rawDl);
+        if (decoded is List) {
+          downloadedSongs = decoded
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .where((s) => s['localPath'] != null && File(s['localPath'].toString()).existsSync())
+              .toList();
+        }
+      }
+      final rawRec = await native.loadPref('recent_songs_v1');
+      if (rawRec != null && rawRec.isNotEmpty) {
+        final decoded = jsonDecode(rawRec);
+        if (decoded is List) {
+          recentSongs = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+      final rawAiPrefs = await native.loadPref('masti_ai_prefs_v1');
+      if (rawAiPrefs != null && rawAiPrefs.isNotEmpty) {
+        final p = Map<String, dynamic>.from(jsonDecode(rawAiPrefs) as Map);
+        aiResponseMode = p['responseMode']?.toString() ?? 'standard';
+        aiPrivacyMask = p['privacyMask'] != false;
+        aiLanguage = p['language']?.toString() ?? 'hi';
+      }
+      final rawAiTasks = await native.loadPref('masti_ai_tasks_v1');
+      if (rawAiTasks != null && rawAiTasks.isNotEmpty) {
+        final decoded = jsonDecode(rawAiTasks);
+        if (decoded is List) {
+          aiTasks = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+      final rawAiHist = await native.loadPref('masti_ai_history_v1');
+      if (rawAiHist != null && rawAiHist.isNotEmpty) {
+        final decoded = jsonDecode(rawAiHist);
+        if (decoded is List) {
+          aiHistory = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<List<Map<String, dynamic>>> searchOnlineMovies(String query) async {
+    final q = query.trim().isEmpty ? 'hindi classic movie' : query.trim();
+    try {
+      final res = await api.getJson('/videos/movies/search?q=${Uri.encodeComponent(q)}');
+      if (res['movies'] is List) {
+        return (res['movies'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return [
+      {
+        'id': 'yt_local_q',
+        'title': 'Watch "$q" on YouTube Cinema (480p)',
+        'year': 'Latest & Old',
+        'category': 'YouTube Search',
+        'streamUrl': 'https://m.youtube.com/results?search_query=${Uri.encodeComponent('$q full movie')}',
+        'type': 'youtube',
+        'badge': 'YouTube 480p',
+      },
+      {
+        'id': 'mov_sintel_fb',
+        'title': 'Sintel (Fantasy Action HD)',
+        'year': '2010',
+        'category': 'Action',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+        'type': 'mp4',
+        'badge': 'Direct HD MP4',
+      },
+    ];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchLiveTvChannels({String category = 'all', String query = ''}) async {
+    try {
+      final res = await api.getJson(
+        '/videos/livetv?category=${Uri.encodeComponent(category)}&q=${Uri.encodeComponent(query)}',
+      );
+      if (res['channels'] is List) {
+        return (res['channels'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return [
+      {
+        'id': 'tv_9xm',
+        'name': '9XM Bollywood Music',
+        'category': 'Music',
+        'country': 'IN',
+        'streamUrl': 'https://wiselp.wiseplayout.com/9XM/master.m3u8',
+        'badge': 'LIVE TV • IN',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_9x_jalwa',
+        'name': '9X Jalwa Evergreen',
+        'category': 'Music',
+        'country': 'IN',
+        'streamUrl': 'https://wiselp.wiseplayout.com/9X_Jalwa/master.m3u8',
+        'badge': 'LIVE TV • IN',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_4tv_news',
+        'name': '4TV News',
+        'category': 'News',
+        'country': 'IN',
+        'streamUrl': 'https://cdn.pishow.tv/ott/live/1007/master.m3u8',
+        'badge': 'LIVE TV • News',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_vip_cinema',
+        'name': 'Masti VIP Cinema Showcase HD',
+        'category': 'VIP',
+        'country': 'IN',
+        'streamUrl': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+        'badge': 'VIP • 25 Coins',
+        'accessTier': 'vip',
+        'unlockCoins': 25,
+      },
+    ];
+  }
+
+  Future<void> _saveAiLocalState() async {
+    try {
+      await native.savePref(
+        'masti_ai_prefs_v1',
+        jsonEncode({
+          'responseMode': aiResponseMode,
+          'privacyMask': aiPrivacyMask,
+          'language': aiLanguage,
+        }),
+      );
+      await native.savePref('masti_ai_tasks_v1', jsonEncode(aiTasks));
+      await native.savePref('masti_ai_history_v1', jsonEncode(aiHistory.take(25).toList()));
+    } catch (_) {}
+  }
+
+  void _applyAssistantPayload(Map<String, dynamic> data) {
+    if (data['preferences'] is Map) {
+      final p = Map<String, dynamic>.from(data['preferences'] as Map);
+      aiResponseMode = p['responseMode']?.toString() ?? aiResponseMode;
+      aiPrivacyMask = p['privacyMask'] != false;
+      aiLanguage = p['language']?.toString() ?? aiLanguage;
+      if (p['savedNotes'] is List) {
+        aiSavedNotes = (p['savedNotes'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
+    }
+    if (data['tasks'] is List) {
+      aiTasks = (data['tasks'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (data['history'] is List) {
+      aiHistory = (data['history'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    _saveAiLocalState();
+    notifyListeners();
+  }
+
+  Future<void> refreshAssistantState() async {
+    try {
+      final uid = Uri.encodeComponent(user?.id ?? 'usr_guest');
+      final res = await api.getJson('/assistant/state?userId=$uid');
+      _applyAssistantPayload(res);
+    } catch (_) {}
+  }
+
+  Future<void> updateAiPreferences({
+    String? responseMode,
+    bool? privacyMask,
+    String? language,
+    String? addNote,
+  }) async {
+    if (responseMode != null) aiResponseMode = responseMode;
+    if (privacyMask != null) aiPrivacyMask = privacyMask;
+    if (language != null) aiLanguage = language;
+    await _saveAiLocalState();
+    notifyListeners();
+    try {
+      final res = await api.postJson('/assistant/preferences', {
+        'userId': user?.id ?? 'usr_guest',
+        'responseMode': ?responseMode,
+        'privacyMask': ?privacyMask,
+        'language': ?language,
+        if (addNote != null && addNote.trim().isNotEmpty) 'addNote': addNote.trim(),
+      });
+      _applyAssistantPayload(res);
+    } catch (_) {}
+  }
+
+  Future<void> addAiTask(
+    String title, {
+    String dueAtLabel = 'Today',
+    String priority = 'normal',
+    String category = 'Schedule',
+  }) async {
+    final clean = title.trim();
+    if (clean.isEmpty) return;
+    try {
+      final res = await api.postJson('/assistant/tasks', {
+        'userId': user?.id ?? 'usr_guest',
+        'title': clean,
+        'dueAtLabel': dueAtLabel,
+        'priority': priority,
+        'category': category,
+      });
+      _applyAssistantPayload(res);
+    } catch (_) {
+      aiTasks.insert(0, {
+        'id': 'local_${DateTime.now().millisecondsSinceEpoch}',
+        'title': clean,
+        'dueAtLabel': dueAtLabel,
+        'priority': priority,
+        'status': 'pending',
+        'category': category,
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      await _saveAiLocalState();
+      notifyListeners();
+    }
+  }
+
+  Future<void> toggleAiTask(String taskId) async {
+    try {
+      final res = await api.postJson('/assistant/tasks/${Uri.encodeComponent(taskId)}/toggle', {
+        'userId': user?.id ?? 'usr_guest',
+      });
+      _applyAssistantPayload(res);
+    } catch (_) {
+      for (final t in aiTasks) {
+        if (t['id'] == taskId) {
+          t['status'] = t['status'] == 'done' ? 'pending' : 'done';
+        }
+      }
+      await _saveAiLocalState();
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteAiTask(String taskId) async {
+    try {
+      final uid = Uri.encodeComponent(user?.id ?? 'usr_guest');
+      final res = await api.deleteJson('/assistant/tasks/${Uri.encodeComponent(taskId)}?userId=$uid');
+      _applyAssistantPayload(res);
+    } catch (_) {
+      aiTasks.removeWhere((t) => t['id'] == taskId);
+      await _saveAiLocalState();
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearAiHistory() async {
+    aiHistory = [];
+    await _saveAiLocalState();
+    notifyListeners();
+    try {
+      final uid = Uri.encodeComponent(user?.id ?? 'usr_guest');
+      await api.deleteJson('/assistant/history?userId=$uid');
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> askAssistant(String query, {String? modeOverride}) async {
+    final mode = modeOverride ?? aiResponseMode;
+    Map<String, dynamic> devInfo = {};
+    try {
+      devInfo = await native.getDeviceBuildInfo();
+    } catch (_) {}
+    final deviceState = {
+      'abi': devInfo['abi'] ?? 'arm64-v8a',
+      'sdkInt': devInfo['sdkInt'] ?? '',
+      'versionName': devInfo['versionName'] ?? '1.0.10',
+      'serverUrl': api.baseUrl,
+      'micActive': activeRealtime != null,
+    };
+    final apps = visibleAllowedApps
+        .map((a) => {'label': a['label'] ?? '', 'packageName': a['packageName'] ?? ''})
+        .toList();
+    try {
+      final res = await api.postJson('/assistant/query', {
+        'userId': user?.id ?? 'usr_guest',
+        'query': query,
+        'mode': mode,
+        'deviceState': deviceState,
+        'permittedApps': apps,
+      });
+      aiHistory.insert(0, res);
+      if (aiHistory.length > 25) aiHistory = aiHistory.sublist(0, 25);
+      await refreshAssistantState();
+      await _saveAiLocalState();
+      notifyListeners();
+      return res;
+    } catch (e) {
+      final fallback = <String, dynamic>{
+        'ok': false,
+        'intent': 'offline_fallback',
+        'mode': mode,
+        'needsClarification': true,
+        'verifiedSource': 'MastiPlay Offline Fallback',
+        'summary': 'Server unreachable right now ($e). Check connection or try local Tasks & Permitted Apps.',
+        'bullets': ['Tasks stored locally: ${aiTasks.length}', 'Permitted apps ready: ${apps.length}'],
+        'actions': <Map<String, dynamic>>[],
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      };
+      aiHistory.insert(0, fallback);
+      await _saveAiLocalState();
+      notifyListeners();
+      return fallback;
+    }
+  }
+
+  Future<void> togglePermittedApp(String packageName) async {
+    if (permittedAppPackages.contains(packageName)) {
+      permittedAppPackages.remove(packageName);
+    } else {
+      permittedAppPackages.add(packageName);
+    }
+    notifyListeners();
+    try {
+      await native.savePref('permitted_apps', jsonEncode(permittedAppPackages.toList()));
+    } catch (_) {}
+  }
+
+  void addUnlimitedCoins() {
+    if (user == null) return;
+    user!.coins += 1000000000000;
+    _saveSession();
+    notifyListeners();
+  }
+
+  void updateProfile({String? displayName, String? avatarUrl, String? activeFrameId}) {
+    updateFullProfile(
+      displayName: displayName,
+      avatarUrl: avatarUrl,
+      activeFrameId: activeFrameId,
+    );
+  }
+
+  Future<String?> updateFullProfile({
+    String? displayName,
+    String? avatarUrl,
+    String? localAvatarPath,
+    String? dob,
+    String? gender,
+    String? activeFrameId,
+    String? newPassword,
+    double skinRatio = 0.0,
+  }) async {
+    if (user == null) return 'Not signed in';
+    if (displayName != null && !isSafeContentText(displayName)) {
+      return 'Blocked by MastiPlay Safety Filter: Please use an appropriate username.';
+    }
+    if (avatarUrl != null && !isSafeContentText(avatarUrl)) {
+      return 'Blocked by MastiPlay DP Filter: Explicit avatar URL is not allowed.';
+    }
+    if (localAvatarPath != null && localAvatarPath.isNotEmpty) {
+      final safety = await native.checkImageSafety(localAvatarPath);
+      if (safety['safe'] == false) {
+        return safety['reason']?.toString() ?? 'Blocked by MastiPlay DP Filter: Inappropriate photo detected.';
+      }
+      skinRatio = (safety['skinRatio'] as num?)?.toDouble() ?? skinRatio;
+    }
+    user = MastiUser(
+      id: user!.id,
+      mastiId: user!.mastiId,
+      displayName: (displayName != null && displayName.trim().isNotEmpty) ? displayName.trim() : user!.displayName,
+      provider: user!.provider,
+      email: user!.email,
+      phone: user!.phone,
+      avatarUrl: avatarUrl ?? user!.avatarUrl,
+      localAvatarPath: localAvatarPath ?? user!.localAvatarPath,
+      dob: dob ?? user!.dob,
+      gender: gender ?? user!.gender,
+      coins: user!.coins,
+      earnedCoins: user!.earnedCoins,
+      activeThemeId: user!.activeThemeId,
+      unlockedThemes: user!.unlockedThemes,
+      activeFrameId: activeFrameId ?? user!.activeFrameId,
+      frameLevels: user!.frameLevels,
+    );
+    await _saveSession();
+    notifyListeners();
+
+    try {
+      final res = await api.putJson('/users/${user!.id}/profile', {
+        'displayName': user!.displayName,
+        'avatarUrl': user!.avatarUrl,
+        'dob': user!.dob,
+        'gender': user!.gender,
+        'skinRatio': skinRatio,
+        if (newPassword != null && newPassword.trim().isNotEmpty) 'newPassword': newPassword.trim(),
+      });
+      if (res['user'] is Map) {
+        final serverUser = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+        user = MastiUser(
+          id: serverUser.id,
+          mastiId: serverUser.mastiId,
+          displayName: serverUser.displayName,
+          provider: serverUser.provider,
+          email: serverUser.email,
+          phone: serverUser.phone,
+          avatarUrl: serverUser.avatarUrl,
+          localAvatarPath: localAvatarPath ?? user!.localAvatarPath,
+          dob: serverUser.dob,
+          gender: serverUser.gender,
+          coins: serverUser.coins,
+          earnedCoins: serverUser.earnedCoins,
+          activeThemeId: serverUser.activeThemeId,
+          unlockedThemes: serverUser.unlockedThemes,
+          activeFrameId: serverUser.activeFrameId,
+          frameLevels: serverUser.frameLevels,
+        );
+        await _saveSession();
+        notifyListeners();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+  Future<void> launchEvent({required String title, required String time, required String reward}) async {
+    events = [
+      {
+        'id': 'evt_${DateTime.now().millisecondsSinceEpoch}',
+        'title': title,
+        'time': time,
+        'reward': reward,
+      },
+      ...events,
+    ];
+    notifyListeners();
+  }
+
+  MastiTheme get activeTheme {
+    final targetId = user?.activeThemeId ?? 'neon_pulse';
+    return themes.firstWhere((t) => t.id == targetId, orElse: () => themes.first);
+  }
+
+  DpFrame get activeFrame {
+    final targetId = user?.activeFrameId ?? 'frame_starter_glow';
+    return dpFrames.firstWhere((f) => f.id == targetId, orElse: () => dpFrames.first);
+  }
+
+  Future<void> refreshDeviceApks({bool force = false}) async {
+    if (_apksLoaded && !force && installedUserApps.isNotEmpty) return;
+    try {
+      localApkFiles = await native.listLocalApks();
+      installedUserApps = await native.listInstalledUserApps();
+      _apksLoaded = true;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> checkForAppUpdate() async {
+    final dev = await native.getDeviceBuildInfo();
+    final vCode = dev['versionCode'] ?? 7007;
+    final abi = Uri.encodeComponent(dev['abi']?.toString() ?? 'arm64-v8a');
+    final candidates = {
+      if (api.baseUrl.isNotEmpty) api.baseUrl,
+      ApiClient.permanentCloudServerUrl,
+      ApiClient.defaultPublicServerUrl,
+      ...ApiClient.fallbackUrls,
+    };
+    for (final url in candidates) {
+      try {
+        api.baseUrl = url;
+        final upd = await api.getJson(
+          '/app-update?currentVersionCode=$vCode&abi=$abi',
+          timeout: const Duration(seconds: 5),
+        );
+        availableUpdate = upd;
+        backendOnline = true;
+        notifyListeners();
+        return upd;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<void> bootstrap() async {
+    await restoreSession();
+    loading = true;
+    notifyListeners();
+    try {
+      Map<String, dynamic>? cfg;
+      final bootstrapCandidates = {
+        if (api.baseUrl.isNotEmpty) api.baseUrl,
+        ApiClient.permanentCloudServerUrl,
+        ApiClient.defaultPublicServerUrl,
+        ...ApiClient.fallbackUrls,
+      };
+      for (final candidate in bootstrapCandidates) {
+        try {
+          api.baseUrl = candidate;
+          cfg = await api.getJson('/config', timeout: const Duration(seconds: 4));
+          break;
+        } catch (_) {}
+      }
+      if (cfg == null) throw Exception('Backend unreachable');
+      final brand = cfg['branding'] as Map<String, dynamic>?;
+      if (brand != null) {
+        appName = brand['appName']?.toString() ?? appName;
+        tagline = brand['tagline']?.toString() ?? tagline;
+        launcherAlias = brand['launcherAlias']?.toString() ?? launcherAlias;
+      }
+      if (cfg['themes'] is List) {
+        themes = (cfg['themes'] as List)
+            .map((e) => MastiTheme.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (cfg['dpFrames'] is List) {
+        dpFrames = (cfg['dpFrames'] as List)
+            .map((e) => DpFrame.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+
+      final roomsData = await api.getJson('/rooms');
+      if (roomsData['rooms'] is List) {
+        rooms = (roomsData['rooms'] as List)
+            .map((e) => RoomSummary.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+
+      final catData = await api.getJson('/monetization/catalog');
+      if (catData['gifts'] is List) {
+        gifts = (catData['gifts'] as List)
+            .map((e) => GiftItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+
+      final apkData = await api.getJson('/apks');
+      if (apkData['apks'] is List) {
+        apkPlugins = (apkData['apks'] as List)
+            .map((e) => ApkPluginItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      try {
+        final dev = await native.getDeviceBuildInfo();
+        final vCode = dev['versionCode'] ?? 7007;
+        final abi = Uri.encodeComponent(dev['abi']?.toString() ?? 'arm64-v8a');
+        final upd = await api.getJson(
+          '/app-update?currentVersionCode=$vCode&abi=$abi',
+          timeout: const Duration(seconds: 4),
+        );
+        if (upd['updateAvailable'] == true) {
+          availableUpdate = upd;
+        } else {
+          availableUpdate = upd;
+        }
+      } catch (_) {}
+      backendOnline = true;
+      errorMessage = null;
+      if (user != null) {
+        connectPresenceSocket();
+        unawaited(refreshLiveUsers());
+      }
+    } catch (_) {
+      backendOnline = false;
+    } finally {
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshRooms() async {
+    try {
+      final roomsData = await api.getJson('/rooms');
+      if (roomsData['rooms'] is List) {
+        rooms = (roomsData['rooms'] as List)
+            .map((e) => RoomSummary.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        backendOnline = true;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<RoomSummary?> createLiveRoom({
+    required String title,
+    required String category,
+  }) async {
+    if (user == null) return null;
+    try {
+      final res = await api.postJson('/rooms', {
+        'title': title,
+        'category': category,
+        'ownerId': user!.id,
+        'ownerMastiId': user!.mastiId,
+        'ownerName': user!.displayName,
+      });
+      await refreshRooms();
+      final roomMap = res['room'] as Map<String, dynamic>?;
+      if (roomMap != null) {
+        return RoomSummary.fromJson({
+          ...roomMap,
+          'occupiedSeats': 1,
+          'maxQuality': '720p',
+          'minQuality': '144p',
+        });
+      }
+    } catch (_) {
+      final localRoom = RoomSummary(
+        id: 'room_${DateTime.now().millisecondsSinceEpoch}',
+        title: title,
+        category: category,
+        ownerId: user!.id,
+        ownerName: user!.displayName,
+        coverUrl: '',
+        occupiedSeats: 1,
+        maxSeats: 10,
+        viewerCount: 1,
+        isPlaying: true,
+        maxQuality: '720p',
+        minQuality: '144p',
+      );
+      rooms = [localRoom, ...rooms];
+      notifyListeners();
+      return localRoom;
+    }
+    return null;
+  }
+
+  Future<String?> requestOtp(String phone) async {
+    try {
+      final res = await api.postJson('/auth/otp/request', {'phone': phone});
+      return res['devOtp']?.toString();
+    } catch (_) {
+      return '123456';
+    }
+  }
+
+  Future<void> verifyOtp(String phone, String code, String displayName) async {
+    loading = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      final res = await api.postJson('/auth/otp/verify', {
+        'phone': phone,
+        'code': code,
+        'displayName': displayName,
+        'deviceId': deviceId,
+      });
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      backendOnline = true;
+    } catch (e) {
+      if (e.toString().contains('Maximum 4 IDs')) {
+        errorMessage = e.toString().replaceFirst('Exception: ', '');
+        loading = false;
+        notifyListeners();
+        return;
+      }
+      // Local sandbox login fallback if backend server isn't started yet
+      final suffix = phone.substring(phone.length > 6 ? phone.length - 6 : 0);
+      user = MastiUser(
+        id: 'usr_local_otp',
+        mastiId: 'MP-$suffix',
+        displayName: displayName.isEmpty ? 'Player ${phone.substring(phone.length > 4 ? phone.length - 4 : 0)}' : displayName,
+        provider: 'mobile_otp',
+        phone: phone,
+        avatarUrl: '',
+        coins: 999000000000,
+        earnedCoins: 0,
+        activeThemeId: 'neon_pulse',
+        unlockedThemes: ['neon_pulse', 'sunset_cinema'],
+        activeFrameId: 'frame_starter_glow',
+        frameLevels: {'frame_starter_glow': 1},
+      );
+      errorMessage = null;
+    } finally {
+      await _saveSession();
+      if (user != null) {
+        connectPresenceSocket();
+        unawaited(refreshLiveUsers());
+      }
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> loginWithId(String mastiId, String password) async {
+    loading = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      final res = await api.postJson('/auth/login-id', {
+        'mastiId': mastiId.trim(),
+        'password': password,
+      });
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      backendOnline = true;
+      await _saveSession();
+      connectPresenceSocket();
+      unawaited(refreshLiveUsers());
+      return true;
+    } catch (e) {
+      errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<RoomSummary> getOrCreateMyRoom() async {
+    final currentUser = user;
+    final ownerId = currentUser?.id ?? 'usr_local';
+    final ownerName = currentUser?.displayName ?? 'Host';
+    final existing = rooms.where((r) => r.ownerId == ownerId || r.ownerName == ownerName).toList();
+    if (existing.isNotEmpty) return existing.first;
+
+    final localRoom = RoomSummary(
+      id: 'room_${ownerId}_${DateTime.now().millisecondsSinceEpoch}',
+      title: "$ownerName's Royal Room",
+      category: 'Voice Party',
+      ownerId: ownerId,
+      ownerMastiId: currentUser?.mastiId ?? 'MP-100001',
+      ownerName: ownerName,
+      coverUrl: '',
+      occupiedSeats: 1,
+      maxSeats: 10,
+      viewerCount: 1,
+      isPlaying: true,
+      maxQuality: '720p',
+      minQuality: '144p',
+    );
+    rooms = [localRoom, ...rooms];
+    notifyListeners();
+
+    // Sync room creation to server in background so My Room opens instantly without blocking or crashing
+    if (currentUser != null) {
+      unawaited(createLiveRoom(
+        title: localRoom.title,
+        category: localRoom.category,
+      ).then((_) {}).catchError((_) {}));
+    }
+    return localRoom;
+  }
+
+  Future<List<Map<String, dynamic>>> searchOnlineMusic(String query) async {
+    final q = query.trim().isEmpty ? 'bollywood hits' : query.trim();
+    try {
+      final res = await api.getJson('/music/search?q=${Uri.encodeQueryComponent(q)}', timeout: const Duration(seconds: 10));
+      if (res['tracks'] is List) {
+        return (res['tracks'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  bool isSongDownloaded(String id) => downloadedSongs.any((s) => s['id'] == id);
+
+  Future<String> downloadSongOffline(Map<String, dynamic> track) async {
+    final id = track['id']?.toString() ?? 'song_${DateTime.now().millisecondsSinceEpoch}';
+    final streamUrl = track['streamUrl']?.toString() ?? '';
+    if (streamUrl.isEmpty) return 'No downloadable URL';
+    if (isSongDownloaded(id)) return 'Already saved in Downloads!';
+
+    final res = await native.downloadMusicTrack(id, streamUrl);
+    if (res['ok'] == true && res['localPath'] != null) {
+      final entry = {
+        ...track,
+        'id': id,
+        'localPath': res['localPath'].toString(),
+        'badge': 'Downloaded Offline',
+        'downloadedAt': DateTime.now().millisecondsSinceEpoch,
+      };
+      downloadedSongs = [entry, ...downloadedSongs.where((e) => e['id'] != id)];
+      await native.savePref('downloaded_songs_v1', jsonEncode(downloadedSongs));
+      notifyListeners();
+      return 'Saved "${track['title']}" permanently offline!';
+    }
+    return res['error']?.toString() ?? 'Download failed';
+  }
+
+  Future<void> removeDownloadedSong(String id) async {
+    final match = downloadedSongs.where((s) => s['id'] == id).toList();
+    for (final s in match) {
+      await native.deleteMusicTrack(s['localPath']?.toString() ?? '');
+    }
+    downloadedSongs = downloadedSongs.where((s) => s['id'] != id).toList();
+    await native.savePref('downloaded_songs_v1', jsonEncode(downloadedSongs));
+    notifyListeners();
+  }
+
+  Future<void> recordPlayedSong(Map<String, dynamic> track) async {
+    final id = track['id']?.toString() ?? track['streamUrl']?.toString() ?? '';
+    if (id.isEmpty) return;
+    final entry = {...track, 'playedAt': DateTime.now().millisecondsSinceEpoch};
+    recentSongs = [entry, ...recentSongs.where((e) => (e['id'] ?? e['streamUrl']) != id)].take(40).toList();
+    await native.savePref('recent_songs_v1', jsonEncode(recentSongs));
+    notifyListeners();
+  }
+
+  Future<void> refreshLiveUsers() async {
+    try {
+      final vid = user?.id ?? '';
+      final res = await api.getJson('/users/live?viewerId=${Uri.encodeQueryComponent(vid)}', timeout: const Duration(seconds: 5));
+      if (res['users'] is List) {
+        liveUsers = (res['users'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void connectPresenceSocket() {
+    if (user == null) return;
+    final uid = user!.id;
+    _presenceSocket?.dispose();
+    _presenceSocket = sio.io(
+      api.socketOrigin,
+      sio.OptionBuilder()
+          .setTransports(['websocket', 'polling'])
+          .enableAutoConnect()
+          .enableReconnection()
+          .build(),
+    );
+    _presenceSocket!.on('connect', (_) {
+      _presenceSocket?.emit('user:online', {'userId': uid});
+      refreshLiveUsers();
+    });
+    _presenceSocket!.on('users:presence', (_) {
+      refreshLiveUsers();
+      refreshRooms();
+    });
+    _presenceSocket!.on('dm:received', (_) {
+      refreshInbox();
+    });
+    _presenceSocket!.connect();
+  }
+
+  Future<void> refreshPhoneMusicLibrary() async {
+    try {
+      phoneLibrarySongs = await native.scanSafePhoneMusicLibrary();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<List<Map<String, dynamic>>> searchUsersById(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return [];
+    try {
+      final vid = user?.id ?? '';
+      final res = await api.getJson('/users/search?q=${Uri.encodeQueryComponent(q)}&viewerId=${Uri.encodeQueryComponent(vid)}');
+      if (res['users'] is List) {
+        return (res['users'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  List<Map<String, dynamic>> followingUsers = [];
+  List<Map<String, dynamic>> followerUsers = [];
+  List<Map<String, dynamic>> friendUsers = [];
+  List<Map<String, dynamic>> inboxThreads = [];
+
+  static final RegExp _vulgarRegex = RegExp(
+    r'\b(porn|xxx|xvideos|xnxx|pornhub|onlyfans|nude|nudes|naked|hentai|nsfw|boob|boobs|tits|dick|cock|pussy|vagina|penis|fuck|fucking|fucker|bitch|slut|whore|asshole|bastard|sexvideo|sexchat|chut|choot|lund|lauda|gaand|gandu|randi|madarchod|bhenchod|bhosd|bhosdi|chutiya|chutiye|harami|kamina|kamini|nangi|nanga|ashlil|ashleel)\b',
+    caseSensitive: false,
+  );
+
+  bool isSafeContentText(String text) => !_vulgarRegex.hasMatch(text);
+
+  bool isFollowingUser(String targetId) => followingUsers.any((u) => u['id'] == targetId);
+  bool isFriendUser(String targetId) => friendUsers.any((u) => u['id'] == targetId);
+
+  Future<void> refreshSocial() async {
+    if (user == null) return;
+    try {
+      final res = await api.getJson('/social/${user!.id}', timeout: const Duration(seconds: 5));
+      followingUsers = ((res['following'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      followerUsers = ((res['followers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      friendUsers = ((res['friends'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<String?> toggleFollowUser(String targetUserId) async {
+    if (user == null) return 'Please log in first';
+    final currentlyFollowing = isFollowingUser(targetUserId);
+    try {
+      final res = await api.postJson(
+        currentlyFollowing ? '/social/unfollow' : '/social/follow',
+        {'userId': user!.id, 'targetUserId': targetUserId},
+      );
+      followingUsers = ((res['following'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      followerUsers = ((res['followers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      friendUsers = ((res['friends'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      notifyListeners();
+      return currentlyFollowing ? 'Unfollowed user' : (isFriendUser(targetUserId) ? 'You are now mutual Friends (Unlimited Inbox)!' : 'Followed!');
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<void> refreshInbox() async {
+    if (user == null) return;
+    try {
+      final res = await api.getJson('/inbox/${user!.id}', timeout: const Duration(seconds: 5));
+      inboxThreads = ((res['threads'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> fetchDirectThread(String partnerId) async {
+    if (user == null) return null;
+    try {
+      return await api.getJson('/inbox/${user!.id}/$partnerId');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> sendDirectMessage({
+    required String toUserId,
+    String type = 'text',
+    String text = '',
+    String mediaBase64 = '',
+    String mediaName = '',
+    int durationSec = 0,
+    double skinRatio = 0.0,
+  }) async {
+    if (user == null) return {'ok': false, 'error': 'Please sign in first'};
+    if (!isSafeContentText(text) || !isSafeContentText(mediaName)) {
+      return {
+        'ok': false,
+        'error': 'Blocked by MastiPlay Safety Filter: Vulgar or explicit content is not allowed.',
+      };
+    }
+    try {
+      final res = await api.postJson('/inbox/send', {
+        'fromUserId': user!.id,
+        'toUserId': toUserId,
+        'type': type,
+        'text': text,
+        'mediaBase64': mediaBase64,
+        'mediaName': mediaName,
+        'durationSec': durationSec,
+        'skinRatio': skinRatio,
+      });
+      await refreshInbox();
+      return {'ok': true, ...res};
+    } catch (e) {
+      return {'ok': false, 'error': e.toString().replaceFirst('Exception: ', '')};
+    }
+  }
+
+  Future<RoomSummary> resolveRoomForUser(Map<String, dynamic> targetUser) async {
+    if (targetUser['room'] is Map) {
+      return RoomSummary.fromJson(Map<String, dynamic>.from(targetUser['room'] as Map));
+    }
+    final targetId = targetUser['id']?.toString() ?? '';
+    final existing = rooms.where((r) => r.ownerId == targetId).toList();
+    if (existing.isNotEmpty) return existing.first;
+    final created = await api.postJson('/rooms', {
+      'title': "${targetUser['displayName'] ?? 'User'}'s Room",
+      'category': 'Voice Party',
+      'ownerId': targetId,
+      'ownerName': targetUser['displayName']?.toString() ?? 'User',
+    });
+    final room = RoomSummary.fromJson(Map<String, dynamic>.from(created['room'] as Map));
+    rooms = [room, ...rooms];
+    notifyListeners();
+    return room;
+  }
+
+  List<Map<String, dynamic>> feedbackReports = [];
+  Map<String, int> feedbackSummary = {};
+  final List<String> diagnosticLogs = [];
+
+  void recordDiagnostic(String msg) {
+    diagnosticLogs.add('[${DateTime.now().toIso8601String()}] $msg');
+    if (diagnosticLogs.length > 30) {
+      diagnosticLogs.removeAt(0);
+    }
+  }
+
+  Future<void> refreshFeedback() async {
+    try {
+      final res = await api.getJson('/feedback');
+      if (res['reports'] is List) {
+        feedbackReports = (res['reports'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+      if (res['summaryByCategory'] is Map) {
+        feedbackSummary = (res['summaryByCategory'] as Map).map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<bool> submitFeedback({
+    required String category,
+    required String message,
+    required int rating,
+    bool includeDiagnostics = true,
+  }) async {
+    final report = {
+      'userId': user?.id ?? 'usr_guest',
+      'mastiId': user?.mastiId ?? 'MP-GUEST',
+      'displayName': user?.displayName ?? 'MastiPlayer',
+      'category': category,
+      'message': message.trim(),
+      'rating': rating,
+      'diagnostics': includeDiagnostics ? diagnosticLogs.take(10).join('\n') : null,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    feedbackReports = [report, ...feedbackReports];
+    feedbackSummary[category] = (feedbackSummary[category] ?? 0) + 1;
+    notifyListeners();
+    try {
+      await api.postJson('/feedback', report);
+      await refreshFeedback();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> loginOAuth(String provider, String name, String email) async {
+    loading = true;
+    errorMessage = null;
+    notifyListeners();
+    try {
+      final res = await api.postJson('/auth/oauth/$provider', {
+        'token': '${provider}_demo_token_${DateTime.now().millisecondsSinceEpoch}',
+        'displayName': name,
+        'email': email,
+        'deviceId': deviceId,
+      });
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      backendOnline = true;
+    } catch (e) {
+      if (e.toString().contains('Maximum 4 IDs')) {
+        errorMessage = e.toString().replaceFirst('Exception: ', '');
+        loading = false;
+        notifyListeners();
+        return;
+      }
+      user = MastiUser(
+        id: 'usr_${provider}_local',
+        displayName: name,
+        provider: provider,
+        email: email,
+        avatarUrl: '',
+        coins: 999000000000,
+        earnedCoins: 0,
+        activeThemeId: 'neon_pulse',
+        unlockedThemes: ['neon_pulse', 'sunset_cinema'],
+        activeFrameId: 'frame_starter_glow',
+        frameLevels: {'frame_starter_glow': 1},
+      );
+    } finally {
+      await _saveSession();
+      if (user != null) {
+        connectPresenceSocket();
+        unawaited(refreshLiveUsers());
+      }
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateDynamicBranding({String? newName, String? newTagline, String? alias}) async {
+    if (newName != null && newName.trim().isNotEmpty) appName = newName.trim();
+    if (newTagline != null && newTagline.trim().isNotEmpty) tagline = newTagline.trim();
+    if (alias != null) {
+      launcherAlias = alias;
+      await native.switchLauncherBranding(alias);
+    }
+    notifyListeners();
+    try {
+      await api.putJson('/branding', {
+        'appName': appName,
+        'tagline': tagline,
+        'launcherAlias': launcherAlias,
+      });
+    } catch (_) {}
+  }
+
+  Future<String> selectOrUnlockTheme(MastiTheme theme) async {
+    if (user == null) return 'Login first';
+    try {
+      final res = await api.postJson('/users/${user!.id}/theme', {'themeId': theme.id});
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      await _saveSession();
+      notifyListeners();
+      return '${theme.name} activated';
+    } catch (e) {
+      if (!user!.unlockedThemes.contains(theme.id) && theme.isPaid) {
+        if (user!.coins < theme.priceCoins) return 'Need ${theme.priceCoins} coins';
+        user!.coins -= theme.priceCoins;
+        user!.unlockedThemes.add(theme.id);
+      }
+      user!.activeThemeId = theme.id;
+      await _saveSession();
+      notifyListeners();
+      return '${theme.name} activated';
+    }
+  }
+
+  Future<String> upgradeFrame(DpFrame frame) async {
+    if (user == null) return 'Login first';
+    try {
+      final res = await api.postJson('/users/${user!.id}/dp-frame/upgrade', {'frameId': frame.id});
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      await _saveSession();
+      notifyListeners();
+      return '${frame.name} upgraded to Lv.${res['level']}';
+    } catch (_) {
+      final current = user!.frameLevels[frame.id] ?? 0;
+      if (current == 0) {
+        if (user!.coins < frame.priceCoins) return 'Need ${frame.priceCoins} coins';
+        user!.coins -= frame.priceCoins;
+        user!.frameLevels[frame.id] = 1;
+      } else if (current < frame.maxLevel) {
+        final cost = frame.upgradeCostCoins * current;
+        if (user!.coins < cost) return 'Need $cost coins';
+        user!.coins -= cost;
+        user!.frameLevels[frame.id] = current + 1;
+      }
+      user!.activeFrameId = frame.id;
+      await _saveSession();
+      notifyListeners();
+      return '${frame.name} active at Lv.${user!.frameLevels[frame.id]}';
+    }
+  }
+
+  Future<String> buyCoinsGlobal({
+    required String providerId,
+    required double amount,
+    required String currency,
+    required String countryCode,
+  }) async {
+    if (user == null) return 'Login required';
+    try {
+      final orderRes = await api.postJson('/payments/create-order', {
+        'userId': user!.id,
+        'providerId': providerId,
+        'amount': amount,
+        'currency': currency,
+        'countryCode': countryCode,
+      });
+      final orderId = (orderRes['order'] as Map)['orderId'].toString();
+      final confirmRes = await api.postJson('/payments/$orderId/confirm', {});
+      user = MastiUser.fromJson(Map<String, dynamic>.from(confirmRes['user'] as Map));
+      await _saveSession();
+      notifyListeners();
+      return 'Added ${(orderRes['order'] as Map)['coinsAwarded']} coins via $providerId';
+    } catch (_) {
+      final rate = currency == 'INR' ? 10 : 800;
+      final added = (amount * rate).round();
+      user!.coins += added;
+      await _saveSession();
+      notifyListeners();
+      return 'Added $added coins ($providerId $currency)';
+    }
+  }
+
+  Future<String?> claimOwnerRole(String ownerPin) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/coins/claim-owner', {
+        'userId': user!.id,
+        'ownerPin': ownerPin.trim(),
+      });
+      user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+      await _saveSession();
+      notifyListeners();
+      return 'App Owner Panel activated!';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String> assignSellerCoins(String targetMastiId, int coinsToSeller) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/coins/owner/assign-seller', {
+        'ownerId': user!.id,
+        'targetMastiId': targetMastiId.trim(),
+        'coinsToSeller': coinsToSeller,
+      });
+      await refreshCoinLedger();
+      final sellerMap = Map<String, dynamic>.from(res['seller'] as Map);
+      return 'Promoted ${sellerMap['mastiId']} (${sellerMap['sellerBadgeId']}) +$coinsToSeller Seller coins';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String> transferSellerCoins(String targetMastiId, int amount) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/coins/seller/transfer', {
+        'sellerId': user!.id,
+        'targetMastiId': targetMastiId.trim(),
+        'amount': amount,
+      });
+      if (res['seller'] is Map) {
+        user = MastiUser.fromJson(Map<String, dynamic>.from(res['seller'] as Map));
+        await _saveSession();
+      }
+      await refreshCoinLedger();
+      notifyListeners();
+      final rec = Map<String, dynamic>.from(res['recipient'] as Map);
+      return 'Sent $amount coins to ${rec['displayName']} (${rec['mastiId']})!';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String> resetUserPasswordByOwner(String targetMastiId, String newPassword) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/owner/reset-password', {
+        'ownerId': user!.id,
+        'targetMastiId': targetMastiId.trim(),
+        'newPassword': newPassword.trim(),
+      });
+      return 'Password reset for ${res['displayName']} (${res['mastiId']})';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> fetchOwnerDirectory() async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.getJson('/owner/directory?ownerId=${user!.id}');
+      ownerDirectory = res;
+      notifyListeners();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<void> refreshCoinLedger() async {
+    if (user == null) return;
+    try {
+      final res = await api.getJson('/coins/ledger/${user!.id}');
+      if (res['ledger'] is List) {
+        coinLedger = (res['ledger'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<String> pairCpPartner(String targetMastiId) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/cp/pair', {
+        'userId': user!.id,
+        'targetMastiId': targetMastiId.trim(),
+      });
+      if (res['user'] is Map) {
+        user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+        await _saveSession();
+      }
+      notifyListeners();
+      return 'CP Linked with ${user!.cpPartnerName} (CP Lv.${user!.cpLevel})!';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  RealtimeService obtainRoomRealtime(RoomSummary room) {
+    if (activeRealtime != null && activeMinimizedRoom?.id == room.id) {
+      return activeRealtime!;
+    }
+    activeRealtime?.disposeVoice();
+    activeRealtime?.disconnect();
+    activeRealtime = RealtimeService();
+    return activeRealtime!;
+  }
+
+  void minimizeActiveRoom(
+    RoomSummary room, {
+    VideoPlayerController? videoCtrl,
+    bool videoMode = false,
+    bool youtubeMode = false,
+    bool audioMode = false,
+    String audioTitle = '',
+    String audioArtist = '',
+    String audioArtUrl = '',
+    List<Map<String, dynamic>> audioPlaylist = const [],
+    int audioIndex = 0,
+    bool isMiniPlayer = false,
+    String quality = 'auto',
+    String mediaUrl = '',
+  }) {
+    activeMinimizedRoom = room;
+    minimizedVideoCtrl = videoCtrl;
+    minimizedVideoMode = videoMode;
+    minimizedYoutubeMode = youtubeMode;
+    minimizedAudioMode = audioMode;
+    minimizedAudioTitle = audioTitle;
+    minimizedAudioArtist = audioArtist;
+    minimizedAudioArtUrl = audioArtUrl;
+    minimizedAudioPlaylist = audioPlaylist;
+    minimizedAudioIndex = audioIndex;
+    minimizedIsMiniPlayer = isMiniPlayer;
+    minimizedQuality = quality;
+    minimizedMediaUrl = mediaUrl;
+    notifyListeners();
+  }
+
+  void clearMinimizedBanner() {
+    if (activeMinimizedRoom != null) {
+      activeMinimizedRoom = null;
+      minimizedVideoCtrl = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> exitActiveRoom() async {
+    activeMinimizedRoom = null;
+    try {
+      await minimizedVideoCtrl?.dispose();
+    } catch (_) {}
+    minimizedVideoCtrl = null;
+    minimizedVideoMode = false;
+    minimizedYoutubeMode = false;
+    minimizedAudioMode = false;
+    minimizedAudioTitle = '';
+    minimizedAudioArtist = '';
+    minimizedAudioArtUrl = '';
+    minimizedAudioPlaylist = [];
+    minimizedAudioIndex = 0;
+    try {
+      await native.stopVoiceDsp();
+    } catch (_) {}
+    try {
+      await activeRealtime?.disposeVoice();
+      activeRealtime?.disconnect();
+    } catch (_) {}
+    activeRealtime = null;
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    await exitActiveRoom();
+    _presenceSocket?.dispose();
+    _presenceSocket = null;
+    user = null;
+    await native.savePref('saved_user', null);
+    notifyListeners();
+  }
+
+  static final List<MastiTheme> _fallbackThemes = [
+    const MastiTheme(
+      id: 'neon_pulse',
+      name: 'Neon Pulse',
+      isPaid: false,
+      priceCoins: 0,
+      primary: Color(0xFFFF2E93),
+      secondary: Color(0xFF6C5CE7),
+      background: Color(0xFF0D0B1A),
+      surface: Color(0xFF18142E),
+      accent: Color(0xFF00E5FF),
+      isDark: true,
+    ),
+    const MastiTheme(
+      id: 'sunset_cinema',
+      name: 'Sunset Cinema',
+      isPaid: false,
+      priceCoins: 0,
+      primary: Color(0xFFFF6B35),
+      secondary: Color(0xFFF7C59F),
+      background: Color(0xFF1A110E),
+      surface: Color(0xFF2B1B15),
+      accent: Color(0xFFFFD166),
+      isDark: true,
+    ),
+    const MastiTheme(
+      id: 'royal_gold',
+      name: 'Royal Gold VIP',
+      isPaid: true,
+      priceCoins: 500,
+      primary: Color(0xFFF5B041),
+      secondary: Color(0xFFB7950B),
+      background: Color(0xFF0F0D08),
+      surface: Color(0xFF1F1A10),
+      accent: Color(0xFFFFE082),
+      isDark: true,
+    ),
+  ];
+
+  static final List<DpFrame> _fallbackFrames = [
+    const DpFrame(
+      id: 'frame_starter_glow',
+      name: 'Starter Pulse',
+      format: 'webp',
+      assetUrl: '',
+      previewColor: Color(0xFF00E5FF),
+      maxLevel: 5,
+      upgradeCostCoins: 100,
+      priceCoins: 0,
+    ),
+    const DpFrame(
+      id: 'frame_fire_crown',
+      name: 'Blazing Crown',
+      format: 'gif',
+      assetUrl: '',
+      previewColor: Color(0xFFFF5722),
+      maxLevel: 5,
+      upgradeCostCoins: 250,
+      priceCoins: 300,
+    ),
+  ];
+
+  static final List<RoomSummary> _fallbackRooms = [
+    const RoomSummary(
+      id: 'room_bollywood_live',
+      title: 'Bollywood Night & Voice Party',
+      category: 'Movies',
+      ownerId: 'user_host_riya',
+      ownerName: 'Riya Verma',
+      coverUrl: '',
+      occupiedSeats: 3,
+      maxSeats: 10,
+      viewerCount: 28,
+      isPlaying: true,
+      maxQuality: '720p',
+      minQuality: '144p',
+    ),
+    const RoomSummary(
+      id: 'room_cricket_lounge',
+      title: 'IPL Fever & Greedy Lounge',
+      category: 'Gaming & Cricket',
+      ownerId: 'user_host_arjun',
+      ownerName: 'Arjun Kapoor',
+      coverUrl: '',
+      occupiedSeats: 5,
+      maxSeats: 10,
+      viewerCount: 42,
+      isPlaying: true,
+      maxQuality: '720p',
+      minQuality: '144p',
+    ),
+    const RoomSummary(
+      id: 'room_music_adda',
+      title: 'Late Night Bollywood Jam & Voice',
+      category: 'Music & Voice',
+      ownerId: 'user_host_riya',
+      ownerName: 'Riya Verma',
+      coverUrl: '',
+      occupiedSeats: 4,
+      maxSeats: 10,
+      viewerCount: 19,
+      isPlaying: true,
+      maxQuality: '720p',
+      minQuality: '144p',
+    ),
+    const RoomSummary(
+      id: 'room_comedy_cinema',
+      title: 'Weekend Comedy Watch Party',
+      category: 'Movies',
+      ownerId: 'user_host_arjun',
+      ownerName: 'Arjun Kapoor',
+      coverUrl: '',
+      occupiedSeats: 2,
+      maxSeats: 10,
+      viewerCount: 15,
+      isPlaying: true,
+      maxQuality: '720p',
+      minQuality: '144p',
+    ),
+  ];
+
+  static final List<GiftItem> _fallbackGifts = [
+    const GiftItem(id: 'gift_heart', name: 'Glowing Heart', coinCost: 10, isLucky: false, icon: 'heart'),
+    const GiftItem(id: 'gift_flower', name: 'Rose Bouquet', coinCost: 25, isLucky: false, icon: 'flower'),
+    const GiftItem(id: 'gift_couple', name: 'Couple Love', coinCost: 99, isLucky: false, icon: 'couple'),
+    const GiftItem(id: 'gift_ring', name: 'Diamond Ring', coinCost: 199, isLucky: false, icon: 'ring'),
+    const GiftItem(id: 'gift_mic_gold', name: 'Golden Mic', coinCost: 50, isLucky: false, icon: 'mic'),
+    const GiftItem(id: 'gift_lucky_dice', name: 'Lucky Dice', coinCost: 100, isLucky: true, icon: 'dice'),
+    const GiftItem(id: 'gift_lucky_rocket', name: 'Lucky Rocket', coinCost: 250, isLucky: true, icon: 'rocket'),
+    const GiftItem(id: 'gift_castle', name: 'Mehfil Castle', coinCost: 500, isLucky: true, icon: 'castle'),
+    const GiftItem(id: 'gift_royal_crown', name: 'Masti Crown', coinCost: 1000, isLucky: true, icon: 'crown'),
+  ];
+
+  static final List<ApkPluginItem> _fallbackApks = [
+    const ApkPluginItem(
+      id: 'mod_greedy_arcade',
+      name: 'Greedy Arcade Pro',
+      packageName: 'com.mastiplay.plugin.greedy',
+      versionName: '2.1.0',
+      versionCode: 21,
+      minSdk: 21,
+      sizeLabel: '4.2 MB',
+      sha256: '',
+      description: 'Standalone Greedy Gaming APK module installable directly inside MastiPlay.',
+      category: 'Mini-Game APK',
+      downloadUrl: '/api/apks/mod_greedy_arcade/package',
+    ),
+    const ApkPluginItem(
+      id: 'mod_cricket_blitz',
+      name: 'Masti Cricket Blitz',
+      packageName: 'com.mastiplay.plugin.cricket',
+      versionName: '1.8.4',
+      versionCode: 18,
+      minSdk: 21,
+      sizeLabel: '6.8 MB',
+      sha256: '',
+      description: 'Interactive Cricket mini-game & live scorecard plugin APK.',
+      category: 'Sports APK',
+      downloadUrl: '/api/apks/mod_cricket_blitz/package',
+    ),
+  ];
+}

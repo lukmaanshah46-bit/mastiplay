@@ -1,0 +1,4 @@
+-keep class com.mastiplay.mastiplay_app.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn io.flutter.**

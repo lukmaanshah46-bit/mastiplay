@@ -1,0 +1,362 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { io: Client } = require('socket.io-client');
+const { createMastiPlayApp } = require('../src/server');
+
+async function startServer(options = {}) {
+  const instance = createMastiPlayApp(options);
+  await new Promise((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
+  const { port } = instance.server.address();
+  return { ...instance, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+test('Auth supports Facebook, Gmail, and Mobile OTP flows', () => {
+  const { services } = createMastiPlayApp();
+  const otpReq = services.authService.requestMobileOtp('+919876543210');
+  assert.equal(otpReq.phone, '+919876543210');
+  assert.match(otpReq.devOtp, /^[0-9]{6}$/);
+
+  const otpLogin = services.authService.verifyMobileOtp('+919876543210', otpReq.devOtp, 'Lukman');
+  assert.equal(otpLogin.user.provider, 'mobile_otp');
+  assert.equal(otpLogin.user.coins, 999000000000);
+
+  const fb = services.authService.loginOAuth('facebook', { token: 'fb_tok_1', displayName: 'Ayaan' });
+  assert.equal(fb.user.provider, 'facebook');
+
+  const gm = services.authService.loginOAuth('gmail', { token: 'gm_tok_1', email: 'zara@gmail.com' });
+  assert.equal(gm.user.provider, 'gmail');
+});
+
+test('SyncEngine handles play, pause, seek, drift tolerance, and 720p-144p ABR ladder', () => {
+  const { services } = createMastiPlayApp();
+  const { syncEngine } = services;
+  const media = syncEngine.createInitialMediaState({ durationMs: 300000 });
+
+  const played = syncEngine.applyAction(media, { action: 'play', positionMs: 10000, nowMs: 100000 });
+  assert.equal(played.isPlaying, true);
+  assert.equal(syncEngine.computeLivePositionMs(media, 102500), 12500);
+
+  const seeked = syncEngine.applyAction(media, { action: 'seek', positionMs: 45000, nowMs: 103000 });
+  assert.equal(seeked.positionMs, 45000);
+
+  const paused = syncEngine.applyAction(media, { action: 'pause', nowMs: 105000 });
+  assert.equal(paused.isPlaying, false);
+  assert.equal(paused.positionMs, 47000);
+
+  const drift = syncEngine.evaluateDrift(media, 45000, 105000);
+  assert.equal(drift.needsSeekCorrection, true);
+
+  assert.equal(syncEngine.recommendQuality({ bandwidthKbps: 3500, rttMs: 40 }).label, '720p');
+  assert.equal(syncEngine.recommendQuality({ bandwidthKbps: 160, rttMs: 300 }).label, '144p');
+});
+
+test('Room enforces max 20 seats and 3-minute free preview unlock via owner approval or gift', () => {
+  const { services } = createMastiPlayApp({ rng: () => 0.99 });
+  const { authService, roomManager, monetizationService } = services;
+  const roomId = 'room_bollywood_live';
+
+  // Occupy remaining 19 seats (seat 0 is owner)
+  const viewers = [];
+  for (let i = 1; i <= 20; i++) {
+    const { user } = authService.loginOAuth('gmail', {
+      providerId: `v_${i}`,
+      displayName: `Viewer ${i}`
+    });
+    viewers.push(user);
+    roomManager.joinRoom(roomId, user.id, 1000);
+  }
+
+  for (let i = 0; i < 19; i++) {
+    const seat = roomManager.takeSeat(roomId, viewers[i].id);
+    assert.equal(seat.seatIndex, i + 1);
+  }
+
+  assert.throws(() => roomManager.takeSeat(roomId, viewers[19].id), /maximum 20 seats/);
+
+  // Super Admin limit = 4, Normal Admin limit = 30
+  for (let i = 0; i < 4; i++) {
+    roomManager.assignRole(roomId, 'user_host_riya', viewers[i].id, 'super_admin');
+  }
+  assert.throws(() => roomManager.assignRole(roomId, 'user_host_riya', viewers[4].id, 'super_admin'), /Maximum 4 Super Admins/);
+  roomManager.assignRole(roomId, 'user_host_riya', viewers[4].id, 'admin');
+  assert.throws(() => roomManager.updateRoomSettings(roomId, viewers[4].id, { title: 'Blocked' }), /Only room owner or Super Admin/);
+  const updated = roomManager.updateRoomSettings(roomId, viewers[0].id, { title: 'Super Admin Title', activeSeatCount: 15, stageStyle: 'couple' });
+  assert.equal(updated.title, 'Super Admin Title');
+  assert.equal(updated.activeSeatCount, 15);
+
+  // Before 180s -> still in free preview
+  const before = roomManager.getPreviewStatus(roomId, viewers[0].id, 1000 + 120 * 1000);
+  assert.equal(before.requiresUnlock, false);
+  assert.equal(before.remainingSeconds, 60);
+
+  // After 180s -> locked until approval or gift
+  const expired = roomManager.getPreviewStatus(roomId, viewers[0].id, 1000 + 185 * 1000);
+  assert.equal(expired.requiresUnlock, true);
+
+  // Owner approval unlocks viewer 0
+  roomManager.requestOwnerApproval(roomId, viewers[0].id);
+  roomManager.approveViewer(roomId, 'user_host_riya', viewers[0].id);
+  assert.equal(roomManager.getPreviewStatus(roomId, viewers[0].id, 200000).unlocked, true);
+
+  // Lucky gift unlocks viewer 1 and grants 50x jackpot with rng=0.99
+  const tx = monetizationService.sendGift({
+    senderId: viewers[1].id,
+    recipientId: 'user_host_riya',
+    giftId: 'gift_lucky_dice'
+  });
+  roomManager.unlockViewerByGift(roomId, viewers[1].id);
+  assert.equal(tx.luckyMultiplier, 50);
+  assert.equal(tx.luckyWinCoins, 5000);
+  assert.equal(roomManager.getPreviewStatus(roomId, viewers[1].id, 200000).unlocked, true);
+});
+
+test('Global payments (PhonePe, GPay, Cards), themes, DP frames, mini-games, and APK catalog work', () => {
+  const { services } = createMastiPlayApp({ rng: () => 0.1 });
+  const { authService, monetizationService, miniGamesService, brandingStore, apkCatalogService } = services;
+  const { user } = authService.loginOAuth('facebook', { token: 't1', displayName: 'Karan' });
+
+  const order = monetizationService.createPaymentOrder({
+    userId: user.id,
+    providerId: 'phonepe',
+    amount: 100,
+    currency: 'INR',
+    countryCode: 'IN'
+  });
+  const confirmed = monetizationService.confirmPaymentOrder(order.orderId);
+  assert.equal(confirmed.order.status, 'completed');
+  assert.equal(confirmed.user.coins, 999000001000);
+
+  const themeRes = monetizationService.unlockTheme({ userId: user.id, themeId: 'royal_gold' });
+  assert.equal(themeRes.user.activeThemeId, 'royal_gold');
+
+  const frameRes = monetizationService.upgradeDpFrame({ userId: user.id, frameId: 'frame_starter_glow' });
+  assert.equal(frameRes.level, 2);
+
+  const greedy = miniGamesService.playGreedyRound({
+    userId: user.id,
+    bets: [{ itemId: 'tomato', amount: 20 }]
+  });
+  assert.equal(greedy.game, 'greedy_gaming');
+
+  const cricket = miniGamesService.playCricketBall({
+    userId: user.id,
+    stakeCoins: 20,
+    prediction: 'dot'
+  });
+  assert.equal(cricket.game, 'cricket');
+
+  const brand = brandingStore.updateBranding({ appName: 'MastiPlay Ultra' });
+  assert.equal(brand.appName, 'MastiPlay Ultra');
+
+  assert.ok(apkCatalogService.listApks().length >= 3);
+});
+
+test('Socket.io real-time media sync, seat audio state, and WebRTC signaling work end-to-end', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const host = services.authService.getUserById('user_host_riya');
+  const guest = services.authService.loginOAuth('gmail', { token: 'g_sock', displayName: 'GuestOne' }).user;
+
+  const clientA = Client(baseUrl, { transports: ['websocket'] });
+  const clientB = Client(baseUrl, { transports: ['websocket'] });
+
+  try {
+    await Promise.all([
+      new Promise((res) => clientA.on('connect', res)),
+      new Promise((res) => clientB.on('connect', res))
+    ]);
+
+    await new Promise((res) => clientA.emit('room:join', { roomId: 'room_bollywood_live', userId: host.id }, res));
+    await new Promise((res) => clientB.emit('room:join', { roomId: 'room_bollywood_live', userId: guest.id }, res));
+
+    const syncReceived = new Promise((res) => clientB.once('media:sync', res));
+    clientA.emit('media:action', {
+      roomId: 'room_bollywood_live',
+      userId: host.id,
+      action: 'play',
+      positionMs: 12000
+    });
+    const syncEvent = await syncReceived;
+    assert.equal(syncEvent.action, 'play');
+    assert.equal(syncEvent.media.positionMs, 12000);
+
+    // WebRTC offer relay
+    const offerReceived = new Promise((res) => clientB.once('webrtc:offer', res));
+    clientA.emit('webrtc:offer', {
+      targetUserId: guest.id,
+      roomId: 'room_bollywood_live',
+      sdp: { type: 'offer', sdp: 'v=0...' }
+    });
+    const offer = await offerReceived;
+    assert.equal(offer.fromUserId, host.id);
+    assert.equal(offer.sdp.type, 'offer');
+
+    // Seat audio state (mic mute + voice changer) without affecting media
+    await new Promise((res) =>
+      clientB.emit('seat:take', { roomId: 'room_bollywood_live', userId: guest.id }, res)
+    );
+    const audioUpdated = new Promise((res) => clientA.once('seat:audio_updated', res));
+    clientB.emit('seat:audio_state', {
+      roomId: 'room_bollywood_live',
+      userId: guest.id,
+      isMuted: true,
+      voiceChanger: 'robot',
+      noiseCancellation: true
+    });
+    const seatState = await audioUpdated;
+    assert.equal(seatState.isMuted, true);
+    assert.equal(seatState.voiceChanger, 'robot');
+  } finally {
+    clientA.disconnect();
+    clientB.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Social follow/friends graph, 3-msg follower limit, unlimited friends, media DMs & safety filter work', () => {
+  const { services } = createMastiPlayApp();
+  const { authService, inboxService } = services;
+  const alice = authService.loginOAuth('gmail', { providerId: 'alice1', displayName: 'Alice' }).user;
+  const bob = authService.loginOAuth('gmail', { providerId: 'bob1', displayName: 'Bob' }).user;
+
+  // Alice follows Bob (one-way follower/following, not mutual friends yet)
+  let summary = authService.followUser(alice.id, bob.id);
+  assert.equal(summary.following.length, 1);
+  assert.equal(summary.friends.length, 0);
+  assert.equal(authService.areFriends(alice.id, bob.id), false);
+
+  // One-way follower/non-friend allowed up to 3 messages max
+  for (let i = 1; i <= 3; i++) {
+    const r = inboxService.sendMessage({ fromUserId: alice.id, toUserId: bob.id, text: `Hi ${i}` }, authService);
+    assert.equal(r.remaining, 3 - i);
+  }
+  assert.throws(
+    () => inboxService.sendMessage({ fromUserId: alice.id, toUserId: bob.id, text: '4th msg' }, authService),
+    /limit \(3\/3\) reached/
+  );
+
+  // Bob follows Alice back -> now mutual Friends -> unlimited messages + screenshot/audio allowed!
+  authService.followUser(bob.id, alice.id);
+  assert.equal(authService.areFriends(alice.id, bob.id), true);
+  const friendMsg = inboxService.sendMessage(
+    { fromUserId: alice.id, toUserId: bob.id, type: 'screenshot', mediaBase64: 'ZmFrZQ==', text: 'Check this!' },
+    authService
+  );
+  assert.equal(friendMsg.isFriend, true);
+  assert.equal(friendMsg.limit, null);
+
+  // Vulgar text & high skin-ratio DP are blocked by safety filter
+  assert.throws(
+    () => inboxService.sendMessage({ fromUserId: alice.id, toUserId: bob.id, text: 'send nudes please' }, authService),
+    /Safety Filter/
+  );
+  assert.throws(
+    () => authService.updateUserProfile(alice.id, { displayName: 'CleanName', skinRatio: 0.85 }),
+    /DP\/Photo Filter/
+  );
+});
+
+test('Live online presence marks active socket users LIVE and offline on disconnect', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const c1 = Client(baseUrl, { transports: ['websocket'] });
+  try {
+    const u1 = services.authService.loginOAuth('gmail', { providerId: 'live_u1', displayName: 'Zoya' }).user;
+    await new Promise((res) => c1.once('connect', res));
+    await new Promise((res) => c1.emit('user:online', { userId: u1.id }, res));
+    assert.equal(services.authService.isUserOnline(u1.id), true);
+
+    const list = services.authService.listAllUsersWithPresence();
+    const zoya = list.find((u) => u.id === u1.id);
+    assert.equal(zoya.liveBadge, 'LIVE');
+
+    c1.disconnect();
+    await new Promise((res) => setTimeout(res, 60));
+    assert.equal(services.authService.isUserOnline(u1.id), false);
+  } finally {
+    c1.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('AI Assistant Framework supports privacy redaction, modular modes, tasks, intents & clarification', async () => {
+  const { server, baseUrl, services } = await startServer();
+  try {
+    const u1 = services.authService.loginOAuth('gmail', { providerId: 'ai_u1', displayName: 'Ayan' }).user;
+
+    // 1. Privacy masking & task persistence
+    const taskRes = await fetch(`${baseUrl}/api/assistant/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: u1.id,
+        title: 'Call 9876543210 about tonight 9pm room test',
+        dueAtLabel: '9:00 PM',
+        priority: 'high'
+      })
+    }).then((r) => r.json());
+    assert.equal(taskRes.task.title.includes('9876543210'), false);
+    assert.equal(taskRes.task.title.includes('[REDACTED-PHONE]'), true);
+
+    // 2. Modularity (compact vs comprehensive) + Gift/Entry query
+    const giftCompact = await fetch(`${baseUrl}/api/assistant/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u1.id, query: 'show royal gift and car entry info', mode: 'compact' })
+    }).then((r) => r.json());
+    assert.equal(giftCompact.ok, true);
+    assert.equal(giftCompact.mode, 'compact');
+    assert.equal(giftCompact.intent, 'gift_entry_guide');
+    assert.equal(giftCompact.sections.length, 0);
+
+    const roomFull = await fetch(`${baseUrl}/api/assistant/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u1.id, query: 'find live rooms', mode: 'comprehensive' })
+    }).then((r) => r.json());
+    assert.equal(roomFull.ok, true);
+    assert.equal(roomFull.intent, 'room_lookup');
+    assert.equal(roomFull.sections.length > 0, true);
+    assert.equal(roomFull.actions.some((a) => a.type === 'join_room'), true);
+
+    // 3. Clarification fallback on ambiguous launch ask & safety block
+    const clarify = await fetch(`${baseUrl}/api/assistant/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: u1.id,
+        query: 'launch app',
+        permittedApps: [{ label: 'WhatsApp', packageName: 'com.whatsapp' }]
+      })
+    }).then((r) => r.json());
+    assert.equal(clarify.needsClarification, true);
+    assert.equal(clarify.actions.some((a) => a.type === 'launch_app'), true);
+
+    const blocked = await fetch(`${baseUrl}/api/assistant/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u1.id, query: 'search porn video' })
+    });
+    assert.equal(blocked.status, 403);
+  } finally {
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Separate Online Movies Search & Live TV Mode (Free + VIP) endpoints work cleanly', async () => {
+  const { server, baseUrl } = await startServer();
+  try {
+    const movRes = await fetch(`${baseUrl}/api/videos/movies/search?q=classic`).then((r) => r.json());
+    assert.equal(movRes.query, 'classic');
+    assert.equal(Array.isArray(movRes.movies), true);
+    assert.equal(movRes.movies.some((m) => m.type === 'youtube'), true);
+    assert.equal(movRes.movies.some((m) => m.type === 'mp4'), true);
+
+    const tvMusic = await fetch(`${baseUrl}/api/videos/livetv?category=music`).then((r) => r.json());
+    assert.equal(Array.isArray(tvMusic.channels), true);
+    assert.equal(tvMusic.channels.some((c) => c.name.includes('9XM')), true);
+
+    const tvVip = await fetch(`${baseUrl}/api/videos/livetv?category=vip`).then((r) => r.json());
+    assert.equal(tvVip.channels.some((c) => c.accessTier === 'vip'), true);
+  } finally {
+    await new Promise((res) => server.close(res));
+  }
+});

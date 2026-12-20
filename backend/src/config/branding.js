@@ -1,0 +1,175 @@
+const ABR_PROFILES = [
+  { label: '720p', width: 1280, height: 720, bitrateKbps: 2500, tier: 'HD' },
+  { label: '480p', width: 854, height: 480, bitrateKbps: 1200, tier: 'SD' },
+  { label: '360p', width: 640, height: 360, bitrateKbps: 700, tier: 'Low' },
+  { label: '240p', width: 426, height: 240, bitrateKbps: 400, tier: 'Data Saver' },
+  { label: '144p', width: 256, height: 144, bitrateKbps: 180, tier: 'Ultra Low' }
+];
+
+const VOICE_CHANGERS = [
+  { id: 'normal', name: 'Original HD', pitchFactor: 1.0, formantShift: 0, reverbMix: 0.0, robotize: false },
+  { id: 'chipmunk', name: 'Chipmunk', pitchFactor: 1.48, formantShift: 0.25, reverbMix: 0.05, robotize: false },
+  { id: 'deep_bass', name: 'Deep Bass', pitchFactor: 0.72, formantShift: -0.22, reverbMix: 0.12, robotize: false },
+  { id: 'robot', name: 'Cyber Robot', pitchFactor: 1.0, formantShift: 0.0, reverbMix: 0.18, robotize: true },
+  { id: 'studio', name: 'Concert Hall', pitchFactor: 1.02, formantShift: 0.04, reverbMix: 0.42, robotize: false }
+];
+
+const THEMES = [
+  {
+    id: 'neon_pulse',
+    name: 'Neon Pulse',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#FF2E93',
+    secondaryHex: '#6C5CE7',
+    backgroundHex: '#0D0B1A',
+    surfaceHex: '#18142E',
+    accentHex: '#00E5FF',
+    isDark: true
+  },
+  {
+    id: 'sunset_cinema',
+    name: 'Sunset Cinema',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#FF6B35',
+    secondaryHex: '#F7C59F',
+    backgroundHex: '#1A110E',
+    surfaceHex: '#2B1B15',
+    accentHex: '#FFD166',
+    isDark: true
+  },
+  {
+    id: 'royal_gold',
+    name: 'Royal Gold VIP',
+    isPaid: true,
+    priceCoins: 500,
+    primaryHex: '#F5B041',
+    secondaryHex: '#B7950B',
+    backgroundHex: '#0F0D08',
+    surfaceHex: '#1F1A10',
+    accentHex: '#FFE082',
+    isDark: true
+  },
+  {
+    id: 'emerald_cricket',
+    name: 'Stadium Emerald',
+    isPaid: true,
+    priceCoins: 350,
+    primaryHex: '#00C853',
+    secondaryHex: '#1DE9B6',
+    backgroundHex: '#071710',
+    surfaceHex: '#0F2A1E',
+    accentHex: '#B9F6CA',
+    isDark: true
+  }
+];
+
+const DP_FRAMES = [
+  {
+    id: 'frame_starter_glow',
+    name: 'Starter Pulse',
+    format: 'webp',
+    assetUrl: '/assets/frames/starter_pulse.webp',
+    previewColor: '#00E5FF',
+    level: 1,
+    maxLevel: 5,
+    upgradeCostCoins: 100,
+    priceCoins: 0
+  },
+  {
+    id: 'frame_fire_crown',
+    name: 'Blazing Crown',
+    format: 'gif',
+    assetUrl: '/assets/frames/blazing_crown.gif',
+    previewColor: '#FF5722',
+    level: 1,
+    maxLevel: 5,
+    upgradeCostCoins: 250,
+    priceCoins: 300
+  },
+  {
+    id: 'frame_cyber_wings',
+    name: 'Cyber Phoenix',
+    format: 'webp',
+    assetUrl: '/assets/frames/cyber_phoenix.webp',
+    previewColor: '#E040FB',
+    level: 1,
+    maxLevel: 5,
+    upgradeCostCoins: 400,
+    priceCoins: 600
+  },
+  {
+    id: 'frame_royal_diamond',
+    name: 'Diamond Aura',
+    format: 'gif',
+    assetUrl: '/assets/frames/diamond_aura.gif',
+    previewColor: '#FFD740',
+    level: 1,
+    maxLevel: 5,
+    upgradeCostCoins: 650,
+    priceCoins: 1200
+  }
+];
+
+class BrandingStore {
+  constructor() {
+    this.branding = {
+      appName: 'MastiPlay',
+      tagline: 'Watch, Voice Chat & Play Together',
+      logoUrl: '/assets/branding/mastiplay_logo.png',
+      launcherAlias: 'com.mastiplay.app.LauncherDefault',
+      availableLauncherAliases: [
+        { id: 'com.mastiplay.app.LauncherDefault', label: 'MastiPlay Classic' },
+        { id: 'com.mastiplay.app.LauncherNeon', label: 'MastiPlay Neon' },
+        { id: 'com.mastiplay.app.LauncherGold', label: 'MastiPlay VIP Gold' }
+      ],
+      defaultThemeId: 'neon_pulse',
+      updatedAt: Date.now()
+    };
+  }
+
+  getConfig() {
+    return {
+      branding: { ...this.branding },
+      themes: THEMES,
+      dpFrames: DP_FRAMES,
+      abrProfiles: ABR_PROFILES,
+      voiceChangers: VOICE_CHANGERS
+    };
+  }
+
+  updateBranding(patch = {}) {
+    if (typeof patch.appName === 'string' && patch.appName.trim()) {
+      this.branding.appName = patch.appName.trim().slice(0, 32);
+    }
+    if (typeof patch.tagline === 'string' && patch.tagline.trim()) {
+      this.branding.tagline = patch.tagline.trim().slice(0, 80);
+    }
+    if (typeof patch.logoUrl === 'string' && patch.logoUrl.trim()) {
+      this.branding.logoUrl = patch.logoUrl.trim();
+    }
+    if (
+      typeof patch.launcherAlias === 'string' &&
+      this.branding.availableLauncherAliases.some((a) => a.id === patch.launcherAlias)
+    ) {
+      this.branding.launcherAlias = patch.launcherAlias;
+    }
+    if (
+      typeof patch.defaultThemeId === 'string' &&
+      THEMES.some((t) => t.id === patch.defaultThemeId)
+    ) {
+      this.branding.defaultThemeId = patch.defaultThemeId;
+    }
+    this.branding.updatedAt = Date.now();
+    return { ...this.branding };
+  }
+}
+
+module.exports = {
+  ABR_PROFILES,
+  VOICE_CHANGERS,
+  THEMES,
+  DP_FRAMES,
+  BrandingStore
+};

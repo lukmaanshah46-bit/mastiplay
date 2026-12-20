@@ -1,0 +1,372 @@
+import 'package:flutter/material.dart';
+
+class MastiTheme {
+  final String id;
+  final String name;
+  final bool isPaid;
+  final int priceCoins;
+  final Color primary;
+  final Color secondary;
+  final Color background;
+  final Color surface;
+  final Color accent;
+  final bool isDark;
+
+  const MastiTheme({
+    required this.id,
+    required this.name,
+    required this.isPaid,
+    required this.priceCoins,
+    required this.primary,
+    required this.secondary,
+    required this.background,
+    required this.surface,
+    required this.accent,
+    required this.isDark,
+  });
+
+  factory MastiTheme.fromJson(Map<String, dynamic> json) {
+    Color parseHex(String? hex, Color fallback) {
+      if (hex == null || hex.isEmpty) return fallback;
+      final clean = hex.replaceFirst('#', '');
+      return Color(int.parse('FF$clean', radix: 16));
+    }
+
+    return MastiTheme(
+      id: json['id'] ?? 'neon_pulse',
+      name: json['name'] ?? 'Neon Pulse',
+      isPaid: json['isPaid'] == true,
+      priceCoins: (json['priceCoins'] ?? 0) as int,
+      primary: parseHex(json['primaryHex'], const Color(0xFFFF2E93)),
+      secondary: parseHex(json['secondaryHex'], const Color(0xFF6C5CE7)),
+      background: parseHex(json['backgroundHex'], const Color(0xFF0D0B1A)),
+      surface: parseHex(json['surfaceHex'], const Color(0xFF18142E)),
+      accent: parseHex(json['accentHex'], const Color(0xFF00E5FF)),
+      isDark: json['isDark'] != false,
+    );
+  }
+}
+
+class DpFrame {
+  final String id;
+  final String name;
+  final String format; // gif | webp
+  final String assetUrl;
+  final Color previewColor;
+  final int maxLevel;
+  final int upgradeCostCoins;
+  final int priceCoins;
+
+  const DpFrame({
+    required this.id,
+    required this.name,
+    required this.format,
+    required this.assetUrl,
+    required this.previewColor,
+    required this.maxLevel,
+    required this.upgradeCostCoins,
+    required this.priceCoins,
+  });
+
+  factory DpFrame.fromJson(Map<String, dynamic> json) {
+    final hex = (json['previewColor'] as String? ?? '#00E5FF').replaceFirst('#', '');
+    return DpFrame(
+      id: json['id'] ?? 'frame_starter_glow',
+      name: json['name'] ?? 'Starter Pulse',
+      format: json['format'] ?? 'webp',
+      assetUrl: json['assetUrl'] ?? '',
+      previewColor: Color(int.parse('FF$hex', radix: 16)),
+      maxLevel: (json['maxLevel'] ?? 5) as int,
+      upgradeCostCoins: (json['upgradeCostCoins'] ?? 100) as int,
+      priceCoins: (json['priceCoins'] ?? 0) as int,
+    );
+  }
+}
+
+class MastiUser {
+  final String id;
+  final String mastiId;
+  final String role; // owner | seller | user
+  final String? sellerBadgeId;
+  int sellerCoins;
+  final String displayName;
+  final String provider;
+  final String? email;
+  final String? phone;
+  final String avatarUrl;
+  final String? localAvatarPath;
+  final String dob;
+  final String gender;
+  int coins;
+  int earnedCoins;
+  int rechargePoints;
+  int rechargeLevel;
+  int sendingPoints;
+  int sendingLevel;
+  final String? cpPartnerId;
+  final String? cpPartnerName;
+  int cpPoints;
+  int cpLevel;
+  String activeThemeId;
+  List<String> unlockedThemes;
+  String activeFrameId;
+  Map<String, int> frameLevels;
+
+  MastiUser({
+    required this.id,
+    this.mastiId = 'MP-100001',
+    this.role = 'user',
+    this.sellerBadgeId,
+    this.sellerCoins = 0,
+    required this.displayName,
+    required this.provider,
+    this.email,
+    this.phone,
+    required this.avatarUrl,
+    this.localAvatarPath,
+    this.dob = '',
+    this.gender = 'Prefer not to say',
+    required this.coins,
+    required this.earnedCoins,
+    this.rechargePoints = 0,
+    this.rechargeLevel = 1,
+    this.sendingPoints = 0,
+    this.sendingLevel = 1,
+    this.cpPartnerId,
+    this.cpPartnerName,
+    this.cpPoints = 0,
+    this.cpLevel = 0,
+    required this.activeThemeId,
+    required this.unlockedThemes,
+    required this.activeFrameId,
+    required this.frameLevels,
+  });
+
+  factory MastiUser.fromJson(Map<String, dynamic> json) {
+    final rawLevels = (json['frameLevels'] as Map<String, dynamic>?) ?? {};
+    return MastiUser(
+      id: json['id']?.toString() ?? 'usr_local',
+      mastiId: json['mastiId']?.toString() ?? 'MP-100001',
+      role: json['role']?.toString() ?? 'user',
+      sellerBadgeId: json['sellerBadgeId']?.toString(),
+      sellerCoins: (json['sellerCoins'] as num?)?.toInt() ?? 0,
+      displayName: json['displayName']?.toString() ?? 'MastiPlayer',
+      provider: json['provider']?.toString() ?? 'mobile_otp',
+      email: json['email']?.toString(),
+      phone: json['phone']?.toString(),
+      avatarUrl: json['avatarUrl']?.toString() ?? '',
+      localAvatarPath: json['localAvatarPath']?.toString(),
+      dob: json['dob']?.toString() ?? '',
+      gender: json['gender']?.toString() ?? 'Prefer not to say',
+      coins: (json['coins'] as num?)?.toInt() ?? 500,
+      earnedCoins: (json['earnedCoins'] as num?)?.toInt() ?? 0,
+      rechargePoints: (json['rechargePoints'] as num?)?.toInt() ?? 0,
+      rechargeLevel: (json['rechargeLevel'] as num?)?.toInt() ?? 1,
+      sendingPoints: (json['sendingPoints'] as num?)?.toInt() ?? 0,
+      sendingLevel: (json['sendingLevel'] as num?)?.toInt() ?? 1,
+      cpPartnerId: json['cpPartnerId']?.toString(),
+      cpPartnerName: json['cpPartnerName']?.toString(),
+      cpPoints: (json['cpPoints'] as num?)?.toInt() ?? 0,
+      cpLevel: (json['cpLevel'] as num?)?.toInt() ?? 0,
+      activeThemeId: json['activeThemeId']?.toString() ?? 'neon_pulse',
+      unlockedThemes: List<String>.from(json['unlockedThemes'] ?? ['neon_pulse', 'sunset_cinema']),
+      activeFrameId: json['activeFrameId']?.toString() ?? 'frame_starter_glow',
+      frameLevels: rawLevels.map((k, v) => MapEntry(k, (v as num).toInt())),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'mastiId': mastiId,
+        'role': role,
+        'sellerBadgeId': sellerBadgeId,
+        'sellerCoins': sellerCoins,
+        'displayName': displayName,
+        'provider': provider,
+        'email': email,
+        'phone': phone,
+        'avatarUrl': avatarUrl,
+        'localAvatarPath': localAvatarPath,
+        'dob': dob,
+        'gender': gender,
+        'coins': coins,
+        'earnedCoins': earnedCoins,
+        'rechargePoints': rechargePoints,
+        'rechargeLevel': rechargeLevel,
+        'sendingPoints': sendingPoints,
+        'sendingLevel': sendingLevel,
+        'cpPartnerId': cpPartnerId,
+        'cpPartnerName': cpPartnerName,
+        'cpPoints': cpPoints,
+        'cpLevel': cpLevel,
+        'activeThemeId': activeThemeId,
+        'unlockedThemes': unlockedThemes,
+        'activeFrameId': activeFrameId,
+        'frameLevels': frameLevels,
+      };
+}
+
+class SeatInfo {
+  final int seatIndex;
+  final String? userId;
+  final String? mastiId;
+  final String? displayName;
+  final String? avatarUrl;
+  final String? activeFrameId;
+  final int frameLevel;
+  final bool isMuted;
+  final bool preMuted;
+  final bool isSpeakerOn;
+  final String voiceChanger;
+  final bool noiseCancellation;
+  final bool isSpeaking;
+
+  const SeatInfo({
+    required this.seatIndex,
+    this.userId,
+    this.mastiId,
+    this.displayName,
+    this.avatarUrl,
+    this.activeFrameId,
+    this.frameLevel = 1,
+    this.isMuted = false,
+    this.preMuted = false,
+    this.isSpeakerOn = true,
+    this.voiceChanger = 'normal',
+    this.noiseCancellation = true,
+    this.isSpeaking = false,
+  });
+
+  factory SeatInfo.fromJson(Map<String, dynamic> json) => SeatInfo(
+        seatIndex: (json['seatIndex'] ?? 0) as int,
+        userId: json['userId'],
+        mastiId: json['mastiId'],
+        displayName: json['displayName'],
+        avatarUrl: json['avatarUrl'],
+        activeFrameId: json['activeFrameId'],
+        frameLevel: (json['frameLevel'] ?? 1) as int,
+        isMuted: json['isMuted'] == true,
+        preMuted: json['preMuted'] == true,
+        isSpeakerOn: json['isSpeakerOn'] != false,
+        voiceChanger: json['voiceChanger'] ?? 'normal',
+        noiseCancellation: json['noiseCancellation'] != false,
+        isSpeaking: json['isSpeaking'] == true,
+      );
+}
+
+class RoomSummary {
+  final String id;
+  final String title;
+  final String category;
+  final String ownerId;
+  final String ownerMastiId;
+  final String ownerName;
+  final String coverUrl;
+  final int occupiedSeats;
+  final int maxSeats;
+  final int viewerCount;
+  final bool isLocked;
+  final bool isPlaying;
+  final String maxQuality;
+  final String minQuality;
+
+  const RoomSummary({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.ownerId,
+    this.ownerMastiId = 'MP-100000',
+    required this.ownerName,
+    required this.coverUrl,
+    required this.occupiedSeats,
+    required this.maxSeats,
+    required this.viewerCount,
+    this.isLocked = false,
+    required this.isPlaying,
+    required this.maxQuality,
+    required this.minQuality,
+  });
+
+  factory RoomSummary.fromJson(Map<String, dynamic> json) => RoomSummary(
+        id: json['id']?.toString() ?? '',
+        title: json['title']?.toString() ?? 'MastiPlay Room',
+        category: json['category']?.toString() ?? 'Entertainment',
+        ownerId: json['ownerId']?.toString() ?? '',
+        ownerMastiId: json['ownerMastiId']?.toString() ?? 'MP-100000',
+        ownerName: json['ownerName']?.toString() ?? 'Host',
+        coverUrl: json['coverUrl']?.toString() ?? '',
+        occupiedSeats: (json['occupiedSeats'] as num?)?.toInt() ?? 1,
+        maxSeats: (json['maxSeats'] as num?)?.toInt() ?? 10,
+        viewerCount: (json['viewerCount'] as num?)?.toInt() ?? 1,
+        isLocked: json['isLocked'] == true,
+        isPlaying: json['isPlaying'] == true,
+        maxQuality: json['maxQuality']?.toString() ?? '720p',
+        minQuality: json['minQuality']?.toString() ?? '144p',
+      );
+}
+
+class GiftItem {
+  final String id;
+  final String name;
+  final int coinCost;
+  final bool isLucky;
+  final String icon;
+
+  const GiftItem({
+    required this.id,
+    required this.name,
+    required this.coinCost,
+    required this.isLucky,
+    required this.icon,
+  });
+
+  factory GiftItem.fromJson(Map<String, dynamic> json) => GiftItem(
+        id: json['id'] ?? '',
+        name: json['name'] ?? 'Gift',
+        coinCost: (json['coinCost'] ?? 10) as int,
+        isLucky: json['isLucky'] == true,
+        icon: json['icon'] ?? 'rose',
+      );
+}
+
+class ApkPluginItem {
+  final String id;
+  final String name;
+  final String packageName;
+  final String versionName;
+  final int versionCode;
+  final int minSdk;
+  final String sizeLabel;
+  final String sha256;
+  final String description;
+  final String category;
+  final String downloadUrl;
+
+  const ApkPluginItem({
+    required this.id,
+    required this.name,
+    required this.packageName,
+    required this.versionName,
+    required this.versionCode,
+    required this.minSdk,
+    required this.sizeLabel,
+    required this.sha256,
+    required this.description,
+    required this.category,
+    required this.downloadUrl,
+  });
+
+  factory ApkPluginItem.fromJson(Map<String, dynamic> json) => ApkPluginItem(
+        id: json['id'] ?? '',
+        name: json['name'] ?? 'Plugin APK',
+        packageName: json['packageName'] ?? '',
+        versionName: json['versionName'] ?? '1.0.0',
+        versionCode: (json['versionCode'] ?? 1) as int,
+        minSdk: (json['minSdk'] ?? 21) as int,
+        sizeLabel: json['sizeLabel'] ?? '3.0 MB',
+        sha256: json['sha256'] ?? '',
+        description: json['description'] ?? '',
+        category: json['category'] ?? 'Plugin',
+        downloadUrl: json['downloadUrl'] ?? '',
+      );
+}

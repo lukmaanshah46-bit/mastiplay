@@ -1,0 +1,2529 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+import '../models/masti_models.dart';
+import '../services/api_client.dart';
+import '../state/app_state.dart';
+import '../widgets/masti_ai_sheet.dart';
+import '../widgets/social_inbox_sheets.dart';
+import 'room_screen.dart';
+
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  int _tabIndex = 0;
+  final Set<int> _visitedTabs = {0}; // 0: Home, 1: Discover, 2: My Room, 3: Gaming, 4: Me
+  String _discoverSearch = '';
+  String _discoverCategory = 'All';
+  String _appSearchQuery = '';
+  String _gameResultText = 'Pick Greedy Gaming or Cricket to play and earn coins!';
+  String _selectedGreedyItem = 'tomato';
+  final int _greedyBet = 20;
+  final _brandNameCtrl = TextEditingController();
+  bool _openingMyRoom = false;
+  String? _promptedUpdateVersion;
+  List<Map<String, dynamic>> _searchedUsers = [];
+  bool _searchingUsers = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final app = context.read<AppState>();
+      final upd = await app.checkForAppUpdate();
+      if (!mounted) return;
+      if (upd != null && upd['updateAvailable'] == true) {
+        final v = upd['latestVersionName']?.toString() ?? '1.0.9';
+        if (_promptedUpdateVersion != v) {
+          _promptedUpdateVersion = v;
+          _showUpdateDialog(app, upd);
+        }
+      }
+      app.refreshFeedback();
+    });
+  }
+
+  @override
+  void dispose() {
+    _brandNameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final theme = app.activeTheme;
+    final user = app.user!;
+
+    return Scaffold(
+      backgroundColor: theme.background,
+      appBar: AppBar(
+        toolbarHeight: 50,
+        backgroundColor: theme.surface,
+        title: Row(
+          children: [
+            CircleAvatar(
+              radius: 15,
+              backgroundColor: theme.primary,
+              child: const Icon(Icons.tv, color: Colors.white, size: 17),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                app.appName,
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 17),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Masti AI Framework (Search, Tasks, Memory & Device)',
+            icon: Badge(
+              isLabelVisible: app.aiPendingTasksCount > 0,
+              label: Text('${app.aiPendingTasksCount}', style: const TextStyle(fontSize: 9)),
+              child: Icon(Icons.auto_awesome, color: theme.accent, size: 21),
+            ),
+            onPressed: () => showMastiAiSheet(
+              context,
+              onJoinRoom: (roomId) async {
+                final match = app.rooms.where((r) => r.id == roomId).toList();
+                if (match.isNotEmpty && mounted) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: match.first)),
+                  );
+                }
+              },
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: theme.primary.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: theme.accent),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.monetization_on, size: 16, color: theme.accent),
+                const SizedBox(width: 4),
+                Text(app.formatCoins(user.coins), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+              ],
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: IndexedStack(
+              index: _tabIndex,
+              children: [
+                _visitedTabs.contains(0) ? _buildHomeTab(app, theme) : const SizedBox.shrink(),
+                _visitedTabs.contains(1) ? _buildDiscoverTab(app, theme) : const SizedBox.shrink(),
+                _visitedTabs.contains(2) ? _buildMyRoomTab(app, theme, user) : const SizedBox.shrink(),
+                _visitedTabs.contains(3) ? _buildGamingTab(app, theme) : const SizedBox.shrink(),
+                _visitedTabs.contains(4) ? _buildMeTab(app, theme, user) : const SizedBox.shrink(),
+              ],
+            ),
+          ),
+          if (app.activeMinimizedRoom != null)
+            _buildMinimizedRoomBar(app, theme, app.activeMinimizedRoom!),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: theme.surface,
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (idx) async {
+          if (idx == 2) {
+            if (_openingMyRoom) return;
+            _openingMyRoom = true;
+            try {
+              final navigator = Navigator.of(context);
+              final myRoom = await app.getOrCreateMyRoom();
+              if (!mounted) return;
+              await navigator.push(
+                MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
+              );
+            } catch (e) {
+              app.recordDiagnostic('My Room open failed: $e');
+              _showSnack('Could not open My Room: $e');
+            } finally {
+              _openingMyRoom = false;
+            }
+            return;
+          }
+          setState(() {
+            _tabIndex = idx;
+            _visitedTabs.add(idx);
+          });
+          if (idx == 1) {
+            app.refreshRooms();
+            app.refreshLiveUsers();
+          } else if (idx == 3) {
+            app.refreshDeviceApks();
+          } else if (idx == 4) {
+            app.refreshSocial();
+            app.refreshInbox();
+          }
+        },
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.explore_outlined),
+            selectedIcon: Icon(Icons.explore),
+            label: 'Discover',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.meeting_room_outlined),
+            selectedIcon: Icon(Icons.meeting_room),
+            label: 'My Room',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.sports_esports_outlined),
+            selectedIcon: Icon(Icons.sports_esports),
+            label: 'Gaming',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: app.availableUpdate?['updateAvailable'] == true,
+              smallSize: 8,
+              child: const Icon(Icons.person_outline),
+            ),
+            selectedIcon: const Icon(Icons.person),
+            label: 'Me',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHomeTab(AppState app, MastiTheme theme) {
+    final upd = app.availableUpdate;
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        if (upd != null)
+          Card(
+            color: theme.secondary.withValues(alpha: 0.35),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ListTile(
+              leading: const Icon(Icons.system_update, color: Colors.amber),
+              title: Text(
+                'Update Ready: v${upd['latestVersionName']} • ${upd['apkSizeLabel'] ?? ''}',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                upd['releaseNotes']?.toString() ?? '',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              trailing: FilledButton(
+                onPressed: () => _showUpdateDialog(app, upd),
+                child: const Text('Details'),
+              ),
+            ),
+          ),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('MastiPlay Live Events', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 4),
+                    Text('Launch & join live watch parties, voice rooms & tournaments', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  ],
+                ),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () => _openLaunchEventDialog(app),
+                icon: const Icon(Icons.campaign),
+                label: const Text('Launch'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          color: theme.surface,
+          margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: theme.accent.withValues(alpha: 0.28)),
+          ),
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: theme.primary.withValues(alpha: 0.2),
+              child: Icon(Icons.auto_awesome, color: theme.accent, size: 20),
+            ),
+            title: const Text('Masti AI Daily Hub & Tasks', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text(
+              'Mode: ${app.aiResponseMode.toUpperCase()} • ${app.aiPendingTasksCount} pending task(s) • Shield ${app.aiPrivacyMask ? "ON" : "OFF"}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11),
+            ),
+            trailing: Wrap(
+              spacing: 4,
+              children: [
+                IconButton(
+                  tooltip: 'Tasks & Schedule',
+                  icon: const Icon(Icons.task_alt, color: Colors.amber, size: 20),
+                  onPressed: () => showMastiAiSheet(context, initialTab: 1),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => showMastiAiSheet(context, initialTab: 0),
+                  child: const Text('Ask AI'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('Launched Events', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold, fontSize: 16)),
+            TextButton.icon(
+              onPressed: () => setState(() => _tabIndex = 1),
+              icon: const Icon(Icons.explore, size: 18),
+              label: const Text('Discover Rooms'),
+            ),
+          ],
+        ),
+        ...app.events.map((evt) => Card(
+              color: theme.surface,
+              margin: const EdgeInsets.only(bottom: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: theme.primary.withValues(alpha: 0.25),
+                  child: Icon(Icons.celebration, color: theme.accent),
+                ),
+                title: Text(evt['title'] ?? 'Event', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                subtitle: Text(
+                  '${evt['time'] ?? ''}\n${evt['reward'] ?? ''}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                isThreeLine: true,
+                trailing: FilledButton(
+                  onPressed: () {
+                    if (app.rooms.isNotEmpty) {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: app.rooms.first)),
+                      );
+                    }
+                  },
+                  child: const Text('Enter'),
+                ),
+              ),
+            )),
+      ],
+    );
+  }
+
+  Widget _buildDiscoverTab(AppState app, MastiTheme theme) {
+    final categories = ['All', ...{for (final r in app.rooms) r.category}];
+    final filtered = app.rooms.where((r) {
+      final matchesCat = _discoverCategory == 'All' || r.category == _discoverCategory;
+      final q = _discoverSearch.trim().toLowerCase();
+      final matchesQuery = q.isEmpty ||
+          r.title.toLowerCase().contains(q) ||
+          r.ownerName.toLowerCase().contains(q) ||
+          r.ownerMastiId.toLowerCase().contains(q) ||
+          r.id.toLowerCase().contains(q) ||
+          r.category.toLowerCase().contains(q);
+      return matchesCat && matchesQuery;
+    }).toList()
+      ..sort((a, b) => (b.viewerCount + b.occupiedSeats).compareTo(a.viewerCount + a.occupiedSeats));
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  style: const TextStyle(color: Colors.white),
+                  onChanged: (v) async {
+                    setState(() {
+                      _discoverSearch = v;
+                      _searchingUsers = v.trim().isNotEmpty;
+                    });
+                    if (v.trim().isEmpty) {
+                      if (mounted) setState(() => _searchedUsers = []);
+                      return;
+                    }
+                    final hits = await app.searchUsersById(v);
+                    if (mounted && _discoverSearch == v) {
+                      setState(() {
+                        _searchedUsers = hits;
+                        _searchingUsers = false;
+                      });
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Search User ID (MP-...), name, or room...',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    filled: true,
+                    fillColor: theme.surface,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: 'AI Smart Room & User Finder',
+                onPressed: () => showMastiAiSheet(
+                  context,
+                  initialTab: 0,
+                  initialQuery: _discoverSearch.trim().isNotEmpty ? _discoverSearch.trim() : 'Live rooms',
+                  onJoinRoom: (roomId) async {
+                    final match = app.rooms.where((r) => r.id == roomId).toList();
+                    if (match.isNotEmpty && mounted) {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: match.first)),
+                      );
+                    }
+                  },
+                ),
+                icon: Icon(Icons.auto_awesome, color: theme.accent),
+              ),
+              const SizedBox(width: 4),
+              IconButton.filledTonal(
+                tooltip: 'Refresh live rooms',
+                onPressed: () async {
+                  await Future.wait([app.refreshRooms(), app.refreshLiveUsers()]);
+                  _showSnack('Refreshed (${app.liveUsers.where((u) => u['isOnline'] == true).length} LIVE users, ${app.rooms.length} rooms)');
+                },
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 44,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            scrollDirection: Axis.horizontal,
+            itemCount: categories.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (_, idx) {
+              final cat = categories[idx];
+              return ChoiceChip(
+                label: Text(cat),
+                selected: _discoverCategory == cat,
+                onSelected: (_) => setState(() => _discoverCategory = cat),
+              );
+            },
+          ),
+        ),
+        if (app.liveUsers.isNotEmpty && _discoverSearch.trim().isEmpty)
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+              scrollDirection: Axis.horizontal,
+              itemCount: app.liveUsers.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final u = app.liveUsers[idx];
+                final isOnline = u['isOnline'] == true;
+                final roomMap = u['room'] as Map?;
+                final roomTitle = roomMap?['title']?.toString() ?? "${u['displayName']}'s Room";
+                final name = u['displayName']?.toString() ?? 'User';
+                final mastiId = u['mastiId']?.toString() ?? '';
+                final avatar = u['avatarUrl']?.toString() ?? '';
+                return InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () async {
+                    try {
+                      final room = await app.resolveRoomForUser(u);
+                      if (!mounted) return;
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                      );
+                    } catch (e) {
+                      _showSnack('Could not open room: $e');
+                    }
+                  },
+                  child: Container(
+                    width: 176,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: theme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isOnline ? Colors.greenAccent.withValues(alpha: 0.7) : Colors.white12,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 14,
+                              backgroundColor: theme.primary,
+                              backgroundImage: avatar.isNotEmpty ? NetworkImage(avatar) : null,
+                              child: avatar.isEmpty ? Text(name.characters.first.toUpperCase(), style: const TextStyle(fontSize: 12)) : null,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            Text(mastiId, style: TextStyle(color: theme.accent, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                            const SizedBox(width: 6),
+                            if (isOnline)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                              ),
+                          ],
+                        ),
+                        Text('🏠 $roomTitle', maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white70, fontSize: 10.5)),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '${filtered.length} Running Rooms Live Now',
+                style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              Text(
+                app.backendOnline ? 'Live Sync Feed' : 'Demo Feed',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        if (_discoverSearch.trim().isNotEmpty && (_searchingUsers || _searchedUsers.isNotEmpty))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_searchingUsers)
+                  const LinearProgressIndicator(minHeight: 2),
+                ..._searchedUsers.map((u) => Card(
+                      color: theme.surface,
+                      margin: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        dense: true,
+                        leading: CircleAvatar(
+                          backgroundColor: theme.primary,
+                          backgroundImage: (u['avatarUrl']?.toString().isNotEmpty == true)
+                              ? NetworkImage(u['avatarUrl'].toString())
+                              : null,
+                          child: (u['avatarUrl']?.toString().isNotEmpty == true)
+                              ? null
+                              : const Icon(Icons.person, color: Colors.white),
+                        ),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text('${u['displayName']} (${u['mastiId']})',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                            ),
+                            if (u['isOnline'] == true)
+                              Container(
+                                margin: const EdgeInsets.only(left: 4),
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(color: Colors.redAccent, borderRadius: BorderRadius.circular(6)),
+                                child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                              ),
+                          ],
+                        ),
+                        subtitle: Text(
+                          u['room'] is Map ? 'Hosting: ${(u['room'] as Map)['title']}' : 'Tap Visit Room or Follow / DM',
+                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Inbox DM',
+                              icon: const Icon(Icons.mail_outline_rounded, color: Colors.amber, size: 20),
+                              onPressed: () => showDirectChatSheet(context, app, u),
+                            ),
+                            IconButton(
+                              tooltip: app.isFollowingUser(u['id']?.toString() ?? '') ? 'Unfollow' : 'Follow',
+                              icon: Icon(
+                                app.isFriendUser(u['id']?.toString() ?? '')
+                                    ? Icons.how_to_reg_rounded
+                                    : (app.isFollowingUser(u['id']?.toString() ?? '') ? Icons.person_remove_outlined : Icons.person_add_alt_1_rounded),
+                                color: app.isFriendUser(u['id']?.toString() ?? '') ? Colors.greenAccent : Colors.lightBlueAccent,
+                                size: 20,
+                              ),
+                              onPressed: () async {
+                                final msg = await app.toggleFollowUser(u['id']?.toString() ?? '');
+                                if (msg != null) _showSnack(msg);
+                              },
+                            ),
+                            FilledButton(
+                              onPressed: () async {
+                                try {
+                                  final room = await app.resolveRoomForUser(u);
+                                  if (!mounted) return;
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                                  );
+                                } catch (e) {
+                                  _showSnack('Could not open room: $e');
+                                }
+                              },
+                              child: const Text('Room'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )),
+              ],
+            ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: app.refreshRooms,
+            child: filtered.isEmpty
+                ? ListView(
+                    children: const [
+                      SizedBox(height: 80),
+                      Center(child: Text('No live rooms match your filter.', style: TextStyle(color: Colors.white70))),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+                    itemCount: filtered.length,
+                    itemBuilder: (_, i) => _buildRoomCard(filtered[i], theme, showLiveBadge: true),
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRoomCard(RoomSummary room, MastiTheme theme, {bool showLiveBadge = false}) {
+    return Card(
+      color: theme.surface,
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(14),
+        leading: Stack(
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.live_tv, color: Colors.white, size: 30),
+            ),
+            if (showLiveBadge)
+              Positioned(
+                top: 2,
+                left: 2,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(color: Colors.redAccent, borderRadius: BorderRadius.circular(6)),
+                  child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                ),
+              ),
+          ],
+        ),
+        title: Text(room.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Text('Host: ${room.ownerName} (${room.ownerMastiId})', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+              Text('Seats: ${room.occupiedSeats}/${room.maxSeats}', style: TextStyle(color: theme.accent, fontSize: 12)),
+              Text('${room.viewerCount} watching', style: const TextStyle(color: Colors.greenAccent, fontSize: 12)),
+              Text('${room.minQuality}-${room.maxQuality}', style: const TextStyle(color: Colors.white60, fontSize: 12)),
+              if (room.isLocked)
+                const Text('🔒 Private', style: TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.bold)),
+            ],
+          ),
+        ),
+        trailing: FilledButton(
+          onPressed: () {
+            if (room.isLocked && room.ownerId != context.read<AppState>().user?.id) {
+              _promptLockedRoomPin(room);
+              return;
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+            );
+          },
+          child: const Text('Join'),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGamingTab(AppState app, MastiTheme theme) {
+    final greedyItems = const [
+      {'id': 'tomato', 'label': 'Tomato 5x'},
+      {'id': 'corn', 'label': 'Corn 5x'},
+      {'id': 'burger', 'label': 'Burger 10x'},
+      {'id': 'pizza', 'label': 'Pizza 15x'},
+      {'id': 'chicken', 'label': 'Roast 25x'},
+      {'id': 'steak', 'label': 'Steak 45x'},
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [theme.secondary, theme.primary]),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('MastiPlay Gaming Zone', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+              SizedBox(height: 4),
+              Text('Greedy Gaming, Cricket Sixer, Lucky Spin & Installed Game APKs', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          color: theme.surface,
+          margin: const EdgeInsets.only(bottom: 12),
+          child: ListTile(
+            leading: Icon(Icons.auto_awesome, color: theme.accent),
+            title: const Text('AI Strategy & Coin Odds Transparency', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+            subtitle: const Text(
+              'Greedy slots multiply 5x–45x per round. Play responsibly & track coin goals in Masti AI Tasks.',
+              style: TextStyle(color: Colors.white70, fontSize: 11),
+            ),
+            trailing: TextButton(
+              onPressed: () => showMastiAiSheet(context, initialTab: 1),
+              child: const Text('Track Goal'),
+            ),
+          ),
+        ),
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_gameResultText, style: TextStyle(color: theme.accent, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                const Text('Greedy Gaming — Pick Food Slot:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: greedyItems.map((item) {
+                    return ChoiceChip(
+                      label: Text(item['label']!, style: const TextStyle(fontSize: 12)),
+                      selected: _selectedGreedyItem == item['id'],
+                      onSelected: (_) => setState(() => _selectedGreedyItem = item['id']!),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.fastfood),
+                        label: Text('Spin Greedy ($_greedyBet)'),
+                        onPressed: () => _playGreedy(app),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        icon: const Icon(Icons.sports_cricket),
+                        label: const Text('Cricket Sixer (20)'),
+                        onPressed: () => _playCricket(app),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('Allowed In-App Tools & Games', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold, fontSize: 15)),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: () => _openAllowedAppsSelector(app),
+                  icon: const Icon(Icons.checklist_rounded, size: 17),
+                  label: const Text('Select Apps'),
+                ),
+                TextButton.icon(
+                  onPressed: () => app.refreshDeviceApks(force: true),
+                  icon: const Icon(Icons.refresh, size: 17),
+                  label: const Text('Refresh'),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (app.visibleAllowedApps.isEmpty)
+          Card(
+            color: theme.surface,
+            child: ListTile(
+              leading: const Icon(Icons.security_rounded, color: Colors.amber),
+              title: const Text('Only Permitted Apps Show Here', style: TextStyle(color: Colors.white)),
+              subtitle: const Text('Tap "Select Apps" to allow only the specific apps you want visible inside MastiPlay.',
+                  style: TextStyle(color: Colors.white60, fontSize: 12)),
+              trailing: FilledButton(
+                onPressed: () => _openAllowedAppsSelector(app),
+                child: const Text('Allow'),
+              ),
+            ),
+          )
+        else ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              onChanged: (v) => setState(() => _appSearchQuery = v),
+              decoration: InputDecoration(
+                hintText: 'Search permitted apps...',
+                prefixIcon: const Icon(Icons.search, size: 18),
+                isDense: true,
+                filled: true,
+                fillColor: theme.surface,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+              ),
+            ),
+          ),
+          ...app.visibleAllowedApps
+              .where((item) =>
+                  _appSearchQuery.trim().isEmpty ||
+                  (item['name']?.toString().toLowerCase().contains(_appSearchQuery.trim().toLowerCase()) ?? false))
+              .map((item) => Card(
+                    color: theme.surface,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: _buildAppIcon(item),
+                      title: Text(item['name']?.toString() ?? 'App', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${item['packageName']} • v${item['versionName']}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                      trailing: FilledButton(
+                        onPressed: () => app.native.launchApk(item['packageName'].toString(), adjacentMode: true),
+                        child: const Text('Open'),
+                      ),
+                    ),
+                  )),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildMyRoomTab(AppState app, MastiTheme theme, MastiUser user) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.meeting_room_rounded, size: 56, color: theme.accent),
+                const SizedBox(height: 12),
+                Text("${user.displayName}'s Room", style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Text('Host ID: ${user.mastiId}', style: TextStyle(color: theme.accent, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: theme.background,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    'Pre-flight: ${app.aiPendingTasksCount} scheduled task(s) • Shield ${app.aiPrivacyMask ? "ON" : "OFF"}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  icon: const Icon(Icons.live_tv),
+                  label: const Text('Enter My Room Now'),
+                  onPressed: () async {
+                    final myRoom = await app.getOrCreateMyRoom();
+                    if (!mounted) return;
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMeTab(AppState app, MastiTheme theme, MastiUser user) {
+    final activeFrame = app.activeFrame;
+    final frameLevel = user.frameLevels[activeFrame.id] ?? 1;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: activeFrame.previewColor, width: 3.5),
+                    boxShadow: [BoxShadow(color: activeFrame.previewColor.withValues(alpha: 0.6), blurRadius: 12)],
+                  ),
+                  child: CircleAvatar(
+                    radius: 30,
+                    backgroundColor: theme.primary,
+                    backgroundImage: (user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync())
+                        ? FileImage(File(user.localAvatarPath!))
+                        : (user.avatarUrl.isNotEmpty ? NetworkImage(user.avatarUrl) as ImageProvider : null),
+                    child: (user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync()) || user.avatarUrl.isNotEmpty
+                        ? null
+                        : Text(user.displayName.characters.first.toUpperCase(), style: const TextStyle(fontSize: 24, color: Colors.white)),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(user.displayName, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                          ),
+                          IconButton(
+                            tooltip: 'Edit Profile (Name, DP, DOB, Gender, Password)',
+                            icon: Icon(Icons.edit_rounded, size: 18, color: theme.accent),
+                            onPressed: () => _openEditProfileDialog(app, user),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Text('ID: ${user.mastiId}', style: TextStyle(color: theme.accent, fontSize: 13, fontWeight: FontWeight.bold)),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            icon: const Icon(Icons.copy, size: 14, color: Colors.white70),
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: user.mastiId));
+                              _showSnack('Copied your MastiPlay ID: ${user.mastiId}');
+                            },
+                          ),
+                        ],
+                      ),
+                      if (user.dob.isNotEmpty || user.gender.isNotEmpty)
+                        Text(
+                          '${user.gender}${user.dob.isNotEmpty ? ' • DOB: ${user.dob}' : ''}',
+                          style: const TextStyle(color: Colors.white60, fontSize: 11),
+                        ),
+                      Text('Auth: ${user.provider.toUpperCase()} • Frame: ${activeFrame.name} (${activeFrame.format.toUpperCase()} Lv.$frameLevel)',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                      Text('Wallet: ${app.formatCoins(user.coins)} coins • Play & Earn: ${user.earnedCoins}',
+                          style: TextStyle(color: theme.accent, fontSize: 12, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Chip(
+                            label: Text('Recharge Lv.${user.rechargeLevel}', style: const TextStyle(fontSize: 10)),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.amber.withValues(alpha: 0.2),
+                          ),
+                          Chip(
+                            label: Text('Sending Lv.${user.sendingLevel}', style: const TextStyle(fontSize: 10)),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.cyanAccent.withValues(alpha: 0.18),
+                          ),
+                          ActionChip(
+                            label: Text(
+                              user.cpPartnerName != null
+                                  ? '♥ CP Lv.${user.cpLevel} (${user.cpPartnerName})'
+                                  : '♥ Pair CP',
+                              style: const TextStyle(fontSize: 10),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.pinkAccent.withValues(alpha: 0.22),
+                            onPressed: () => _openCpPairDialog(app),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => showSocialListsSheet(context, app, initialTab: 0),
+                    child: Column(
+                      children: [
+                        Text('${app.followingUsers.length}',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 2),
+                        const Text('Following', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+                      ],
+                    ),
+                  ),
+                ),
+                Container(width: 1, height: 28, color: Colors.white24),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => showSocialListsSheet(context, app, initialTab: 1),
+                    child: Column(
+                      children: [
+                        Text('${app.followerUsers.length}',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 2),
+                        const Text('Followers', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+                      ],
+                    ),
+                  ),
+                ),
+                Container(width: 1, height: 28, color: Colors.white24),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => showSocialListsSheet(context, app, initialTab: 2),
+                    child: Column(
+                      children: [
+                        Text('${app.friendUsers.length}',
+                            style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 2),
+                        const Text('Friends', style: TextStyle(color: Colors.greenAccent, fontSize: 11.5)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          color: theme.surface,
+          child: ListTile(
+            leading: Badge(
+              isLabelVisible: app.inboxThreads.isNotEmpty,
+              label: Text('${app.inboxThreads.length}'),
+              child: CircleAvatar(
+                backgroundColor: theme.primary,
+                child: const Icon(Icons.mail_outline_rounded, color: Colors.white),
+              ),
+            ),
+            title: const Text('Messages Inbox', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            subtitle: const Text(
+              'Friends: Unlimited Chat • Followers: 3 msgs limit • Screenshot, Photo & Audio',
+              style: TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+            trailing: FilledButton.tonal(
+              onPressed: () => showInboxThreadsSheet(context, app),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        _buildCoinRoleEconomyCard(app, theme, user),
+        const SizedBox(height: 16),
+        Text('Global Payments (Play & Earn Top-up)', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              icon: const Icon(Icons.account_balance_wallet),
+              label: const Text('PhonePe ₹100'),
+              onPressed: () async {
+                final msg = await app.buyCoinsGlobal(providerId: 'phonepe', amount: 100, currency: 'INR', countryCode: 'IN');
+                _showSnack(msg);
+              },
+            ),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.payment),
+              label: const Text('Google Pay \$5'),
+              onPressed: () async {
+                final msg = await app.buyCoinsGlobal(providerId: 'google_pay', amount: 5, currency: 'USD', countryCode: 'US');
+                _showSnack(msg);
+              },
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.credit_card),
+              label: const Text('Global Card €5'),
+              onPressed: () async {
+                final msg = await app.buyCoinsGlobal(providerId: 'global_card', amount: 5, currency: 'EUR', countryCode: 'DE');
+                _showSnack(msg);
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text('Upgradable Animated DP Frames (GIF / WebP)', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        ...app.dpFrames.map((f) {
+          final lv = user.frameLevels[f.id] ?? 0;
+          return Card(
+            color: theme.surface,
+            child: ListTile(
+              leading: Icon(Icons.auto_awesome, color: f.previewColor),
+              title: Text('${f.name} (${f.format.toUpperCase()})', style: const TextStyle(color: Colors.white)),
+              subtitle: Text(lv == 0 ? 'Unlock: ${f.priceCoins} coins' : 'Level $lv / ${f.maxLevel}',
+                  style: const TextStyle(color: Colors.white70)),
+              trailing: TextButton(
+                onPressed: () async => _showSnack(await app.upgradeFrame(f)),
+                child: Text(lv == 0 ? 'Unlock' : (lv < f.maxLevel ? 'Upgrade' : 'Equip')),
+              ),
+            ),
+          );
+        }),
+        const SizedBox(height: 18),
+        Text('Settings — In-App Updates, Themes, Branding & APKs', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Card(
+          color: app.availableUpdate?['updateAvailable'] == true
+              ? theme.primary.withValues(alpha: 0.25)
+              : theme.surface,
+          child: ListTile(
+            leading: Badge(
+              isLabelVisible: app.availableUpdate?['updateAvailable'] == true,
+              label: const Text('NEW'),
+              child: CircleAvatar(backgroundColor: theme.primary, child: const Icon(Icons.system_update, color: Colors.white)),
+            ),
+            title: Text(
+              app.availableUpdate?['updateAvailable'] == true
+                  ? 'Update Ready: v${app.availableUpdate?['latestVersionName']} (${app.availableUpdate?['apkSizeLabel'] ?? ''})'
+                  : 'MastiPlay v1.0.9',
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              app.availableUpdate?['updateAvailable'] == true
+                  ? (app.availableUpdate?['releaseNotes']?.toString() ?? 'Tap Check Update to view size & fixes.')
+                  : 'Tap Check Update to view app size & what is fixed.',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            trailing: FilledButton(
+              onPressed: () => _handleDirectUpdateCheck(app),
+              child: Text(app.availableUpdate?['updateAvailable'] == true ? 'Update Now' : 'Check Update'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        ...app.themes.map((t) {
+          final unlocked = !t.isPaid || user.unlockedThemes.contains(t.id);
+          return Card(
+            color: theme.surface,
+            child: ListTile(
+              leading: CircleAvatar(backgroundColor: t.primary),
+              title: Text(t.name, style: const TextStyle(color: Colors.white)),
+              subtitle: Text(t.isPaid ? '${t.priceCoins} coins (Paid)' : 'Free Theme', style: const TextStyle(color: Colors.white70)),
+              trailing: FilledButton(
+                onPressed: () async => _showSnack(await app.selectOrUnlockTheme(t)),
+                child: Text(user.activeThemeId == t.id ? 'Active' : (unlocked ? 'Apply' : 'Buy')),
+              ),
+            ),
+          );
+        }),
+        const SizedBox(height: 8),
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              children: [
+                TextField(
+                  controller: _brandNameCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    labelText: 'Custom App Name (current: ${app.appName})',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () => app.updateDynamicBranding(newName: _brandNameCtrl.text),
+                        child: const Text('Update Name'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => app.updateDynamicBranding(alias: 'LauncherNeon'),
+                        child: const Text('Neon Icon'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          color: theme.surface,
+          margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: theme.accent.withValues(alpha: 0.28)),
+          ),
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: theme.primary.withValues(alpha: 0.2),
+              child: Icon(Icons.auto_awesome, color: theme.accent, size: 20),
+            ),
+            title: const Text('Masti AI Daily Hub & Tasks', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text(
+              'Mode: ${app.aiResponseMode.toUpperCase()} • ${app.aiPendingTasksCount} pending task(s) • Shield ${app.aiPrivacyMask ? "ON" : "OFF"}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11),
+            ),
+            trailing: Wrap(
+              spacing: 4,
+              children: [
+                IconButton(
+                  tooltip: 'Tasks & Schedule',
+                  icon: const Icon(Icons.task_alt, color: Colors.amber, size: 20),
+                  onPressed: () => showMastiAiSheet(context, initialTab: 1),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => showMastiAiSheet(context, initialTab: 0),
+                  child: const Text('Ask AI'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('Permitted Apps & .APK Installer', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold)),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: () => _openAllowedAppsSelector(app),
+                  icon: const Icon(Icons.checklist_rounded, size: 17),
+                  label: Text('Select (${app.permittedAppPackages.length})'),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    await app.refreshDeviceApks();
+                    _showSnack('Found ${app.installedUserApps.length} installed app(s) & ${app.localApkFiles.length} APK(s)');
+                  },
+                  icon: const Icon(Icons.refresh, size: 17),
+                  label: const Text('Scan'),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final res = await app.native.pickAndInstallApk();
+                    await app.refreshDeviceApks();
+                    if (res != null) {
+                      _showSnack(res['name'] != null
+                          ? '${res['name']} ready — installing...'
+                          : (res['ok'] == true ? 'APK installer launched!' : (res['message'] ?? res['error'] ?? 'Check permissions').toString()));
+                    }
+                  },
+                  icon: const Icon(Icons.install_mobile, size: 17),
+                  label: const Text('Pick .APK'),
+                ),
+              ],
+            ),
+          ],
+        ),
+        ...app.visibleAllowedApps.map((item) => Card(
+              color: theme.surface,
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: _buildAppIcon(item),
+                title: Text(item['name']?.toString() ?? 'App', style: const TextStyle(color: Colors.white)),
+                subtitle: Text('${item['packageName']} • v${item['versionName']}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                trailing: FilledButton(
+                  onPressed: () => app.native.launchApk(item['packageName'].toString(), adjacentMode: true),
+                  child: const Text('Open'),
+                ),
+              ),
+            )),
+        ...app.localApkFiles.map((item) => Card(
+              color: theme.surface,
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: const CircleAvatar(backgroundColor: Colors.teal, child: Icon(Icons.install_mobile, color: Colors.white)),
+                title: Text(item['name']?.toString() ?? 'Local APK', style: const TextStyle(color: Colors.white)),
+                subtitle: Text('${item['packageName'] ?? ''} • ${item['path'] ?? ''}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                trailing: FilledButton(
+                  onPressed: () async {
+                    final res = await app.native.installApkFile(item['path'].toString());
+                    await app.refreshDeviceApks();
+                    _showSnack(res['ok'] == true ? 'Installing ${item['name']}...' : (res['message'] ?? res['error'] ?? 'Install error').toString());
+                  },
+                  child: const Text('Install'),
+                ),
+              ),
+            )),
+        const SizedBox(height: 14),
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.feedback_rounded, color: theme.accent),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'User Feedback & Bug Reports',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                    ),
+                    if (app.feedbackReports.isNotEmpty)
+                      Chip(
+                        label: Text('${app.feedbackReports.length}', style: const TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Share bugs, crashes, or feature requests. Reports attach recent diagnostics so we can track and fix issues fast.',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.rate_review_outlined, size: 18),
+                        label: const Text('Send Feedback'),
+                        onPressed: () => _openFeedbackDialog(app),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.analytics_outlined, size: 18),
+                        label: const Text('View Bug Stats'),
+                        onPressed: () => _openFeedbackInboxSheet(app),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          color: theme.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.auto_awesome, color: theme.accent, size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Masti AI Memory, Tasks & Privacy Vault',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => showMastiAiSheet(context, initialTab: 2),
+                      child: const Text('Configure'),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Response: ${app.aiResponseMode.toUpperCase()} • ${app.aiPendingTasksCount} Pending Tasks • PII Shield ${app.aiPrivacyMask ? "ON" : "OFF"}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.task_alt, size: 14),
+                      label: Text('Tasks (${app.aiPendingTasksCount})', style: const TextStyle(fontSize: 11)),
+                      onPressed: () => showMastiAiSheet(context, initialTab: 1),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.devices_other, size: 14),
+                      label: const Text('Device & Launch', style: TextStyle(fontSize: 11)),
+                      onPressed: () => showMastiAiSheet(context, initialTab: 3),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.card_giftcard, size: 14),
+                      label: const Text('Gifts & Royal Entry Guide', style: TextStyle(fontSize: 11)),
+                      onPressed: () => showMastiAiSheet(context, initialTab: 0, initialQuery: 'Royal gifts and car entry info'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          color: theme.surface,
+          child: ListTile(
+            leading: Icon(Icons.cloud_done_rounded, color: app.backendOnline ? Colors.greenAccent : Colors.amber),
+            title: Text(app.backendOnline ? 'Server Connected' : 'Server Offline / Local Mode',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text(app.api.baseUrl, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+            trailing: TextButton(
+              onPressed: () => _openServerUrlDialog(app),
+              child: const Text('Change'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        OutlinedButton.icon(
+          onPressed: app.logout,
+          icon: const Icon(Icons.logout),
+          label: const Text('Sign Out'),
+        ),
+      ],
+    );
+  }
+
+  void _openServerUrlDialog(AppState app) {
+    final urlCtrl = TextEditingController(text: app.api.baseUrl);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('MastiPlay Server URL'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: urlCtrl,
+              decoration: const InputDecoration(labelText: 'Server API URL'),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              children: [
+                ActionChip(
+                  label: const Text('Public Cloud'),
+                  onPressed: () => urlCtrl.text = ApiClient.defaultPublicServerUrl,
+                ),
+                ActionChip(
+                  label: const Text('Emulator'),
+                  onPressed: () => urlCtrl.text = 'http://10.0.2.2:4000/api',
+                ),
+                ActionChip(
+                  label: const Text('Localhost'),
+                  onPressed: () => urlCtrl.text = 'http://127.0.0.1:4000/api',
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              app.api.baseUrl = urlCtrl.text.trim();
+              await app.native.savePref('api_base_url', app.api.baseUrl);
+              if (ctx.mounted) nav.pop();
+              await app.bootstrap();
+              _showSnack(app.backendOnline ? 'Connected to ${app.api.baseUrl}' : 'Could not reach server yet');
+            },
+            child: const Text('Connect'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openFeedbackDialog(AppState app) {
+    final msgCtrl = TextEditingController();
+    String category = 'Bug Report';
+    int rating = 5;
+    bool attachDiag = true;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Send Feedback / Bug Report'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: category,
+                  items: const [
+                    DropdownMenuItem(value: 'Bug Report', child: Text('Bug Report')),
+                    DropdownMenuItem(value: 'Crash / Freeze', child: Text('Crash / Freeze')),
+                    DropdownMenuItem(value: 'Feature Request', child: Text('Feature Request')),
+                    DropdownMenuItem(value: 'General Review', child: Text('General Review')),
+                  ],
+                  onChanged: (v) => setDlgState(() => category = v ?? 'Bug Report'),
+                  decoration: const InputDecoration(labelText: 'Category'),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('Rating:', style: TextStyle(fontSize: 13)),
+                    const SizedBox(width: 8),
+                    for (int s = 1; s <= 5; s++)
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        icon: Icon(s <= rating ? Icons.star : Icons.star_border, color: Colors.amber, size: 22),
+                        onPressed: () => setDlgState(() => rating = s),
+                      ),
+                  ],
+                ),
+                TextField(
+                  controller: msgCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Describe issue or feedback...',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: attachDiag,
+                  onChanged: (v) => setDlgState(() => attachDiag = v ?? true),
+                  title: const Text('Attach error diagnostics for bug fixes', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                if (msgCtrl.text.trim().isEmpty) return;
+                final ok = await app.submitFeedback(
+                  category: category,
+                  message: msgCtrl.text,
+                  rating: rating,
+                  includeDiagnostics: attachDiag,
+                );
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                _showSnack(ok ? 'Feedback sent to MastiPlay team!' : 'Saved locally (will sync when online)');
+              },
+              child: const Text('Submit'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFeedbackInboxSheet(AppState app) async {
+    await app.refreshFeedback();
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Feedback Summary (${app.feedbackReports.length} total)',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            if (app.feedbackSummary.isNotEmpty)
+              Wrap(
+                spacing: 6,
+                children: app.feedbackSummary.entries
+                    .map((e) => Chip(label: Text('${e.key}: ${e.value}', style: const TextStyle(fontSize: 11))))
+                    .toList(),
+              ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 260,
+              child: app.feedbackReports.isEmpty
+                  ? const Center(child: Text('No feedback submitted yet.'))
+                  : ListView.builder(
+                      itemCount: app.feedbackReports.length,
+                      itemBuilder: (_, i) {
+                        final fb = app.feedbackReports[i];
+                        return ListTile(
+                          leading: const Icon(Icons.bug_report_outlined, color: Colors.amber),
+                          title: Text('${fb['category']} (${fb['rating'] ?? 5}★)', style: const TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text('${fb['displayName']} (${fb['mastiId']}): ${fb['message']}'),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleDirectUpdateCheck(AppState app) async {
+    final info = await app.checkForAppUpdate();
+    if (!mounted) return;
+    if (info == null) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Update Check'),
+          content: const Text('Could not reach update server right now. Check your Server URL in Me -> Settings or try again.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
+
+    final hasUpdate = info['updateAvailable'] == true;
+    final verName = info['latestVersionName']?.toString() ?? '1.0.2';
+    final sizeLabel = info['apkSizeLabel']?.toString() ?? '';
+    final fixes = (info['fixes'] is List)
+        ? (info['fixes'] as List).map((e) => e.toString()).toList()
+        : <String>[];
+    if (!hasUpdate) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Up to Date (v$verName)'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (sizeLabel.isNotEmpty)
+                  Chip(
+                    avatar: const Icon(Icons.sd_storage, size: 16),
+                    label: Text('Build Size: $sizeLabel', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                const SizedBox(height: 6),
+                Text('You are running MastiPlay v$verName.', style: const TextStyle(fontWeight: FontWeight.w600)),
+                if (fixes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text('Latest Fixes Included:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  ...fixes.map((f) => Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text('• $f', style: const TextStyle(fontSize: 12)),
+                      )),
+                ],
+              ],
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
+
+    _showUpdateDialog(app, info);
+  }
+
+  void _showUpdateDialog(AppState app, Map<String, dynamic> info) {
+    final verName = info['latestVersionName']?.toString() ?? '1.0.2';
+    final sizeLabel = info['apkSizeLabel']?.toString() ?? '';
+    final fixes = (info['fixes'] is List)
+        ? (info['fixes'] as List).map((e) => e.toString()).toList()
+        : <String>[];
+    final notes = info['releaseNotes']?.toString() ?? '';
+    final dlUrl = '${app.api.socketOrigin}${info['apkDownloadUrl']}';
+
+    String? downloadedPath;
+    bool downloading = false;
+    int downloadPercent = 0;
+    String downloadBytesLabel = '';
+    StreamSubscription<Map<String, dynamic>>? progSub;
+    String statusMsg = 'Tap Download first, then Install when ready.';
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text('Update Available: v$verName'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (sizeLabel.isNotEmpty) ...[
+                  Chip(
+                    avatar: const Icon(Icons.download_for_offline, size: 16),
+                    label: Text('Update Size: $sizeLabel', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (fixes.isNotEmpty) ...[
+                  const Text("What's Fixed:", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  ...fixes.map((f) => Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text('• $f', style: const TextStyle(fontSize: 12)),
+                      )),
+                  const SizedBox(height: 8),
+                ] else if (notes.isNotEmpty) ...[
+                  Text(notes, style: const TextStyle(fontSize: 12)),
+                  const SizedBox(height: 8),
+                ],
+                Text(statusMsg, style: const TextStyle(fontSize: 12, color: Colors.amberAccent)),
+                if (downloading) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(value: downloadPercent > 0 ? downloadPercent / 100.0 : null),
+                  const SizedBox(height: 6),
+                  Text(
+                    downloadBytesLabel.isNotEmpty
+                        ? 'Downloading: $downloadPercent% ($downloadBytesLabel)'
+                        : 'Downloading: $downloadPercent%',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.greenAccent),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: downloading
+                  ? null
+                  : () {
+                      progSub?.cancel();
+                      Navigator.pop(ctx);
+                    },
+              child: const Text('Later'),
+            ),
+            if (downloadedPath == null)
+              FilledButton.icon(
+                icon: const Icon(Icons.download),
+                label: Text(downloading ? 'Downloading $downloadPercent%...' : 'Download Update'),
+                onPressed: downloading
+                    ? null
+                    : () async {
+                        await progSub?.cancel();
+                        progSub = app.native.apkProgressEvents.listen((evt) {
+                          if (!ctx.mounted) return;
+                          if (evt['type'] == 'download_progress') {
+                            final pct = (evt['percent'] as num?)?.toInt() ?? 0;
+                            final read = (evt['downloadedBytes'] as num?)?.toDouble() ?? 0.0;
+                            final total = (evt['totalBytes'] as num?)?.toDouble() ?? 0.0;
+                            final readMb = (read / (1024 * 1024)).toStringAsFixed(1);
+                            final totalMb = total > 0 ? (total / (1024 * 1024)).toStringAsFixed(1) : '?';
+                            setDlgState(() {
+                              downloadPercent = pct.clamp(0, 100);
+                              downloadBytesLabel = total > 0 ? '$readMb / $totalMb MB' : '$readMb MB';
+                              statusMsg = 'Downloading v$verName... $downloadPercent%';
+                            });
+                          }
+                        });
+                        setDlgState(() {
+                          downloading = true;
+                          downloadPercent = 0;
+                          downloadBytesLabel = '';
+                          statusMsg = 'Connecting to update server...';
+                        });
+                        final res = await app.native.downloadUpdateApk(dlUrl);
+                        await progSub?.cancel();
+                        progSub = null;
+                        if (!ctx.mounted) return;
+                        if (res['ok'] == true && res['downloadedPath'] != null) {
+                          setDlgState(() {
+                            downloading = false;
+                            downloadPercent = 100;
+                            downloadedPath = res['downloadedPath'].toString();
+                            statusMsg = 'Download complete (100%)! Tap Install Update to upgrade in-place.';
+                          });
+                        } else {
+                          setDlgState(() {
+                            downloading = false;
+                            statusMsg = 'Download failed: ${res['error'] ?? 'Check server connection'}';
+                          });
+                        }
+                      },
+              )
+            else
+              FilledButton.icon(
+                icon: const Icon(Icons.install_mobile),
+                label: const Text('Install Update'),
+                onPressed: () async {
+                  progSub?.cancel();
+                  Navigator.pop(ctx);
+                  final res = await app.native.installApkFile(downloadedPath!);
+                  _showSnack(res['ok'] == true
+                      ? 'Installing v$verName — MastiPlay will restart automatically!'
+                      : (res['message'] ?? res['error'] ?? 'Grant install permission').toString());
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openLaunchEventDialog(AppState app) {
+    final titleCtrl = TextEditingController();
+    final rewardCtrl = TextEditingController(text: 'Lucky Coins & VIP DP Frame');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Launch New Home Event'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Event Title')),
+            TextField(controller: rewardCtrl, decoration: const InputDecoration(labelText: 'Reward / Highlight')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final title = titleCtrl.text.trim().isEmpty ? 'Special Live Watch Party' : titleCtrl.text.trim();
+              app.launchEvent(
+                title: title,
+                time: 'LIVE NOW • Launched by ${app.user?.displayName ?? 'Host'}',
+                reward: rewardCtrl.text.trim(),
+              );
+              Navigator.pop(ctx);
+              _showSnack('Event "$title" launched on Home!');
+            },
+            child: const Text('Publish Event'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _playGreedy(AppState app) async {
+    try {
+      final res = await app.api.postJson('/games/greedy/play', {
+        'userId': app.user!.id,
+        'bets': [
+          {'itemId': _selectedGreedyItem, 'amount': _greedyBet}
+        ],
+      });
+      app.user!.coins = (res['balance'] as num).toInt();
+      setState(() {
+        _gameResultText = 'Greedy Round #${res['roundNumber']}: Winner ${(res['winningItem'] as Map)['name']} | Payout: ${res['payout']} coins';
+      });
+    } catch (_) {
+      setState(() => _gameResultText = 'Greedy Demo: Landed on Pizza (15x) — connect backend for live payouts!');
+    }
+  }
+
+  Future<void> _playCricket(AppState app) async {
+    try {
+      final res = await app.api.postJson('/games/cricket/play', {
+        'userId': app.user!.id,
+        'stakeCoins': 20,
+        'prediction': 'boundary',
+      });
+      app.user!.coins = (res['balance'] as num).toInt();
+      setState(() {
+        _gameResultText = 'Cricket Ball: ${(res['outcome'] as Map)['label']} | Payout: ${res['payout']} coins';
+      });
+    } catch (_) {
+      setState(() => _gameResultText = 'Cricket Demo: Hit a Boundary 4! — connect backend for live payouts!');
+    }
+  }
+
+  Widget _buildAppIcon(Map<String, dynamic> item) {
+    final raw = item['iconBytes'];
+    if (raw is List && raw.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.memory(
+          Uint8List.fromList(raw.cast<int>()),
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+    return const CircleAvatar(backgroundColor: Colors.green, child: Icon(Icons.apps, color: Colors.white));
+  }
+
+  void _openAllowedAppsSelector(AppState app) async {
+    await app.refreshDeviceApks();
+    if (!mounted) return;
+    String search = '';
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final filtered = app.installedUserApps.where((item) {
+            final q = search.trim().toLowerCase();
+            return q.isEmpty ||
+                (item['name']?.toString().toLowerCase().contains(q) ?? false) ||
+                (item['packageName']?.toString().toLowerCase().contains(q) ?? false);
+          }).toList();
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            maxChildSize: 0.9,
+            builder: (_, scrollCtrl) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Select Allowed Apps for MastiPlay', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text('Only checked apps appear inside Rooms & Gaming.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  const SizedBox(height: 10),
+                  TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Search device apps...',
+                      prefixIcon: Icon(Icons.search),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setSheetState(() => search = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('No matching apps found'))
+                        : ListView.builder(
+                            controller: scrollCtrl,
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) {
+                              final item = filtered[i];
+                              final pkg = item['packageName']?.toString() ?? '';
+                              final checked = app.permittedAppPackages.contains(pkg);
+                              return CheckboxListTile(
+                                value: checked,
+                                onChanged: (_) async {
+                                  await app.togglePermittedApp(pkg);
+                                  setSheetState(() {});
+                                },
+                                secondary: _buildAppIcon(item),
+                                title: Text(item['name']?.toString() ?? 'App'),
+                                subtitle: Text(pkg, style: const TextStyle(fontSize: 11)),
+                              );
+                            },
+                          ),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Done'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openEditProfileDialog(AppState app, MastiUser user) {
+    final nameCtrl = TextEditingController(text: user.displayName);
+    final passCtrl = TextEditingController();
+    String dob = user.dob;
+    String gender = ['Male', 'Female', 'Other'].contains(user.gender) ? user.gender : 'Male';
+    String? pickedAvatar = user.localAvatarPath;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text('Edit Profile (${user.mastiId})'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  onTap: () async {
+                    final path = await app.native.pickLocalImagePath();
+                    if (path == null) return;
+                    final safety = await app.native.checkImageSafety(path);
+                    if (safety['safe'] == false) {
+                      _showSnack(safety['reason']?.toString() ?? 'Blocked by MastiPlay DP Filter: Inappropriate image.');
+                      return;
+                    }
+                    setDlgState(() => pickedAvatar = path);
+                  },
+                  child: Column(
+                    children: [
+                      CircleAvatar(
+                        radius: 34,
+                        backgroundImage: (pickedAvatar?.isNotEmpty == true && File(pickedAvatar!).existsSync())
+                            ? FileImage(File(pickedAvatar!))
+                            : null,
+                        child: (pickedAvatar?.isNotEmpty == true && File(pickedAvatar!).existsSync())
+                            ? null
+                            : const Icon(Icons.camera_alt_rounded, size: 28),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text('Tap to Upload DP Photo', style: TextStyle(fontSize: 11, color: Colors.blueAccent)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Username', prefixIcon: Icon(Icons.person)),
+                ),
+                const SizedBox(height: 8),
+                InkWell(
+                  onTap: () async {
+                    final now = DateTime.now();
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: DateTime(now.year - 20, 1, 1),
+                      firstDate: DateTime(1950),
+                      lastDate: now,
+                    );
+                    if (picked != null) {
+                      setDlgState(() {
+                        dob = '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                      });
+                    }
+                  },
+                  child: InputDecorator(
+                    decoration: const InputDecoration(labelText: 'Date of Birth', prefixIcon: Icon(Icons.cake)),
+                    child: Text(dob.isEmpty ? 'Select Date of Birth' : dob),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: gender,
+                  items: const [
+                    DropdownMenuItem(value: 'Male', child: Text('Male')),
+                    DropdownMenuItem(value: 'Female', child: Text('Female')),
+                    DropdownMenuItem(value: 'Other', child: Text('Other')),
+                  ],
+                  onChanged: (v) => setDlgState(() => gender = v ?? 'Male'),
+                  decoration: const InputDecoration(labelText: 'Gender', prefixIcon: Icon(Icons.wc)),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: passCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Set / Change Password (for ID login)',
+                    prefixIcon: Icon(Icons.lock_reset),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                final err = await app.updateFullProfile(
+                  displayName: nameCtrl.text,
+                  localAvatarPath: pickedAvatar,
+                  dob: dob,
+                  gender: gender,
+                  newPassword: passCtrl.text,
+                );
+                if (!ctx.mounted) return;
+                if (err != null) {
+                  _showSnack(err);
+                  return;
+                }
+                Navigator.pop(ctx);
+                _showSnack('Profile updated for ${user.mastiId}!');
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _promptLockedRoomPin(RoomSummary room) {
+    final pinCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('🔒 Locked Room: ${room.title}'),
+        content: TextField(
+          controller: pinCtrl,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Enter Room PIN', prefixIcon: Icon(Icons.lock_outline)),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final pin = pinCtrl.text.trim();
+              Navigator.pop(ctx);
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room, roomPin: pin)),
+              );
+            },
+            child: const Text('Unlock & Enter'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openCpPairDialog(AppState app) {
+    final targetCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Couple (CP) Partnership'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Link with another MastiPlay ID to unlock Couple CP Levels and intimacy perks in rooms!',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: targetCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'Partner Masti ID (e.g. MP-100202)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.pairCpPartner(targetCtrl.text);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Link CP'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCoinRoleEconomyCard(AppState app, MastiTheme theme, MastiUser user) {
+    final isOwner = user.role == 'owner';
+    final isSeller = user.role == 'seller';
+
+    return Card(
+      color: theme.surface,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isOwner ? Icons.admin_panel_settings : (isSeller ? Icons.storefront_rounded : Icons.account_balance_wallet),
+                  color: isOwner ? Colors.amber : (isSeller ? Colors.greenAccent : theme.accent),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isOwner
+                        ? 'App Owner Panel (${user.sellerBadgeId ?? user.mastiId})'
+                        : (isSeller
+                            ? 'Coin Seller Panel (${user.sellerBadgeId ?? user.mastiId})'
+                            : 'Coin Panels (Owner / Seller / User)'),
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                ),
+                Chip(
+                  label: Text(user.role.toUpperCase(), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (isSeller) ...[
+              Text(
+                'Seller Coin Stock: ${app.formatCoins(user.sellerCoins)} coins',
+                style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (isOwner) ...[
+                  FilledButton.icon(
+                    icon: const Icon(Icons.person_add_alt_1, size: 17),
+                    label: const Text('Give Seller Coins'),
+                    onPressed: () => _openAssignSellerDialog(app),
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.groups, size: 17),
+                    label: const Text('Users & Devices (4/ID)'),
+                    onPressed: () => _openOwnerDirectorySheet(app),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.lock_reset, size: 17),
+                    label: const Text('Reset User Pass'),
+                    onPressed: () => _openOwnerResetPasswordDialog(app),
+                  ),
+                ],
+                if (isSeller || isOwner)
+                  FilledButton.icon(
+                    icon: const Icon(Icons.send_rounded, size: 17),
+                    label: const Text('Transfer to User ID'),
+                    onPressed: () => _openSellerTransferDialog(app),
+                  ),
+                if (!isOwner)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.verified_user_outlined, size: 17),
+                    label: const Text('Owner Key Login'),
+                    onPressed: () => _openClaimOwnerDialog(app),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openClaimOwnerDialog(AppState app) {
+    final pinCtrl = TextEditingController(text: 'MASTI-OWNER-786');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Activate App Owner Panel'),
+        content: TextField(
+          controller: pinCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Owner Master Key (MASTI-OWNER-786)'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.claimOwnerRole(pinCtrl.text);
+              if (ctx.mounted) nav.pop();
+              if (msg != null) _showSnack(msg);
+            },
+            child: const Text('Activate'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openAssignSellerDialog(AppState app) {
+    final idCtrl = TextEditingController();
+    final amtCtrl = TextEditingController(text: '50000');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Assign Coin Seller & Mint Coins'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: idCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'Target Masti ID (e.g. MP-100202)'),
+            ),
+            TextField(
+              controller: amtCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Coins for Seller Stock'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.assignSellerCoins(idCtrl.text, int.tryParse(amtCtrl.text.trim()) ?? 0);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Grant Seller Coins'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openSellerTransferDialog(AppState app) {
+    final idCtrl = TextEditingController();
+    final amtCtrl = TextEditingController(text: '1000');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Transfer Coins to User ID'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: idCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'Recipient User ID (e.g. MP-...)'),
+            ),
+            TextField(
+              controller: amtCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Coin Amount to Transfer'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.transferSellerCoins(idCtrl.text, int.tryParse(amtCtrl.text.trim()) ?? 0);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Send Coins'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openOwnerResetPasswordDialog(AppState app) {
+    final idCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset User Password by ID'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: idCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'User MastiPlay ID (MP-...)'),
+            ),
+            TextField(
+              controller: passCtrl,
+              decoration: const InputDecoration(labelText: 'New Password (min 4 chars)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.resetUserPasswordByOwner(idCtrl.text, passCtrl.text);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Reset Password'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openOwnerDirectorySheet(AppState app) async {
+    final err = await app.fetchOwnerDirectory();
+    if (!mounted) return;
+    if (err != null) {
+      _showSnack(err);
+      return;
+    }
+    final dir = app.ownerDirectory;
+    final users = (dir?['users'] as List?) ?? [];
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.72,
+        builder: (_, scrollCtrl) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Owner Directory • ${dir?['totalUsers'] ?? 0} Users across ${dir?['totalDevices'] ?? 0} Devices (Max 4 IDs/device)',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.builder(
+                  controller: scrollCtrl,
+                  itemCount: users.length,
+                  itemBuilder: (_, i) {
+                    final u = Map<String, dynamic>.from(users[i] as Map);
+                    return ListTile(
+                      leading: CircleAvatar(child: Text('${u['role'] ?? 'U'}'.characters.first.toUpperCase())),
+                      title: Text('${u['displayName']} (${u['mastiId']}) • ${u['role']}'),
+                      subtitle: Text(
+                        'Device: ${u['deviceId']} (${u['deviceAccountCount']}/4 IDs) • R-Lv.${u['rechargeLevel']} • S-Lv.${u['sendingLevel']}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      trailing: Text(app.formatCoins((u['coins'] as num?)?.toInt() ?? 0)),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMinimizedRoomBar(AppState app, MastiTheme theme, RoomSummary room) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(colors: [theme.primary.withValues(alpha: 0.92), theme.secondary.withValues(alpha: 0.92)]),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 10, offset: Offset(0, 3))],
+      ),
+      child: Row(
+        children: [
+          const CircleAvatar(
+            radius: 16,
+            backgroundColor: Colors.white24,
+            child: Icon(Icons.mic, color: Colors.greenAccent, size: 18),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: InkWell(
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                );
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    room.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const Text(
+                    'LIVE in Room • Tap to return',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+              );
+            },
+            child: const Text('Open'),
+          ),
+          IconButton(
+            tooltip: 'Exit Room',
+            icon: const Icon(Icons.close_rounded, color: Colors.white),
+            onPressed: () => app.exitActiveRoom(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+}

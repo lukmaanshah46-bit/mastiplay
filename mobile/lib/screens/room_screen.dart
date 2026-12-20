@@ -1,0 +1,4145 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+import 'package:video_player/video_player.dart';
+import '../models/masti_models.dart';
+import '../services/realtime_service.dart';
+import '../state/app_state.dart';
+import '../widgets/masti_ai_sheet.dart';
+import '../widgets/social_inbox_sheets.dart';
+
+class RoomScreen extends StatefulWidget {
+  final RoomSummary roomSummary;
+  final String roomPin;
+  const RoomScreen({super.key, required this.roomSummary, this.roomPin = ''});
+
+  @override
+  State<RoomScreen> createState() => _RoomScreenState();
+}
+
+class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
+  late final AppState _app;
+  late final RealtimeService _rt;
+  final GlobalKey _roomCaptureKey = GlobalKey();
+  bool _minimizedOnExit = false;
+  final _chatCtrl = TextEditingController();
+  final _chatFocus = FocusNode();
+  final _chatScrollCtrl = ScrollController();
+  final _movieUrlCtrl = TextEditingController();
+
+  late final AnimationController _entryCarCtrl;
+  late final AnimationController _micWaveCtrl;
+  late final AnimationController _liveEmojiCtrl;
+  late final AnimationController _audioDiscCtrl;
+
+  Offset _discPos = const Offset(14, 240);
+  bool _discExpanded = true;
+  List<Map<String, dynamic>> _audioPlaylist = [];
+  int _audioTrackIndex = 0;
+
+  String? _activeLiveEmojiId;
+  String _activeLiveEmojiSender = '';
+
+  VideoPlayerController? _videoCtrl;
+  Timer? _previewTimer;
+  Timer? _micLevelTimer;
+
+  late String _roomTitle;
+  String _roomDpUrl = '';
+  String? _customBgImagePath;
+  bool _videoModeEnabled = false;
+  bool _youtubeMode = false;
+  String _youtubeWebUrl = 'https://m.youtube.com';
+  bool _liveTvMode = false;
+  String _liveTvChannelName = '';
+  List<Map<String, dynamic>> _liveTvChannels = [];
+  int _liveTvIndex = 0;
+  final Set<String> _unlockedVipChannels = {};
+  bool _audioPlayerMode = false;
+  String _audioTrackTitle = '';
+  String _audioTrackArtist = '';
+  String _audioTrackArtUrl = '';
+  bool _isMiniPlayer = false;
+  bool _videoBuffering = false;
+  String? _videoError;
+  bool _roomLocked = false;
+  String _roomPin = '';
+  bool _isFullscreen = false;
+  bool _isLandscape = false;
+  bool _isScreenSharing = false;
+  bool _remoteScreenActive = false;
+  String _currentMediaUrl = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+
+  bool _micMuted = false;
+  bool _speakerOn = true;
+  bool _noiseCancellation = true;
+  double _movieVolume = 0.85;
+  double _voiceVolume = 1.0;
+  final ValueNotifier<double> _micLevelNotifier = ValueNotifier<double>(0.0);
+  bool _resumedFromMinimize = false;
+  String _voiceChanger = 'normal';
+  String _selectedQuality = 'auto';
+
+  int _previewRemainingSec = 180;
+  bool _previewUnlocked = false;
+  bool _approvalRequested = false;
+  bool _isBlockedByOwner = false;
+  String _accessMode = 'preview_3m';
+  int _activeSeatCount = 10; // Presets: 2, 5, 10, 15, 20
+  String _stageStyle = 'mehfil'; // couple | female | mehfil | party
+
+  String? _mentionUserName;
+  String? _entryBannerName;
+  String? _seatReactionEmoji;
+  final Set<String> _superAdmins = {};
+  final Set<String> _normalAdmins = {};
+  final Set<String> _blockedUsers = {};
+
+  List<SeatInfo> _seats = List.generate(20, (i) => SeatInfo(seatIndex: i));
+  final List<Map<String, dynamic>> _chat = [];
+  final Set<String> _seenClientMsgIds = {};
+  List<Map<String, dynamic>> _visitors = [];
+  List<String> _pendingApprovals = [];
+
+  static const List<String> _abrQualities = ['auto', '720p', '480p', '360p', '240p', '144p'];
+  static const List<int> _seatPresets = [2, 5, 10, 15, 20];
+  static const List<String> _quickEmojis = ['❤️', '😂', '🔥', '👏', '🥳', '😍', '🏏', '👑'];
+  static const List<Map<String, String>> _live3dEmojis = [
+    {'id': 'left_right_kiss', 'icon': '💑', 'label': 'Couple Kiss', 'desc': 'Left ↔ Right'},
+    {'id': 'left_kiss', 'icon': '💋', 'label': 'Left Kiss', 'desc': 'Slides Right'},
+    {'id': 'right_kiss', 'icon': '😘', 'label': 'Right Kiss', 'desc': 'Slides Left'},
+    {'id': 'flying_kiss', 'icon': '😘', 'label': 'Flying Kiss', 'desc': '3D Hearts'},
+    {'id': 'good_morning', 'icon': '🌅', 'label': 'Good Morning', 'desc': '3D Sunrise'},
+    {'id': 'good_night', 'icon': '🌙', 'label': 'Good Night', 'desc': '3D Moon'},
+    {'id': 'hi', 'icon': '👋', 'label': 'Hi!', 'desc': '3D Wave'},
+    {'id': 'hello', 'icon': '🤗', 'label': 'Hello!', 'desc': '3D Pop'},
+    {'id': 'namaste', 'icon': '🙏', 'label': 'Namaste', 'desc': '3D Glow'},
+    {'id': 'bye', 'icon': '💫', 'label': 'Bye-Bye', 'desc': '3D Glide'},
+  ];
+  static const List<Map<String, String>> _voicePresets = [
+    {'id': 'normal', 'label': 'Original HD'},
+    {'id': 'chipmunk', 'label': 'Chipmunk'},
+    {'id': 'deep_bass', 'label': 'Deep Bass'},
+    {'id': 'robot', 'label': 'Cyber Robot'},
+    {'id': 'studio', 'label': 'Concert Hall'},
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _app = context.read<AppState>();
+    final resumingMinimized = _app.activeMinimizedRoom?.id == widget.roomSummary.id && _app.activeRealtime != null;
+    _resumedFromMinimize = resumingMinimized;
+    _rt = _app.obtainRoomRealtime(widget.roomSummary);
+    if (resumingMinimized) {
+      _videoCtrl = _app.minimizedVideoCtrl;
+      _videoModeEnabled = _app.minimizedVideoMode;
+      _youtubeMode = _app.minimizedYoutubeMode;
+      _audioPlayerMode = _app.minimizedAudioMode;
+      _audioTrackTitle = _app.minimizedAudioTitle;
+      _audioTrackArtist = _app.minimizedAudioArtist;
+      _audioTrackArtUrl = _app.minimizedAudioArtUrl;
+      _audioPlaylist = List<Map<String, dynamic>>.from(_app.minimizedAudioPlaylist);
+      _audioTrackIndex = _app.minimizedAudioIndex;
+      _isMiniPlayer = _app.minimizedIsMiniPlayer;
+      _selectedQuality = _app.minimizedQuality;
+      if (_app.minimizedMediaUrl.isNotEmpty) {
+        _currentMediaUrl = _app.minimizedMediaUrl;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) => _app.clearMinimizedBanner());
+    }
+    _roomTitle = widget.roomSummary.title;
+    _roomDpUrl = widget.roomSummary.coverUrl;
+    _roomLocked = widget.roomSummary.isLocked;
+    _entryCarCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _micWaveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 550))..repeat(reverse: true);
+    _liveEmojiCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
+    _audioDiscCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 4));
+    if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) {
+      _audioDiscCtrl.repeat();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _initRoom();
+    });
+  }
+
+  bool _isOwner(AppState app) => app.user != null && app.user!.id == widget.roomSummary.ownerId;
+  bool _isSuperAdmin(AppState app) => _isOwner(app) || (app.user != null && _superAdmins.contains(app.user!.id));
+  bool _isModerator(AppState app) => _isSuperAdmin(app) || (app.user != null && _normalAdmins.contains(app.user!.id));
+
+  Future<void> _initRoom() async {
+    final app = context.read<AppState>();
+    final user = app.user;
+    if (user == null) return;
+    _previewUnlocked = user.id == widget.roomSummary.ownerId;
+
+    try {
+      await [
+        Permission.microphone,
+        Permission.notification,
+        Permission.bluetoothConnect,
+      ].request();
+    } catch (e) {
+      app.recordDiagnostic('Permission request error: $e');
+    }
+
+    try {
+      await app.native.configureAudioSession(speakerOn: _speakerOn);
+      await app.native.startVoiceDsp(localMonitor: false);
+    } catch (e) {
+      app.recordDiagnostic('Native audio start error: $e');
+    }
+
+    // Trigger Royal Achiever Car entry banner on join
+    _triggerRoyalEntryBanner(user.displayName);
+
+    _micLevelTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      if (!mounted) return;
+      if (_micMuted) {
+        if (_micLevelNotifier.value != 0.0) _micLevelNotifier.value = 0.0;
+        return;
+      }
+      try {
+        final status = await app.native.audioStatus();
+        if (mounted) {
+          final lvl = (status['micLevel'] as num?)?.toDouble() ?? 0.0;
+          if ((lvl - _micLevelNotifier.value).abs() >= 0.06) {
+            _micLevelNotifier.value = lvl;
+          }
+        }
+      } catch (_) {}
+    });
+
+    try {
+      await _rt.connect(
+      app.api.socketOrigin,
+      onMediaSync: (media, action, actor) => _applySyncedMedia(media),
+      onSeatsUpdated: (seatsJson) {
+        if (!mounted) return;
+        setState(() {
+          final parsed = seatsJson.map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+          while (parsed.length < 20) {
+            parsed.add(SeatInfo(seatIndex: parsed.length));
+          }
+          _seats = parsed;
+        });
+        final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+      },
+      onChatMessage: (msg) {
+        if (!mounted) return;
+        final cid = msg['clientMsgId']?.toString();
+        if (cid != null && _seenClientMsgIds.contains(cid)) return;
+        final rawText = msg['text']?.toString() ?? '';
+        final match = RegExp(r'^\[EMOJI3D:([a-z0-9_]+)\]\s*').firstMatch(rawText);
+        if (match != null) {
+          _playLiveEmojiEffect(match.group(1)!, senderName: msg['displayName']?.toString() ?? 'Guest');
+        }
+        setState(() => _chat.add(msg));
+        _scrollChatToBottom();
+      },
+      onGift: (tx) {
+        if (!mounted) return;
+        final luckyWin = (tx['luckyWinCoins'] as num?)?.toInt() ?? 0;
+        final msg = luckyWin > 0
+            ? 'LUCKY GIFT! ${tx['giftName']} hit ${tx['luckyMultiplier']}x (+$luckyWin coins)!'
+            : 'Sent ${tx['giftName']} (${tx['spentCoins']} coins)';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      },
+      onPreviewUnlocked: (reason) {
+        if (!mounted) return;
+        setState(() {
+          _previewUnlocked = true;
+          _approvalRequested = false;
+        });
+      },
+      onApprovalRequested: (pending) {
+        if (!mounted) return;
+        setState(() => _pendingApprovals = pending);
+      },
+      onAccessUpdated: (accessData) {
+        if (!mounted) return;
+        setState(() {
+          if (accessData['accessMode'] != null) {
+            _accessMode = accessData['accessMode'].toString();
+            if (_accessMode == 'open_all') {
+              _previewUnlocked = true;
+              _isBlockedByOwner = false;
+            } else if (_accessMode == 'approved_only' && !_isOwner(app)) {
+              _previewUnlocked = false;
+              _videoCtrl?.pause();
+            }
+          }
+          final decision = accessData['decision']?.toString();
+          if (decision == 'block') {
+            _isBlockedByOwner = true;
+            _previewUnlocked = false;
+            _videoCtrl?.pause();
+          } else if (decision == 'continue') {
+            _isBlockedByOwner = false;
+            _previewUnlocked = true;
+          } else if (decision == 'require_gift') {
+            _isBlockedByOwner = false;
+            _previewUnlocked = false;
+            _previewRemainingSec = 0;
+            _videoCtrl?.pause();
+          }
+        });
+      },
+      onRemoteScreenChanged: (active, label) {
+        if (!mounted) return;
+        setState(() => _remoteScreenActive = active);
+      },
+    );
+
+      final joinAck = await _rt.emitWithAck('room:join', {
+        'roomId': widget.roomSummary.id,
+        'userId': user.id,
+        'roomPin': widget.roomPin,
+      });
+      if (joinAck != null && joinAck['ok'] == false && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(joinAck['error']?.toString() ?? 'Could not join room')),
+        );
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      await _rt.measureClockOffset();
+
+      if (joinAck != null && joinAck['ok'] == true && joinAck['room'] is Map) {
+        final roomMap = Map<String, dynamic>.from(joinAck['room'] as Map);
+        if (mounted) {
+          setState(() {
+            _roomTitle = roomMap['title']?.toString() ?? _roomTitle;
+            _activeSeatCount = (roomMap['activeSeatCount'] as num?)?.toInt() ?? _activeSeatCount;
+            _stageStyle = roomMap['stageStyle']?.toString() ?? _stageStyle;
+            if (roomMap['superAdmins'] is List) {
+              _superAdmins
+                ..clear()
+                ..addAll((roomMap['superAdmins'] as List).map((e) => e.toString()));
+            }
+            if (roomMap['admins'] is List) {
+              _normalAdmins
+                ..clear()
+                ..addAll((roomMap['admins'] as List).map((e) => e.toString()));
+            }
+            if (roomMap['visitorHistory'] is List) {
+              _visitors = (roomMap['visitorHistory'] as List)
+                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .toList();
+            }
+            if (roomMap['seats'] is List) {
+              final parsed = (roomMap['seats'] as List)
+                  .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+                  .toList();
+              while (parsed.length < 20) {
+                parsed.add(SeatInfo(seatIndex: parsed.length));
+              }
+              _seats = parsed;
+            }
+          });
+        }
+        if (roomMap['media'] is Map && !_resumedFromMinimize) {
+          await _applySyncedMedia(Map<String, dynamic>.from(roomMap['media'] as Map));
+        }
+      }
+    } catch (e) {
+      app.recordDiagnostic('Room realtime join error: $e');
+    }
+
+    if (_visitors.isEmpty && mounted) {
+      setState(() {
+        _visitors = [
+          {
+            'userId': user.id,
+            'mastiId': user.mastiId,
+            'displayName': user.displayName,
+            'joinedAtMs': DateTime.now().millisecondsSinceEpoch,
+          }
+        ];
+      });
+    }
+
+    _previewTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_previewUnlocked || !mounted) return;
+      if (_previewRemainingSec > 0) {
+        setState(() => _previewRemainingSec--);
+        if (_previewRemainingSec == 0) {
+          _videoCtrl?.pause();
+        }
+      }
+    });
+  }
+
+  void _triggerRoyalEntryBanner(String name) {
+    setState(() => _entryBannerName = name);
+    _entryCarCtrl.forward(from: 0);
+    Future.delayed(const Duration(seconds: 4), () {
+      if (mounted && _entryBannerName == name) {
+        setState(() => _entryBannerName = null);
+      }
+    });
+  }
+
+  void _scrollChatToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_chatScrollCtrl.hasClients) {
+        _chatScrollCtrl.animateTo(
+          _chatScrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _applySyncedMedia(Map<String, dynamic> media) async {
+    final incomingUrl = media['mediaUrl']?.toString();
+    if (incomingUrl != null && incomingUrl.isNotEmpty && incomingUrl != _currentMediaUrl) {
+      await _switchMovieSource(incomingUrl);
+    }
+    final ctrl = _videoCtrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final targetMs = _rt.computeTargetPositionMs(media);
+    final currentMs = ctrl.value.position.inMilliseconds;
+    if ((targetMs - currentMs).abs() > 650) {
+      await ctrl.seekTo(Duration(milliseconds: targetMs));
+    }
+    if (media['isPlaying'] == true && !_isPreviewLocked && _videoModeEnabled) {
+      await ctrl.play();
+    } else {
+      await ctrl.pause();
+    }
+  }
+
+  Future<void> _switchMovieSource(String newUrl, {bool isContentUri = false, bool audioOnly = false}) async {
+    _currentMediaUrl = newUrl;
+    if (mounted) {
+      setState(() {
+        _youtubeMode = false;
+        _audioPlayerMode = audioOnly;
+        _videoModeEnabled = !audioOnly;
+        if (audioOnly) _liveTvMode = false;
+        _videoBuffering = true;
+        _videoError = null;
+      });
+    }
+    final oldCtrl = _videoCtrl;
+    try {
+      final nextCtrl = isContentUri
+          ? VideoPlayerController.contentUri(
+              Uri.parse(newUrl),
+              videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+            )
+          : (newUrl.startsWith('http://') || newUrl.startsWith('https://')
+              ? VideoPlayerController.networkUrl(
+                  Uri.parse(newUrl),
+                  videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+                )
+              : VideoPlayerController.file(
+                  File(newUrl),
+                  videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+                ));
+      _videoCtrl = nextCtrl;
+      await nextCtrl.initialize().timeout(const Duration(seconds: 12));
+      await nextCtrl.setVolume(_movieVolume);
+      await oldCtrl?.dispose();
+      if (mounted) {
+        setState(() {
+          _videoBuffering = false;
+          _videoError = null;
+        });
+        if (_videoModeEnabled || _audioPlayerMode) {
+          await nextCtrl.play();
+          if (_audioPlayerMode) _audioDiscCtrl.repeat();
+        }
+      }
+    } catch (e) {
+      await oldCtrl?.dispose();
+      if (mounted) {
+        setState(() {
+          _videoBuffering = false;
+          _videoError = 'Video could not load — try Phone Video, YouTube, or Audio Player';
+        });
+      }
+    }
+  }
+
+  Future<void> _playAudioTrack(
+    AppState app,
+    Map<String, dynamic> track, {
+    List<Map<String, dynamic>>? playlist,
+    int index = 0,
+  }) async {
+    if (playlist != null && playlist.isNotEmpty) {
+      _audioPlaylist = List<Map<String, dynamic>>.from(playlist);
+      _audioTrackIndex = index.clamp(0, _audioPlaylist.length - 1);
+    }
+    final localPath = track['localPath']?.toString() ?? '';
+    final streamUrl = track['streamUrl']?.toString() ?? '';
+    final playable = (localPath.isNotEmpty && File(localPath).existsSync()) ? localPath : streamUrl;
+    if (playable.isEmpty) return;
+
+    setState(() {
+      _audioPlayerMode = true;
+      _videoModeEnabled = false;
+      _youtubeMode = false;
+      _isScreenSharing = false;
+      _audioTrackTitle = track['title']?.toString() ?? 'Audio Track';
+      _audioTrackArtist = track['artist']?.toString() ?? 'Artist';
+      _audioTrackArtUrl = track['artworkUrl']?.toString() ?? '';
+    });
+    await app.recordPlayedSong(track);
+    await _switchMovieSource(playable, audioOnly: true);
+    if (streamUrl.startsWith('http')) {
+      _rt.emitWithAck('media:action', {
+        'roomId': widget.roomSummary.id,
+        'action': 'play',
+        'mediaUrl': streamUrl,
+        'title': _audioTrackTitle,
+      });
+    }
+  }
+
+  Future<void> _stepAudioTrack(AppState app, int delta) async {
+    if (_audioPlaylist.isEmpty) {
+      _openOnlineMusicSearchSheet(app);
+      return;
+    }
+    final nextIdx = (_audioTrackIndex + delta + _audioPlaylist.length) % _audioPlaylist.length;
+    await _playAudioTrack(app, _audioPlaylist[nextIdx], playlist: _audioPlaylist, index: nextIdx);
+  }
+
+  Future<void> _seekAudioBy(int deltaMs) async {
+    final ctrl = _videoCtrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final dur = ctrl.value.duration.inMilliseconds;
+    final next = (ctrl.value.position.inMilliseconds + deltaMs).clamp(0, dur > 0 ? dur : 600000);
+    await ctrl.seekTo(Duration(milliseconds: next));
+  }
+
+  bool get _isPreviewLocked =>
+      _isBlockedByOwner ||
+      (_accessMode == 'approved_only' && !_previewUnlocked) ||
+      (_accessMode == 'preview_3m' && !_previewUnlocked && _previewRemainingSec <= 0);
+
+  Future<void> _toggleFullscreen() async {
+    setState(() => _isFullscreen = !_isFullscreen);
+    if (_isFullscreen) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+        DeviceOrientation.portraitUp,
+      ]);
+    } else {
+      _isLandscape = false;
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    }
+  }
+
+  Future<void> _rotateScreenToggle() async {
+    setState(() {
+      _isLandscape = !_isLandscape;
+      _isFullscreen = _isLandscape;
+    });
+    if (_isLandscape) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    }
+  }
+
+  void _sendComment(AppState app, {String? customText}) {
+    final raw = (customText ?? _chatCtrl.text).trim();
+    if (raw.isEmpty) return;
+    if (raw.toLowerCase().startsWith('/ai')) {
+      final prompt = raw.substring(3).trim();
+      _chatCtrl.clear();
+      if (prompt.isEmpty) {
+        showMastiAiSheet(
+          context,
+          onPlayTrack: (tr) => _playAudioTrack(app, tr, playlist: [tr], index: 0),
+        );
+        return;
+      }
+      app.askAssistant(prompt).then((res) {
+        if (!mounted) return;
+        setState(() {
+          _chat.add({
+            'id': 'ai_${DateTime.now().microsecondsSinceEpoch}',
+            'userId': 'masti_ai',
+            'mastiId': 'AI-HOST',
+            'displayName': 'Masti AI',
+            'text': res['summary']?.toString() ?? 'Done',
+            'timestamp': DateTime.now().millisecondsSinceEpoch,
+          });
+        });
+      });
+      return;
+    }
+    if (!app.isSafeContentText(raw)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Blocked by MastiPlay Safety Filter: Vulgar language is not allowed.')),
+        );
+      }
+      return;
+    }
+    final user = app.user!;
+    final prefix = _mentionUserName != null && !raw.startsWith('@') ? '@$_mentionUserName ' : '';
+    final fullText = '$prefix$raw';
+    final cid = 'c_${DateTime.now().microsecondsSinceEpoch}';
+    _seenClientMsgIds.add(cid);
+
+    final msg = {
+      'id': cid,
+      'clientMsgId': cid,
+      'userId': user.id,
+      'mastiId': user.mastiId,
+      'displayName': user.displayName,
+      'text': fullText,
+      'mentionName': _mentionUserName,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    };
+
+    setState(() {
+      _chat.add(msg);
+      if (customText == null) _chatCtrl.clear();
+      _mentionUserName = null;
+    });
+    _scrollChatToBottom();
+
+    _rt.emitWithAck('room:chat', {
+      'roomId': widget.roomSummary.id,
+      'userId': user.id,
+      'text': fullText,
+      'clientMsgId': cid,
+    });
+  }
+
+  void _minimizeRoom() {
+    _minimizedOnExit = true;
+    final ctrlToKeep = _videoCtrl;
+    _videoCtrl = null; // Hand controller over so dispose() keeps video/audio running live!
+    _app.minimizeActiveRoom(
+      widget.roomSummary,
+      videoCtrl: ctrlToKeep,
+      videoMode: _videoModeEnabled,
+      youtubeMode: _youtubeMode,
+      audioMode: _audioPlayerMode,
+      audioTitle: _audioTrackTitle,
+      audioArtist: _audioTrackArtist,
+      audioArtUrl: _audioTrackArtUrl,
+      audioPlaylist: _audioPlaylist,
+      audioIndex: _audioTrackIndex,
+      isMiniPlayer: _isMiniPlayer,
+      quality: _selectedQuality,
+      mediaUrl: _currentMediaUrl,
+    );
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _exitRoom() async {
+    _minimizedOnExit = false;
+    await _app.exitActiveRoom();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  void dispose() {
+    _previewTimer?.cancel();
+    _micLevelTimer?.cancel();
+    _micLevelNotifier.dispose();
+    _entryCarCtrl.dispose();
+    _micWaveCtrl.dispose();
+    _liveEmojiCtrl.dispose();
+    _audioDiscCtrl.dispose();
+    _chatCtrl.dispose();
+    _chatFocus.dispose();
+    _chatScrollCtrl.dispose();
+    _movieUrlCtrl.dispose();
+    if (!_minimizedOnExit) {
+      _videoCtrl?.dispose();
+      _app.clearMinimizedBanner();
+      _rt.disposeVoice();
+      _rt.disconnect();
+      _app.native.stopVoiceDsp();
+    }
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final theme = app.activeTheme;
+    final user = app.user;
+    if (user == null) return const SizedBox.shrink();
+
+    final isCoupleMode = _activeSeatCount == 2 || _stageStyle == 'couple';
+    final isFemaleStyle = _stageStyle == 'female';
+    final isMehfil = _stageStyle == 'mehfil';
+
+    final fullBgColors = isCoupleMode || isFemaleStyle
+        ? [const Color(0xFF4A123B), const Color(0xFF230A2B), const Color(0xFF0E0717)]
+        : (isMehfil
+            ? [const Color(0xFF33250B), const Color(0xFF1A1429), const Color(0xFF0C0A16)]
+            : [theme.secondary.withValues(alpha: 0.55), theme.surface, theme.background]);
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _minimizeRoom();
+      },
+      child: RepaintBoundary(
+      key: _roomCaptureKey,
+      child: Scaffold(
+      backgroundColor: theme.background,
+      appBar: _isFullscreen
+          ? null
+          : AppBar(
+              toolbarHeight: 46,
+              automaticallyImplyLeading: false,
+              backgroundColor: theme.surface.withValues(alpha: 0.88),
+              title: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 15,
+                    backgroundColor: theme.primary,
+                    backgroundImage: _roomDpUrl.isNotEmpty ? NetworkImage(_roomDpUrl) : null,
+                    child: _roomDpUrl.isEmpty ? const Icon(Icons.tv, size: 16, color: Colors.white) : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _roomTitle,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Masti AI Co-Host (Search, Music, Tasks, Device)',
+                  icon: Icon(Icons.auto_awesome, color: theme.accent, size: 20),
+                  onPressed: () => showMastiAiSheet(
+                    context,
+                    onPlayTrack: (tr) => _playAudioTrack(app, tr, playlist: [tr], index: 0),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Room Visitors (${_visitors.length})',
+                  icon: Badge(label: Text('${_visitors.length}'), child: const Icon(Icons.people_alt)),
+                  onPressed: () => _openVisitorsSheet(app),
+                ),
+                IconButton(
+                  tooltip: 'Room Settings (Title, Seats, Volume, Theme, Admins)',
+                  icon: const Icon(Icons.settings, size: 21, color: Colors.amber),
+                  onPressed: () => _openRoomSettingsSheet(app),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Minimize or Exit Room',
+                  icon: const Icon(Icons.exit_to_app_rounded, color: Colors.redAccent),
+                  onSelected: (choice) {
+                    if (choice == 'minimize') {
+                      _minimizeRoom();
+                    } else if (choice == 'exit') {
+                      _exitRoom();
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'minimize',
+                      child: Row(
+                        children: [
+                          Icon(Icons.picture_in_picture_alt_rounded, color: Colors.amber),
+                          SizedBox(width: 8),
+                          Text('Minimize Room'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'exit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.exit_to_app_rounded, color: Colors.redAccent),
+                          SizedBox(width: 8),
+                          Text('Exit Room'),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: fullBgColors,
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          image: _customBgImagePath != null
+              ? DecorationImage(
+                  image: FileImage(File(_customBgImagePath!)),
+                  fit: BoxFit.cover,
+                  colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
+                )
+              : (_roomDpUrl.isNotEmpty
+                  ? DecorationImage(
+                      image: NetworkImage(_roomDpUrl),
+                      fit: BoxFit.cover,
+                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
+                    )
+                  : null),
+        ),
+        child: SafeArea(
+          child: Stack(
+            children: [
+              // Royal MastiPlay Logo & Filigree Backdrop behind seats and comments
+              if (_customBgImagePath == null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _RoyalRoomBackdropPainter(
+                          accent: isCoupleMode || isFemaleStyle ? const Color(0xFFFF80AB) : const Color(0xFFFFD54F),
+                          appName: app.appName,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Column(
+                children: [
+                  if (_videoModeEnabled) RepaintBoundary(child: _buildVideoSection(app, theme)),
+                  if (!_isFullscreen) ...[
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: RepaintBoundary(child: _buildSeatStage(app, theme, user)),
+                      ),
+                    ),
+                    // Compact Transparent Comment Area at the bottom so all seats & full background stay visible
+                    SizedBox(
+                      height: 118,
+                      child: RepaintBoundary(child: _buildLiveChat(theme)),
+                    ),
+                    _buildBottomControlBar(app, theme, user),
+                  ],
+                ],
+              ),
+              // Royal Achiever Car Entry Overlay
+              if (_entryBannerName != null)
+                Positioned(
+                  top: 8,
+                  left: 12,
+                  right: 12,
+                  child: SlideTransition(
+                    position: Tween<Offset>(begin: const Offset(-1.1, 0), end: Offset.zero).animate(
+                      CurvedAnimation(parent: _entryCarCtrl, curve: Curves.elasticOut),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(colors: [Color(0xFFF7971E), Color(0xFFFFD200), Color(0xFFFF2E93)]),
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 4))],
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.directions_car_filled, color: Colors.black, size: 26),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '✨ $_entryBannerName arrived in Royal Achiever Car!',
+                              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(Icons.auto_awesome, color: Colors.black, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              // Hidden audio playback surface when MP3 Disc runs with Video Mode OFF
+              if (_audioPlayerMode && !_videoModeEnabled && _videoCtrl != null && _videoCtrl!.value.isInitialized)
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  child: SizedBox(width: 1, height: 1, child: VideoPlayer(_videoCtrl!)),
+                ),
+              // Draggable Floating Spinning Music Disc Player (Play, Pause, Next, Seek, Volume)
+              if (_audioPlayerMode)
+                _buildFloatingMusicDisc(app, theme),
+              // 3D Live Animated Stage Emoji Overlay
+              if (_activeLiveEmojiId != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: _Live3DEmojiOverlay(
+                        animation: _liveEmojiCtrl,
+                        emojiId: _activeLiveEmojiId!,
+                        senderName: _activeLiveEmojiSender,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+    ),
+    );
+  }
+
+  Widget _buildVideoSection(AppState app, MastiTheme theme) {
+    final video = _videoCtrl;
+    final height = _isFullscreen
+        ? MediaQuery.of(context).size.height - 20
+        : (_isMiniPlayer ? 132.0 : 200.0);
+
+    return SizedBox(
+      height: height,
+      width: double.infinity,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(
+            color: Colors.black,
+            child: _isScreenSharing
+                ? RTCVideoView(_rt.screenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
+                : (_remoteScreenActive && _rt.hasRemoteScreen
+                    ? RTCVideoView(_rt.remoteScreenRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain)
+                    : (_youtubeMode
+                        ? KeyedSubtree(
+                            key: ValueKey(_youtubeWebUrl),
+                            child: AndroidView(
+                              viewType: 'com.mastiplay/youtube_webview',
+                              creationParams: {'url': _youtubeWebUrl},
+                              creationParamsCodec: const StandardMessageCodec(),
+                            ),
+                          )
+                        : (video != null && video.value.isInitialized
+                            ? (_audioPlayerMode
+                                ? _buildOnlineAudioPlayerCard(app, theme, video)
+                                : Center(
+                                    child: AspectRatio(
+                                      aspectRatio: video.value.aspectRatio,
+                                      child: VideoPlayer(video),
+                                    ),
+                                  ))
+                            : (_videoBuffering
+                                ? const Center(child: CircularProgressIndicator())
+                                : _buildReadyMediaChooser(app, theme))))),
+          ),
+          Positioned(
+            top: 6,
+            left: 8,
+            right: 8,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _liveTvMode ? Colors.redAccent.withValues(alpha: 0.85) : Colors.black54,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    _liveTvMode
+                        ? 'LIVE TV • ${_liveTvChannelName.isEmpty ? "Channel ${_liveTvIndex + 1}" : _liveTvChannelName}'
+                        : (_youtubeMode
+                            ? (_youtubeWebUrl.contains('youtube.com') ? 'YouTube • 480p Cap' : 'Web Cinema • Built-in')
+                            : (_previewUnlocked
+                                ? 'Full Access Unlocked'
+                                : 'Preview: ${_previewRemainingSec ~/ 60}:${(_previewRemainingSec % 60).toString().padLeft(2, '0')}')),
+                    style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_youtubeMode)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'YouTube Home',
+                        icon: const Icon(Icons.home_rounded, color: Colors.white, size: 18),
+                        onPressed: () => app.native.ytGoHome(),
+                      ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: _isMiniPlayer ? 'Normal Player Size' : 'Mini Player Size',
+                      icon: Icon(_isMiniPlayer ? Icons.picture_in_picture_alt : Icons.branding_watermark, color: Colors.white, size: 18),
+                      onPressed: () => setState(() => _isMiniPlayer = !_isMiniPlayer),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Rotate Fullscreen',
+                      icon: Icon(Icons.screen_rotation, color: _isLandscape ? theme.accent : Colors.white, size: 18),
+                      onPressed: _rotateScreenToggle,
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                      icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
+                      onPressed: _toggleFullscreen,
+                    ),
+                    if (!_youtubeMode)
+                      PopupMenuButton<String>(
+                        initialValue: _selectedQuality,
+                        onSelected: (q) {
+                          setState(() => _selectedQuality = q);
+                          _rt.emitWithAck('media:action', {
+                            'roomId': widget.roomSummary.id,
+                            'action': 'quality',
+                            'quality': q,
+                          });
+                        },
+                        itemBuilder: (_) => _abrQualities.map((q) => PopupMenuItem(value: q, child: Text('Quality: $q'))).toList(),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(color: theme.primary.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(14)),
+                          child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
+                        ),
+                      ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Select / Change Video',
+                      icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
+                      onPressed: () => _openShareSheet(app),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Exit Video Player',
+                      icon: const Icon(Icons.close_rounded, color: Colors.redAccent, size: 20),
+                      onPressed: () async {
+                        if (_isFullscreen) {
+                          await _toggleFullscreen();
+                        }
+                        if (_isScreenSharing) {
+                          await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
+                        }
+                        await _videoCtrl?.pause();
+                        if (mounted) {
+                          setState(() {
+                            _isScreenSharing = false;
+                            _youtubeMode = false;
+                            _liveTvMode = false;
+                            _audioPlayerMode = false;
+                            _videoModeEnabled = false;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (!_youtubeMode && video != null && video.value.isInitialized)
+            Positioned(
+              bottom: 4,
+              left: 6,
+              right: 6,
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: Icon(video.value.isPlaying ? Icons.pause_circle : Icons.play_circle, color: Colors.white, size: 30),
+                    onPressed: () {
+                      final isPlaying = video.value.isPlaying;
+                      final pos = video.value.position.inMilliseconds;
+                      _rt.emitWithAck('media:action', {
+                        'roomId': widget.roomSummary.id,
+                        'action': isPlaying ? 'pause' : 'play',
+                        'positionMs': pos,
+                      });
+                      if (isPlaying) {
+                        video.pause();
+                      } else if (!_isPreviewLocked) {
+                        video.play();
+                      }
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.forward_10, color: Colors.white),
+                    onPressed: () {
+                      final next = video.value.position.inMilliseconds + 10000;
+                      video.seekTo(Duration(milliseconds: next));
+                      _rt.emitWithAck('media:action', {
+                        'roomId': widget.roomSummary.id,
+                        'action': 'seek',
+                        'positionMs': next,
+                      });
+                    },
+                  ),
+                  if (_liveTvMode && _liveTvChannels.isNotEmpty) ...[
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.skip_previous, size: 16),
+                      label: const Text('CH-', style: TextStyle(fontSize: 11)),
+                      onPressed: () {
+                        final prev = (_liveTvIndex - 1 + _liveTvChannels.length) % _liveTvChannels.length;
+                        _tuneLiveTvChannel(app, _liveTvChannels[prev], _liveTvChannels, prev);
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.skip_next, size: 16),
+                      label: const Text('CH+', style: TextStyle(fontSize: 11)),
+                      onPressed: () {
+                        final nextIdx = (_liveTvIndex + 1) % _liveTvChannels.length;
+                        _tuneLiveTvChannel(app, _liveTvChannels[nextIdx], _liveTvChannels, nextIdx);
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'All TV Channels',
+                      icon: const Icon(Icons.live_tv, color: Colors.amberAccent, size: 20),
+                      onPressed: () => _openLiveTvModeSheet(app),
+                    ),
+                  ],
+                  const Spacer(),
+                ],
+              ),
+            ),
+          if (_isPreviewLocked)
+            Container(
+              color: Colors.black87,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(_isBlockedByOwner ? Icons.block : Icons.lock, color: _isBlockedByOwner ? Colors.redAccent : Colors.amber, size: 34),
+                  const SizedBox(height: 4),
+                  Text(
+                    _isBlockedByOwner
+                        ? 'Blocked by Room Admin'
+                        : (_accessMode == 'approved_only' ? 'Private Room — Approval Required' : '3-Minute Free Preview Ended'),
+                    style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                  if (!_isBlockedByOwner) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        FilledButton(onPressed: () => _openGiftSheet(app), child: const Text('Send Gift')),
+                        const SizedBox(width: 10),
+                        OutlinedButton(
+                          onPressed: _approvalRequested
+                              ? null
+                              : () async {
+                                  setState(() => _approvalRequested = true);
+                                  await _rt.emitWithAck('room:request_access', {
+                                    'roomId': widget.roomSummary.id,
+                                    'userId': app.user!.id,
+                                  });
+                                },
+                          child: Text(_approvalRequested ? 'Requested...' : 'Ask Owner'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFloatingMusicDisc(AppState app, MastiTheme theme) {
+    final ctrl = _videoCtrl;
+    final isPlaying = ctrl?.value.isPlaying == true;
+    final size = MediaQuery.of(context).size;
+
+    return Positioned(
+      left: _discPos.dx.clamp(8.0, math.max(8.0, size.width - (_discExpanded ? 275.0 : 68.0))),
+      top: _discPos.dy.clamp(12.0, math.max(12.0, size.height - 230.0)),
+      child: GestureDetector(
+        onPanUpdate: (d) {
+          setState(() {
+            _discPos = Offset(
+              (_discPos.dx + d.delta.dx).clamp(8.0, math.max(8.0, size.width - (_discExpanded ? 275.0 : 68.0))),
+              (_discPos.dy + d.delta.dy).clamp(12.0, math.max(12.0, size.height - 230.0)),
+            );
+          });
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                Colors.black.withValues(alpha: 0.86),
+                theme.primary.withValues(alpha: 0.42),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(32),
+            border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.65), width: 1.5),
+            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 6))],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () => setState(() => _discExpanded = !_discExpanded),
+                child: AnimatedBuilder(
+                  animation: _micWaveCtrl,
+                  builder: (_, child) {
+                    final pulse = isPlaying ? (1.0 + _micWaveCtrl.value * 0.14) : 1.0;
+                    return Container(
+                      padding: const EdgeInsets.all(2.5),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.amberAccent.withValues(alpha: isPlaying ? 0.55 : 0.18),
+                            blurRadius: isPlaying ? 14 * pulse : 4,
+                            spreadRadius: isPlaying ? 2.5 : 0,
+                          ),
+                        ],
+                      ),
+                      child: Transform.scale(scale: pulse, child: child),
+                    );
+                  },
+                  child: RotationTransition(
+                    turns: _audioDiscCtrl,
+                    child: CircleAvatar(
+                      radius: 22,
+                      backgroundColor: Colors.black,
+                      backgroundImage: _audioTrackArtUrl.isNotEmpty ? NetworkImage(_audioTrackArtUrl) : null,
+                      child: _audioTrackArtUrl.isEmpty
+                          ? const Icon(Icons.album_rounded, color: Colors.amberAccent, size: 28)
+                          : Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(
+                                color: Colors.black,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.amberAccent, width: 1.5),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              if (_discExpanded) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 192,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          _LiveMicBars(level: isPlaying ? 0.85 : 0.12, anim: _micWaveCtrl),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _audioTrackTitle.isNotEmpty ? _audioTrackTitle : 'Music Playing',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11.5),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () => _openOnlineMusicSearchSheet(app),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 3),
+                              child: Icon(Icons.library_music_rounded, color: Colors.cyanAccent, size: 16),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () async {
+                              await _videoCtrl?.pause();
+                              _audioDiscCtrl.stop();
+                              if (mounted) setState(() => _audioPlayerMode = false);
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.only(left: 2),
+                              child: Icon(Icons.close_rounded, color: Colors.redAccent, size: 16),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          InkWell(
+                            onTap: () => _stepAudioTrack(app, -1),
+                            child: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 20),
+                          ),
+                          InkWell(
+                            onTap: () => _seekAudioBy(-10000),
+                            child: const Icon(Icons.replay_10_rounded, color: Colors.white70, size: 18),
+                          ),
+                          InkWell(
+                            onTap: () async {
+                              if (ctrl == null) return;
+                              if (ctrl.value.isPlaying) {
+                                await ctrl.pause();
+                                _audioDiscCtrl.stop();
+                              } else {
+                                await ctrl.play();
+                                _audioDiscCtrl.repeat();
+                              }
+                              if (mounted) setState(() {});
+                            },
+                            child: Icon(
+                              isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
+                              color: Colors.amberAccent,
+                              size: 26,
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () => _seekAudioBy(10000),
+                            child: const Icon(Icons.forward_10_rounded, color: Colors.white70, size: 18),
+                          ),
+                          InkWell(
+                            onTap: () => _stepAudioTrack(app, 1),
+                            child: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+                          ),
+                        ],
+                      ),
+                      SizedBox(
+                        height: 20,
+                        child: Row(
+                          children: [
+                            const Icon(Icons.volume_down_rounded, color: Colors.white70, size: 14),
+                            Expanded(
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                                ),
+                                child: Slider(
+                                  value: _movieVolume,
+                                  min: 0.0,
+                                  max: 1.0,
+                                  onChanged: (v) async {
+                                    setState(() => _movieVolume = v);
+                                    await _videoCtrl?.setVolume(v);
+                                  },
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.volume_up_rounded, color: Colors.white70, size: 14),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnlineAudioPlayerCard(AppState app, MastiTheme theme, VideoPlayerController ctrl) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [theme.primary.withValues(alpha: 0.5), const Color(0xFF1A0F32), Colors.black],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 40, 16, 44),
+      child: Row(
+        children: [
+          SizedBox(width: 1, height: 1, child: VideoPlayer(ctrl)),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: _audioTrackArtUrl.isNotEmpty
+                ? Image.network(_audioTrackArtUrl, width: 78, height: 78, fit: BoxFit.cover)
+                : Container(
+                    width: 78,
+                    height: 78,
+                    color: theme.primary.withValues(alpha: 0.4),
+                    child: const Icon(Icons.music_note_rounded, color: Colors.amberAccent, size: 40),
+                  ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _audioTrackTitle.isNotEmpty ? _audioTrackTitle : 'Online Audio Stream',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _audioTrackArtist.isNotEmpty ? _audioTrackArtist : 'MastiPlay Music',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    _LiveMicBars(level: ctrl.value.isPlaying ? 0.85 : 0.1, anim: _micWaveCtrl),
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: const Icon(Icons.search, size: 15, color: Colors.amberAccent),
+                      label: const Text('Search Song', style: TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _openOnlineMusicSearchSheet(app),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openDirectPhoneVideoSheet(AppState app) async {
+    try {
+      await Permission.videos.request();
+    } catch (_) {}
+    final videos = await app.native.scanPhoneVideos();
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.64,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Phone Videos (Direct In-App Player)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  TextButton.icon(
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Browse Files'),
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final uri = await app.native.pickLocalVideoUri();
+                      if (uri != null && uri.isNotEmpty) {
+                        await _switchMovieSource(uri, isContentUri: uri.startsWith('content://'));
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const Text(
+                'Plays directly inside MastiPlay without any external PlayIt prompt.',
+                style: TextStyle(color: Colors.greenAccent, fontSize: 11),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: videos.isEmpty
+                    ? Center(
+                        child: FilledButton.icon(
+                          icon: const Icon(Icons.video_library),
+                          label: const Text('Choose Video File Directly'),
+                          onPressed: () async {
+                            Navigator.pop(ctx);
+                            final uri = await app.native.pickLocalVideoUri();
+                            if (uri != null && uri.isNotEmpty) {
+                              await _switchMovieSource(uri, isContentUri: uri.startsWith('content://'));
+                            }
+                          },
+                        ),
+                      )
+                    : ListView.builder(
+                        itemCount: videos.length,
+                        itemBuilder: (_, i) {
+                          final v = videos[i];
+                          return ListTile(
+                            leading: const CircleAvatar(child: Icon(Icons.movie_rounded, color: Colors.amberAccent)),
+                            title: Text(v['title']?.toString() ?? 'Video', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text('${v['durationSec'] ?? 0}s • Ready to play'),
+                            trailing: const Icon(Icons.play_arrow_rounded, color: Colors.amberAccent),
+                            onTap: () async {
+                              Navigator.pop(ctx);
+                              await _switchMovieSource(v['localPath'].toString());
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openOnlineMusicSearchSheet(AppState app) {
+    final searchCtrl = TextEditingController();
+    List<Map<String, dynamic>> tracks = [];
+    bool loading = true;
+    bool initialized = false;
+    final Set<String> downloadingIds = {};
+
+    Future<void> runSearch(StateSetter setSheetState, String query) async {
+      setSheetState(() => loading = true);
+      final results = await app.searchOnlineMusic(query);
+      if (mounted) {
+        setSheetState(() {
+          tracks = results;
+          loading = false;
+        });
+      }
+    }
+
+    Widget buildTrackRow(BuildContext ctx, StateSetter setSheetState, Map<String, dynamic> t, List<Map<String, dynamic>> list, int idx, {bool showDelete = false}) {
+      final state = ctx.watch<AppState>();
+      final id = t['id']?.toString() ?? '';
+      final art = t['artworkUrl']?.toString() ?? '';
+      final title = t['title']?.toString() ?? 'Track';
+      final artist = t['artist']?.toString() ?? '';
+      final badge = t['badge']?.toString() ?? 'MP3';
+      final isDl = state.isSongDownloaded(id);
+      final isBusy = downloadingIds.contains(id);
+
+      return ListTile(
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: art.isNotEmpty
+              ? Image.network(art, width: 42, height: 42, fit: BoxFit.cover)
+              : const CircleAvatar(child: Icon(Icons.music_note_rounded)),
+        ),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+        subtitle: Text('$artist • $badge', maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11)),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showDelete)
+              IconButton(
+                tooltip: 'Delete saved song',
+                icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                onPressed: () async {
+                  await state.removeDownloadedSong(id);
+                  setSheetState(() {});
+                },
+              )
+            else
+              IconButton(
+                tooltip: isDl ? 'Saved Offline' : 'Download Song Offline',
+                icon: isBusy
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(
+                        isDl ? Icons.offline_pin_rounded : Icons.download_for_offline_outlined,
+                        color: isDl ? Colors.greenAccent : Colors.cyanAccent,
+                        size: 22,
+                      ),
+                onPressed: (isDl || isBusy)
+                    ? null
+                    : () async {
+                        setSheetState(() => downloadingIds.add(id));
+                        final msg = await state.downloadSongOffline(t);
+                        setSheetState(() => downloadingIds.remove(id));
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                        }
+                      },
+              ),
+            IconButton(
+              icon: const Icon(Icons.play_circle_fill, color: Colors.amberAccent, size: 28),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await _playAudioTrack(state, t, playlist: list, index: idx);
+              },
+            ),
+          ],
+        ),
+      );
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => DefaultTabController(
+        length: 4,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final state = ctx.watch<AppState>();
+            if (!initialized) {
+              initialized = true;
+              runSearch(setSheetState, 'hindi bollywood hits');
+              Permission.audio.request().then((_) => state.refreshPhoneMusicLibrary()).catchError((_) {});
+            }
+            return SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.78,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(14, 12, 14, MediaQuery.of(ctx).viewInsets.bottom + 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'MastiPlay Music Player (Global + Offline)',
+                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: Colors.amberAccent),
+                    ),
+                    const SizedBox(height: 6),
+                    const TabBar(
+                      isScrollable: true,
+                      tabs: [
+                        Tab(text: 'Search & New'),
+                        Tab(text: 'Downloaded'),
+                        Tab(text: 'Phone Music'),
+                        Tab(text: 'Recent'),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: TabBarView(
+                        children: [
+                          Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: searchCtrl,
+                                      textInputAction: TextInputAction.search,
+                                      onSubmitted: (v) => runSearch(setSheetState, v),
+                                      decoration: const InputDecoration(
+                                        hintText: 'Hindi, Mewati, Urdu Nazam, Punjabi, Old/New...',
+                                        prefixIcon: Icon(Icons.search),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton(
+                                    onPressed: () => runSearch(setSheetState, searchCtrl.text),
+                                    child: const Text('Search'),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Expanded(
+                                child: loading
+                                    ? const Center(child: CircularProgressIndicator())
+                                    : (tracks.isEmpty
+                                        ? const Center(child: Text('No songs found — try another keyword.'))
+                                        : ListView.builder(
+                                            itemCount: tracks.length,
+                                            itemBuilder: (_, i) => buildTrackRow(ctx, setSheetState, tracks[i], tracks, i),
+                                          )),
+                              ),
+                            ],
+                          ),
+                          state.downloadedSongs.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'No downloaded songs yet.\nTap the Download icon on any song in Search to save offline permanently!',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  itemCount: state.downloadedSongs.length,
+                                  itemBuilder: (_, i) => buildTrackRow(
+                                    ctx,
+                                    setSheetState,
+                                    state.downloadedSongs[i],
+                                    state.downloadedSongs,
+                                    i,
+                                    showDelete: true,
+                                  ),
+                                ),
+                          Column(
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Privacy Mode: Scans ONLY /Music & /Download (never calls/voice logs).',
+                                      style: TextStyle(color: Colors.greenAccent, fontSize: 11),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.refresh, size: 16),
+                                    label: const Text('Scan'),
+                                    onPressed: () async {
+                                      await Permission.audio.request();
+                                      await state.refreshPhoneMusicLibrary();
+                                    },
+                                  ),
+                                ],
+                              ),
+                              Expanded(
+                                child: state.phoneLibrarySongs.isEmpty
+                                    ? const Center(
+                                        child: Text(
+                                          'No MP3s found in /Music or /Download yet.\nTap Scan after granting Audio permission.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(color: Colors.white60, fontSize: 12),
+                                        ),
+                                      )
+                                    : ListView.builder(
+                                        itemCount: state.phoneLibrarySongs.length,
+                                        itemBuilder: (_, i) => buildTrackRow(
+                                          ctx,
+                                          setSheetState,
+                                          state.phoneLibrarySongs[i],
+                                          state.phoneLibrarySongs,
+                                          i,
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                          state.recentSongs.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'Songs you play will appear here for instant replay.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  itemCount: state.recentSongs.length,
+                                  itemBuilder: (_, i) => buildTrackRow(ctx, setSheetState, state.recentSongs[i], state.recentSongs, i),
+                                ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReadyMediaChooser(AppState app, MastiTheme theme) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF1E1338), Color(0xFF0E091B)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _videoError ?? 'Watch YouTube, Phone Video, or Screen Share together',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: _videoError != null ? Colors.amberAccent : Colors.white70,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+                    icon: const Icon(Icons.ondemand_video_rounded, size: 18),
+                    label: const Text('YouTube (480p)'),
+                    onPressed: () => setState(() {
+                      _youtubeWebUrl = 'https://m.youtube.com';
+                      _liveTvMode = false;
+                      _youtubeMode = true;
+                      _audioPlayerMode = false;
+                      _videoModeEnabled = true;
+                      _isScreenSharing = false;
+                    }),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.deepPurple),
+                    icon: const Icon(Icons.movie_filter_rounded, size: 18),
+                    label: const Text('Online Movies & URL'),
+                    onPressed: () => _openOnlineMoviesSheet(app),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.teal),
+                    icon: const Icon(Icons.live_tv_rounded, size: 18),
+                    label: const Text('Live TV Mode'),
+                    onPressed: () => _openLiveTvModeSheet(app),
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.music_note_rounded, size: 18, color: Colors.amberAccent),
+                    label: const Text('Audio Player'),
+                    onPressed: () => _openOnlineMusicSearchSheet(app),
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.video_library, size: 18),
+                    label: const Text('Phone Video'),
+                    onPressed: () => _openDirectPhoneVideoSheet(app),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.screen_share_rounded, size: 18),
+                    label: const Text('Share Screen'),
+                    onPressed: () async {
+                      final ok = await _rt.startScreenShare(widget.roomSummary.id, app.user!.id);
+                      if (mounted) {
+                        setState(() {
+                          _isScreenSharing = ok;
+                          if (ok) _youtubeMode = false;
+                        });
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSeatStage(AppState app, MastiTheme theme, MastiUser user) {
+    final visibleCount = _activeSeatCount.clamp(2, 20);
+    final columns = visibleCount <= 2 ? 2 : 5;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+      color: Colors.transparent,
+      child: Column(
+        children: [
+          if (visibleCount == 2)
+            _buildCoupleDualSeats(app, theme, user)
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: visibleCount,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                mainAxisSpacing: 6,
+                crossAxisSpacing: 6,
+                childAspectRatio: 0.96,
+              ),
+              itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx, large: false),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCoupleDualSeats(AppState app, MastiTheme theme, MastiUser user) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 18),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _buildSingleSeatTile(app, theme, user, 0, large: true),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: AnimatedBuilder(
+              animation: _micWaveCtrl,
+              builder: (_, _) => Transform.scale(
+                scale: 0.95 + _micWaveCtrl.value * 0.2,
+                child: const Icon(Icons.favorite, color: Colors.pinkAccent, size: 30),
+              ),
+            ),
+          ),
+          _buildSingleSeatTile(app, theme, user, 1, large: true),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingleSeatTile(AppState app, MastiTheme theme, MastiUser user, int idx, {required bool large}) {
+    final seat = idx < _seats.length ? _seats[idx] : SeatInfo(seatIndex: idx);
+    final occupied = seat.userId != null;
+    final isMe = seat.userId == user.id;
+    final frameColor = _resolveFrameColor(seat.activeFrameId, app, isMe, theme);
+    final avatarRadius = large ? 28.0 : 16.5;
+
+    return ValueListenableBuilder<double>(
+      valueListenable: _micLevelNotifier,
+      builder: (_, micLvl, _) {
+        final isSpeakingNow = occupied && !seat.isMuted && (isMe ? micLvl > 0.08 : seat.isSpeaking);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // Tap on DP/Avatar -> Sit on empty seat OR Open Profile Modal (NEVER mutes mic!)
+                GestureDetector(
+                  onTap: () => occupied ? _onSeatDpTapped(app, seat, idx) : _sitOnEmptySeat(app, user, idx, seat),
+                  onLongPress: !occupied && _isModerator(app)
+                      ? () => _toggleEmptySeatPreMute(app, idx, seat)
+                      : null,
+                  child: isSpeakingNow
+                      ? AnimatedBuilder(
+                          animation: _micWaveCtrl,
+                          builder: (_, _) {
+                            final glowSpread = 4.0 + _micWaveCtrl.value * 5.0;
+                            return _buildSeatAvatarBody(
+                              occupied: occupied,
+                              large: large,
+                              avatarRadius: avatarRadius,
+                              frameColor: frameColor,
+                              glowSpread: glowSpread,
+                              isSpeakingNow: true,
+                              seat: seat,
+                              isMe: isMe,
+                              user: user,
+                              theme: theme,
+                            );
+                          },
+                        )
+                      : _buildSeatAvatarBody(
+                          occupied: occupied,
+                          large: large,
+                          avatarRadius: avatarRadius,
+                          frameColor: frameColor,
+                          glowSpread: 0.0,
+                          isSpeakingNow: false,
+                          seat: seat,
+                          isMe: isMe,
+                          user: user,
+                          theme: theme,
+                        ),
+                ),
+                // Floating Emoji Reaction on Seat
+                if (isMe && _seatReactionEmoji != null)
+                  Positioned(
+                    top: -12,
+                    right: -6,
+                    child: Text(_seatReactionEmoji!, style: const TextStyle(fontSize: 18)),
+                  ),
+                // Visual Mic / Volume Status Badge (Tap DP opens profile only, NEVER mutes!)
+                if (occupied)
+                  Positioned(
+                    right: -4,
+                    bottom: -3,
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: seat.isMuted ? Colors.redAccent : Colors.green.shade700,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.black, width: 1),
+                        ),
+                        child: seat.isMuted
+                            ? const Icon(Icons.mic_off, size: 10, color: Colors.white)
+                            : _LiveMicBars(
+                                level: isMe ? math.max(micLvl, 0.25) : 0.4,
+                                anim: _micWaveCtrl,
+                              ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              occupied
+                  ? '${idx == 0 ? "👑 " : ""}${seat.displayName ?? "User"}'
+                  : (seat.preMuted ? 'Locked ${idx + 1}' : 'Seat ${idx + 1}'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: occupied ? Colors.white : Colors.white70,
+                fontSize: large ? 12 : 9.5,
+                fontWeight: occupied ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Color _resolveFrameColor(String? frameId, AppState app, bool isMe, MastiTheme theme) {
+    final targetId = isMe ? app.user!.activeFrameId : (frameId ?? 'frame_starter_glow');
+    final match = app.dpFrames.where((f) => f.id == targetId);
+    if (match.isNotEmpty) return match.first.previewColor;
+    return theme.accent;
+  }
+
+  Future<void> _sitOnEmptySeat(AppState app, MastiUser user, int idx, SeatInfo seat) async {
+    final lockedMuted = seat.preMuted;
+    setState(() {
+      for (var i = 0; i < _seats.length; i++) {
+        if (_seats[i].userId == user.id) {
+          _seats[i] = SeatInfo(seatIndex: i, preMuted: _seats[i].preMuted);
+        }
+      }
+      if (lockedMuted) _micMuted = true;
+      _seats[idx] = SeatInfo(
+        seatIndex: idx,
+        userId: user.id,
+        mastiId: user.mastiId,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        activeFrameId: user.activeFrameId,
+        frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
+        isMuted: lockedMuted ? true : _micMuted,
+        preMuted: lockedMuted,
+        isSpeakerOn: _speakerOn,
+        voiceChanger: _voiceChanger,
+        noiseCancellation: _noiseCancellation,
+      );
+    });
+    _rt.setMicMuted(lockedMuted ? true : _micMuted);
+    await app.native.setMicMuted(lockedMuted ? true : _micMuted);
+    await _rt.initLocalVoiceTrack();
+    await _rt.emitWithAck('seat:take', {
+      'roomId': widget.roomSummary.id,
+      'userId': user.id,
+      'seatIndex': idx,
+    });
+    final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+    await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+  }
+
+  Future<void> _toggleEmptySeatPreMute(AppState app, int idx, SeatInfo seat) async {
+    final nextPreMute = !seat.preMuted;
+    setState(() {
+      _seats[idx] = SeatInfo(seatIndex: idx, preMuted: nextPreMute, isMuted: nextPreMute);
+    });
+    await _rt.emitWithAck('seat:premute', {
+      'roomId': widget.roomSummary.id,
+      'actorId': app.user!.id,
+      'seatIndex': idx,
+      'preMuted': nextPreMute,
+    });
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(nextPreMute ? 'Seat ${idx + 1} pre-muted (Admin unlock required)' : 'Seat ${idx + 1} unlocked')),
+      );
+    }
+  }
+
+  Future<void> _onMicBadgeTapped(AppState app, SeatInfo seat, int idx) async {
+    final isMe = seat.userId == app.user!.id;
+    if (isMe) {
+      if (seat.preMuted && !_isModerator(app)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Seat mic is locked by Admin. Ask an Admin to unmute.')),
+        );
+        return;
+      }
+      setState(() {
+        _micMuted = !_micMuted;
+        _seats[idx] = SeatInfo(
+          seatIndex: idx,
+          userId: seat.userId,
+          mastiId: seat.mastiId,
+          displayName: seat.displayName,
+          avatarUrl: seat.avatarUrl,
+          activeFrameId: seat.activeFrameId,
+          frameLevel: seat.frameLevel,
+          isMuted: _micMuted,
+          preMuted: seat.preMuted,
+          isSpeakerOn: _speakerOn,
+          voiceChanger: _voiceChanger,
+          noiseCancellation: _noiseCancellation,
+        );
+      });
+      _rt.setMicMuted(_micMuted);
+      await app.native.setMicMuted(_micMuted);
+      await _rt.emitWithAck('seat:audio_state', {
+        'roomId': widget.roomSummary.id,
+        'userId': app.user!.id,
+        'isMuted': _micMuted,
+      });
+    } else if (_isModerator(app)) {
+      final nextMute = !seat.isMuted;
+      setState(() {
+        _seats[idx] = SeatInfo(
+          seatIndex: idx,
+          userId: seat.userId,
+          mastiId: seat.mastiId,
+          displayName: seat.displayName,
+          avatarUrl: seat.avatarUrl,
+          activeFrameId: seat.activeFrameId,
+          frameLevel: seat.frameLevel,
+          isMuted: nextMute,
+          preMuted: seat.preMuted,
+        );
+      });
+      await _rt.emitWithAck('room:mod_mute', {
+        'roomId': widget.roomSummary.id,
+        'actorId': app.user!.id,
+        'targetUserId': seat.userId,
+        'muted': nextMute,
+      });
+    }
+  }
+
+  void _onSeatDpTapped(AppState app, SeatInfo seat, int idx) {
+    final isMe = seat.userId == app.user!.id;
+    if (isMe) {
+      _openMyEditableSeatProfile(app, idx);
+    } else {
+      _openOtherUserProfileSheet(app, seat, idx);
+    }
+  }
+
+  void _openMyEditableSeatProfile(AppState app, int idx) {
+    final user = app.user!;
+    final nameCtrl = TextEditingController(text: user.displayName);
+    final dpPresets = [
+      '',
+      'https://api.dicebear.com/7.x/avataaars/png?seed=${Uri.encodeComponent(user.mastiId)}',
+      'https://api.dicebear.com/7.x/avataaars/png?seed=RoyalKing',
+      'https://api.dicebear.com/7.x/avataaars/png?seed=QueenMasti',
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('My Seat Profile (${user.mastiId})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Edit Display Name', prefixIcon: Icon(Icons.edit)),
+                ),
+                const SizedBox(height: 12),
+                const Text('Change DP Avatar:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 10,
+                  children: dpPresets.map((url) {
+                    final selected = user.avatarUrl == url;
+                    return GestureDetector(
+                      onTap: () {
+                        app.updateProfile(avatarUrl: url);
+                        setSheetState(() {});
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: selected ? Colors.amber : Colors.transparent, width: 2.5),
+                        ),
+                        child: CircleAvatar(
+                          radius: 20,
+                          backgroundImage: url.isNotEmpty ? NetworkImage(url) : null,
+                          child: url.isEmpty ? Text(user.displayName.characters.first.toUpperCase()) : null,
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                const Text('Change Animated DP Frame:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: app.dpFrames.map((f) {
+                    return ChoiceChip(
+                      label: Text('${f.name} (${f.format.toUpperCase()})', style: const TextStyle(fontSize: 11)),
+                      selected: user.activeFrameId == f.id,
+                      onSelected: (_) async {
+                        await app.upgradeFrame(f);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.exit_to_app),
+                        label: const Text('Leave Seat'),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
+                          await _rt.emitWithAck('seat:leave', {'roomId': widget.roomSummary.id, 'userId': user.id});
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () {
+                          app.updateProfile(displayName: nameCtrl.text);
+                          setState(() {
+                            _seats[idx] = SeatInfo(
+                              seatIndex: idx,
+                              userId: user.id,
+                              mastiId: user.mastiId,
+                              displayName: app.user!.displayName,
+                              avatarUrl: app.user!.avatarUrl,
+                              activeFrameId: app.user!.activeFrameId,
+                              frameLevel: app.user!.frameLevels[app.user!.activeFrameId] ?? 1,
+                              isMuted: _micMuted,
+                              preMuted: _seats[idx].preMuted,
+                            );
+                          });
+                          Navigator.pop(ctx);
+                        },
+                        child: const Text('Save Profile'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openOtherUserProfileSheet(AppState app, SeatInfo seat, int idx) {
+    final targetId = seat.userId!;
+    final targetName = seat.displayName ?? 'User';
+    final canMod = _isModerator(app);
+    final isTargetBlocked = _blockedUsers.contains(targetId);
+
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundImage: seat.avatarUrl?.isNotEmpty == true ? NetworkImage(seat.avatarUrl!) : null,
+                  child: seat.avatarUrl?.isNotEmpty == true ? null : Text(targetName.characters.first.toUpperCase()),
+                ),
+                title: Text(targetName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text('ID: ${seat.mastiId ?? targetId} • Seat ${idx + 1}'),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.alternate_email),
+                    label: Text('Mention @$targetName'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      setState(() => _mentionUserName = targetName);
+                      _chatFocus.requestFocus();
+                    },
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.card_giftcard),
+                    label: const Text('Send Gift'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openGiftSheet(app, recipientId: targetId);
+                    },
+                  ),
+                  FilledButton.tonalIcon(
+                    icon: Icon(app.isFriendUser(targetId)
+                        ? Icons.how_to_reg_rounded
+                        : (app.isFollowingUser(targetId) ? Icons.person_remove : Icons.person_add_alt_1_rounded)),
+                    label: Text(app.isFriendUser(targetId) ? 'Friend' : (app.isFollowingUser(targetId) ? 'Following' : 'Follow')),
+                    onPressed: () async {
+                      final msg = await app.toggleFollowUser(targetId);
+                      if (mounted && msg != null) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                      }
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.mail_outline_rounded, color: Colors.amber),
+                    label: const Text('Inbox DM'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      showDirectChatSheet(
+                        context,
+                        app,
+                        {
+                          'id': targetId,
+                          'mastiId': seat.mastiId ?? targetId,
+                          'displayName': targetName,
+                          'avatarUrl': seat.avatarUrl ?? '',
+                          'isFriend': app.isFriendUser(targetId),
+                        },
+                        screenCaptureKey: _roomCaptureKey,
+                      );
+                    },
+                  ),
+                  if (canMod) ...[
+                    OutlinedButton.icon(
+                      icon: Icon(seat.isMuted ? Icons.mic : Icons.mic_off),
+                      label: Text(seat.isMuted ? 'Unmute' : 'Mute'),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _onMicBadgeTapped(app, seat, idx);
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: Icon(isTargetBlocked ? Icons.lock_open : Icons.block, color: Colors.redAccent),
+                      label: Text(isTargetBlocked ? 'Unblock' : 'Block'),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        setState(() {
+                          if (isTargetBlocked) {
+                            _blockedUsers.remove(targetId);
+                          } else {
+                            _blockedUsers.add(targetId);
+                          }
+                        });
+                        await _rt.emitWithAck('room:viewer_control', {
+                          'roomId': widget.roomSummary.id,
+                          'ownerId': app.user!.id,
+                          'targetUserId': targetId,
+                          'decision': isTargetBlocked ? 'continue' : 'block',
+                        });
+                      },
+                    ),
+                    for (final hrs in [1, 2, 3])
+                      OutlinedButton(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
+                          await _rt.emitWithAck('room:kick_user', {
+                            'roomId': widget.roomSummary.id,
+                            'actorId': app.user!.id,
+                            'targetUserId': targetId,
+                            'hours': hrs,
+                          });
+                        },
+                        child: Text('Kick ${hrs}h'),
+                      ),
+                  ],
+                  if (_isOwner(app)) ...[
+                    ActionChip(
+                      label: Text(_superAdmins.contains(targetId) ? 'Remove Super Admin' : 'Make Super Admin (${_superAdmins.length}/4)'),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        final make = !_superAdmins.contains(targetId);
+                        await _rt.emitWithAck('room:assign_role', {
+                          'roomId': widget.roomSummary.id,
+                          'ownerId': app.user!.id,
+                          'targetUserId': targetId,
+                          'role': make ? 'super_admin' : 'none',
+                        });
+                        if (make && _superAdmins.length < 4) {
+                          setState(() => _superAdmins.add(targetId));
+                        } else {
+                          setState(() => _superAdmins.remove(targetId));
+                        }
+                      },
+                    ),
+                    ActionChip(
+                      label: Text(_normalAdmins.contains(targetId) ? 'Remove Admin' : 'Make Admin (${_normalAdmins.length}/30)'),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        final make = !_normalAdmins.contains(targetId);
+                        await _rt.emitWithAck('room:assign_role', {
+                          'roomId': widget.roomSummary.id,
+                          'ownerId': app.user!.id,
+                          'targetUserId': targetId,
+                          'role': make ? 'admin' : 'none',
+                        });
+                        if (make && _normalAdmins.length < 30) {
+                          setState(() => _normalAdmins.add(targetId));
+                        } else {
+                          setState(() => _normalAdmins.remove(targetId));
+                        }
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveChat(MastiTheme theme) {
+    if (_chat.isEmpty) {
+      return Container(
+        color: Colors.transparent,
+        alignment: Alignment.bottomLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: const Text(
+          'Comments open — tap any name to @mention',
+          style: TextStyle(color: Colors.white54, fontSize: 11),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: ListView.builder(
+        controller: _chatScrollCtrl,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        itemCount: _chat.length,
+        itemBuilder: (_, i) {
+          final msg = _chat[i];
+          final name = msg['displayName']?.toString() ?? 'User';
+          final rawText = msg['text']?.toString() ?? '';
+          final text = rawText.replaceFirst(RegExp(r'^\[EMOJI3D:[a-z0-9_]+\]\s*'), '');
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _mentionUserName = name);
+                    _chatFocus.requestFocus();
+                  },
+                  child: Text(
+                    '$name: ',
+                    style: TextStyle(
+                      color: theme.accent,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12.5,
+                      shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    text,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildBottomControlBar(AppState app, MastiTheme theme, MastiUser user) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+      color: Colors.black.withValues(alpha: 0.42),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_mentionUserName != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4, left: 4),
+              child: Row(
+                children: [
+                  Chip(
+                    label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
+                    visualDensity: VisualDensity.compact,
+                    onDeleted: () => setState(() => _mentionUserName = null),
+                  ),
+                ],
+              ),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _chatCtrl,
+                  focusNode: _chatFocus,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _sendComment(app),
+                  decoration: InputDecoration(
+                    hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap name to @mention...',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.send, size: 18),
+                      onPressed: () => _sendComment(app),
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Emoji Reactions',
+                icon: const Icon(Icons.emoji_emotions_outlined, color: Colors.amber, size: 22),
+                onPressed: () => _openEmojiPicker(app),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Mic Mute (Media stays playing)',
+                icon: Icon(_micMuted ? Icons.mic_off : Icons.mic, color: _micMuted ? Colors.redAccent : theme.accent, size: 22),
+                onPressed: () async {
+                  setState(() => _micMuted = !_micMuted);
+                  _rt.setMicMuted(_micMuted);
+                  await app.native.setMicMuted(_micMuted);
+                },
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Speaker',
+                icon: Icon(_speakerOn ? Icons.volume_up : Icons.volume_off, color: Colors.white, size: 22),
+                onPressed: () async {
+                  setState(() => _speakerOn = !_speakerOn);
+                  await app.native.setSpeakerEnabled(_speakerOn);
+                },
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Installed Apps (Broadcast Screen)',
+                icon: const Icon(Icons.apps, color: Colors.greenAccent, size: 22),
+                onPressed: () => _openInRoomAppsSheet(app),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Music & Online Songs',
+                icon: Icon(Icons.album_rounded,
+                    color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent, size: 22),
+                onPressed: () => _openOnlineMusicSearchSheet(app),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Watch Video, YouTube & Screen Share',
+                icon: Icon(_isScreenSharing ? Icons.stop_screen_share : Icons.screen_share,
+                    color: _isScreenSharing ? Colors.greenAccent : Colors.lightBlueAccent, size: 22),
+                onPressed: () => _openShareSheet(app),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Inbox (Followers & Friends)',
+                icon: const Icon(Icons.mail_outline_rounded, color: Colors.amberAccent, size: 22),
+                onPressed: () => showInboxThreadsSheet(context, app, screenCaptureKey: _roomCaptureKey),
+              ),
+              IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                tooltip: 'Gifts & Lucky Gift',
+                icon: const Icon(Icons.card_giftcard, color: Colors.pinkAccent, size: 22),
+                onPressed: () => _openGiftSheet(app),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _playLiveEmojiEffect(String emojiId, {required String senderName}) {
+    if (!mounted) return;
+    setState(() {
+      _activeLiveEmojiId = emojiId;
+      _activeLiveEmojiSender = senderName;
+    });
+    _liveEmojiCtrl.forward(from: 0.0).whenComplete(() {
+      if (mounted && _activeLiveEmojiId == emojiId) {
+        setState(() => _activeLiveEmojiId = null);
+      }
+    });
+  }
+
+  void _openEmojiPicker(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 22),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '3D Live Stage Emojis',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.amber),
+              ),
+              const SizedBox(height: 10),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: _live3dEmojis.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 2.8,
+                ),
+                itemBuilder: (_, i) {
+                  final item = _live3dEmojis[i];
+                  final id = item['id']!;
+                  final icon = item['icon']!;
+                  final label = item['label']!;
+                  final desc = item['desc']!;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      final sender = app.user?.displayName ?? 'You';
+                      _playLiveEmojiEffect(id, senderName: sender);
+                      _sendComment(app, customText: '[EMOJI3D:$id] $icon $label');
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [
+                            Colors.deepPurple.shade800.withValues(alpha: 0.85),
+                            Colors.pink.shade900.withValues(alpha: 0.55),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+                        boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 3))],
+                      ),
+                      child: Row(
+                        children: [
+                          Text(icon, style: const TextStyle(fontSize: 24)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                                Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white70, fontSize: 10)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 14),
+              const Text('Quick Seat Reactions', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: _quickEmojis.map((em) {
+                  return InkWell(
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      setState(() => _seatReactionEmoji = em);
+                      _sendComment(app, customText: em);
+                      Future.delayed(const Duration(seconds: 3), () {
+                        if (mounted && _seatReactionEmoji == em) {
+                          setState(() => _seatReactionEmoji = null);
+                        }
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Text(em, style: const TextStyle(fontSize: 28)),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSheetAppIcon(Map<String, dynamic> item) {
+    final raw = item['iconBytes'];
+    if (raw is List && raw.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.memory(
+          Uint8List.fromList(raw.cast<int>()),
+          width: 38,
+          height: 38,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+    return const CircleAvatar(backgroundColor: Colors.green, child: Icon(Icons.apps, color: Colors.white));
+  }
+
+  void _openInRoomAppsSheet(AppState app) async {
+    await app.refreshDeviceApks();
+    if (!mounted) return;
+    String search = '';
+    bool manageMode = app.visibleAllowedApps.isEmpty;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final source = manageMode ? app.installedUserApps : app.visibleAllowedApps;
+          final filtered = source.where((item) {
+            final q = search.trim().toLowerCase();
+            return q.isEmpty ||
+                (item['name']?.toString().toLowerCase().contains(q) ?? false) ||
+                (item['packageName']?.toString().toLowerCase().contains(q) ?? false);
+          }).toList();
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.68,
+            maxChildSize: 0.9,
+            builder: (_, scrollCtrl) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        manageMode ? 'Select Permitted Apps' : 'Permitted In-Room Apps',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            icon: Icon(manageMode ? Icons.check_circle_outline : Icons.checklist_rounded, size: 17),
+                            label: Text(manageMode ? 'Done' : 'Allow'),
+                            onPressed: () => setSheetState(() => manageMode = !manageMode),
+                          ),
+                          TextButton.icon(
+                            icon: const Icon(Icons.install_mobile, size: 17),
+                            label: const Text('.APK'),
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await app.native.pickAndInstallApk();
+                              await app.refreshDeviceApks();
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Search apps...',
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setSheetState(() => search = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              manageMode
+                                  ? 'No external APKs installed yet. Tap ".APK" to install one!'
+                                  : 'No permitted apps yet. Tap "Allow" to pick specific apps to show here.',
+                              textAlign: TextAlign.center,
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: scrollCtrl,
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) {
+                              final item = filtered[i];
+                              final pkg = item['packageName']?.toString() ?? '';
+                              if (manageMode) {
+                                return CheckboxListTile(
+                                  value: app.permittedAppPackages.contains(pkg),
+                                  onChanged: (_) async {
+                                    await app.togglePermittedApp(pkg);
+                                    setSheetState(() {});
+                                  },
+                                  secondary: _buildSheetAppIcon(item),
+                                  title: Text(item['name']?.toString() ?? 'App'),
+                                  subtitle: Text(pkg, style: const TextStyle(fontSize: 11)),
+                                );
+                              }
+                              return ListTile(
+                                leading: _buildSheetAppIcon(item),
+                                title: Text(item['name']?.toString() ?? 'App'),
+                                subtitle: Text(pkg, style: const TextStyle(fontSize: 11)),
+                                trailing: FilledButton(
+                                  onPressed: () async {
+                                    Navigator.pop(ctx);
+                                    // Launch adjacent split-screen + WebRTC screen broadcast so Host & Viewers watch together!
+                                    final sharing = await _rt.startScreenShare(widget.roomSummary.id, app.user!.id);
+                                    if (mounted) setState(() => _isScreenSharing = sharing);
+                                    await app.native.launchApk(pkg, adjacentMode: true);
+                                  },
+                                  child: const Text('Open & Share'),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openRoomSettingsSheet(AppState app) {
+    final canEditRoom = _isSuperAdmin(app);
+    final titleCtrl = TextEditingController(text: _roomTitle);
+    final pinCtrl = TextEditingController(text: _roomPin);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  canEditRoom ? 'Room Settings (Owner / Super Admin)' : 'Room Display & Theme Settings',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+                const SizedBox(height: 10),
+                if (canEditRoom) ...[
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(labelText: 'Room Title', prefixIcon: Icon(Icons.title)),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('Mic Seats (2 Couple, 5, 10, 15, 20):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    children: _seatPresets.map((c) {
+                      return ChoiceChip(
+                        label: Text(c == 2 ? '2 (Couple)' : '$c'),
+                        selected: _activeSeatCount == c,
+                        onSelected: (_) {
+                          setState(() {
+                            _activeSeatCount = c;
+                            if (c == 2) _stageStyle = 'couple';
+                          });
+                          setSheetState(() {});
+                          _rt.emitWithAck('seat:resize', {
+                            'roomId': widget.roomSummary.id,
+                            'ownerId': app.user!.id,
+                            'count': c,
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('Stage & Mic Design:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Mehfil'),
+                        selected: _stageStyle == 'mehfil',
+                        onSelected: (_) {
+                          setState(() => _stageStyle = 'mehfil');
+                          setSheetState(() {});
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('Couple'),
+                        selected: _stageStyle == 'couple',
+                        onSelected: (_) {
+                          setState(() => _stageStyle = 'couple');
+                          setSheetState(() {});
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('Female'),
+                        selected: _stageStyle == 'female',
+                        onSelected: (_) {
+                          setState(() => _stageStyle = 'female');
+                          setSheetState(() {});
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('Party'),
+                        selected: _stageStyle == 'party',
+                        onSelected: (_) {
+                          setState(() => _stageStyle = 'party');
+                          setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 10),
+                const Text('Voice Mic & Movie Volume:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                Row(
+                  children: [
+                    const Icon(Icons.record_voice_over, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Slider(
+                        value: _voiceVolume,
+                        min: 0.0,
+                        max: 1.0,
+                        onChanged: (v) {
+                          setState(() => _voiceVolume = v);
+                          setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    Text('${(_voiceVolume * 100).round()}%', style: const TextStyle(fontSize: 12)),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const Icon(Icons.movie, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Slider(
+                        value: _movieVolume,
+                        min: 0.0,
+                        max: 1.0,
+                        onChanged: (v) async {
+                          setState(() => _movieVolume = v);
+                          setSheetState(() {});
+                          await _videoCtrl?.setVolume(v);
+                        },
+                      ),
+                    ),
+                    Text('${(_movieVolume * 100).round()}%', style: const TextStyle(fontSize: 12)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text('Room Full-Frame Background:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.add_photo_alternate, size: 18),
+                      label: const Text('Upload Photo Background'),
+                      onPressed: () async {
+                        final imgPath = await app.native.pickLocalImagePath();
+                        if (imgPath != null && imgPath.isNotEmpty) {
+                          final safety = await app.native.checkImageSafety(imgPath);
+                          if (safety['safe'] == false) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(safety['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
+                              );
+                            }
+                            return;
+                          }
+                          setState(() => _customBgImagePath = imgPath);
+                          setSheetState(() {});
+                        }
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.record_voice_over, size: 18, color: Colors.orangeAccent),
+                      label: const Text('Voice Changer / FX'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _openVoiceFxSheet(app);
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.tv, size: 18),
+                      label: const Text('MastiPlay Royal Logo'),
+                      onPressed: () {
+                        setState(() {
+                          _customBgImagePath = null;
+                          _roomDpUrl = '';
+                        });
+                        setSheetState(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text('Change Room Theme:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: app.themes.map((t) {
+                    return ChoiceChip(
+                      label: Text(t.name, style: const TextStyle(fontSize: 11)),
+                      selected: app.activeTheme.id == t.id,
+                      onSelected: (_) async {
+                        await app.selectOrUnlockTheme(t);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                SwitchListTile(
+                  title: const Text('Video Mode ON / OFF'),
+                  value: _videoModeEnabled,
+                  onChanged: (v) {
+                    setState(() => _videoModeEnabled = v);
+                    setSheetState(() {});
+                  },
+                ),
+                if (_isModerator(app))
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.admin_panel_settings, color: Colors.amber),
+                    label: const Text('Owner / Admin Access Control'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openOwnerAccessSheet(app);
+                    },
+                  ),
+                if (canEditRoom) ...[
+                  SwitchListTile(
+                    title: const Text('🔒 Private Locked Room'),
+                    subtitle: const Text('Require PIN for guests to enter'),
+                    value: _roomLocked,
+                    onChanged: (v) {
+                      setState(() => _roomLocked = v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  if (_roomLocked)
+                    TextField(
+                      controller: pinCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Room PIN (e.g. 1234)',
+                        prefixIcon: Icon(Icons.pin),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  FilledButton(
+                    onPressed: () async {
+                      setState(() {
+                        _roomTitle = titleCtrl.text.trim().isEmpty ? _roomTitle : titleCtrl.text.trim();
+                        _roomPin = pinCtrl.text.trim().isEmpty ? '1234' : pinCtrl.text.trim();
+                      });
+                      Navigator.pop(ctx);
+                      await _rt.emitWithAck('room:update_settings', {
+                        'roomId': widget.roomSummary.id,
+                        'actorId': app.user!.id,
+                        'title': _roomTitle,
+                        'activeSeatCount': _activeSeatCount,
+                        'stageStyle': _stageStyle,
+                        'isLocked': _roomLocked,
+                        'roomPin': _roomPin,
+                      });
+                    },
+                    child: const Text('Apply Room Settings'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openVisitorsSheet(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Room Visitors & IDs (${_visitors.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _visitors.length,
+                itemBuilder: (_, i) {
+                  final v = _visitors[i];
+                  return ListTile(
+                    leading: const CircleAvatar(child: Icon(Icons.person)),
+                    title: Text(v['displayName']?.toString() ?? 'Guest'),
+                    subtitle: Text('ID: ${v['mastiId'] ?? v['userId']}'),
+                    trailing: _isModerator(app) && v['userId'] != app.user!.id
+                        ? IconButton(
+                            icon: const Icon(Icons.block, color: Colors.redAccent),
+                            onPressed: () async {
+                              await _rt.emitWithAck('room:viewer_control', {
+                                'roomId': widget.roomSummary.id,
+                                'ownerId': app.user!.id,
+                                'targetUserId': v['userId'],
+                                'decision': 'block',
+                              });
+                              if (ctx.mounted) Navigator.pop(ctx);
+                            },
+                          )
+                        : null,
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openVoiceFxSheet(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Multi-Threaded Voice DSP & Noise Cancellation', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              SwitchListTile(
+                title: const Text('Hardware Noise Cancellation & Echo Suppressor'),
+                value: _noiseCancellation,
+                onChanged: (v) async {
+                  setState(() => _noiseCancellation = v);
+                  setSheetState(() {});
+                  await app.native.setNoiseCancellation(v);
+                },
+              ),
+              const Text('Select Voice Changer (5 Presets):'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: _voicePresets.map((p) {
+                  return ChoiceChip(
+                    label: Text(p['label']!),
+                    selected: _voiceChanger == p['id'],
+                    onSelected: (_) async {
+                      setState(() => _voiceChanger = p['id']!);
+                      setSheetState(() {});
+                      await app.native.setVoiceChanger(_voiceChanger);
+                      await _rt.emitWithAck('seat:audio_state', {
+                        'roomId': widget.roomSummary.id,
+                        'userId': app.user!.id,
+                        'voiceChanger': _voiceChanger,
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openGiftSheet(AppState app, {String? recipientId}) {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Gifts (Wallet: ${app.formatCoins(app.user!.coins)})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                TextButton.icon(
+                  icon: const Icon(Icons.add_circle, size: 16),
+                  label: const Text('+1T Coins'),
+                  onPressed: () {
+                    app.addUnlimitedCoins();
+                    Navigator.pop(context);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: app.gifts.length,
+                itemBuilder: (_, i) {
+                  final g = app.gifts[i];
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      g.icon == 'heart' || g.icon == 'couple'
+                          ? Icons.favorite
+                          : (g.isLucky ? Icons.auto_awesome : Icons.card_giftcard),
+                      color: g.isLucky ? Colors.amber : Colors.pinkAccent,
+                    ),
+                    title: Text(g.name),
+                    subtitle: Text('${g.coinCost} coins ${g.isLucky ? "• Lucky 50x Jackpot" : ""}'),
+                    trailing: FilledButton(
+                      onPressed: () async {
+                        Navigator.pop(context);
+                        final ack = await _rt.emitWithAck('room:send_gift', {
+                          'roomId': widget.roomSummary.id,
+                          'senderId': app.user!.id,
+                          'recipientId': recipientId ?? widget.roomSummary.ownerId,
+                          'giftId': g.id,
+                        });
+                        if (ack != null && ack['ok'] == true && ack['transaction'] is Map) {
+                          final tx = Map<String, dynamic>.from(ack['transaction'] as Map);
+                          app.user!.coins = (tx['senderBalance'] as num).toInt();
+                        } else {
+                          app.user!.coins = (app.user!.coins - g.coinCost).clamp(0, 9999999999999);
+                        }
+                        setState(() => _previewUnlocked = true);
+                        _sendComment(app, customText: 'sent ${g.name}!');
+                      },
+                      child: const Text('Send'),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _playCustomMediaOrWebsiteUrl(AppState app, String rawUrl, {String title = 'Movie / Web Stream'}) async {
+    var url = rawUrl.trim();
+    if (url.isEmpty) return;
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://$url';
+    }
+    final low = url.toLowerCase();
+    final isDirectMedia = low.contains('.mp4') ||
+        low.contains('.m3u8') ||
+        low.contains('.webm') ||
+        low.contains('.mkv') ||
+        low.contains('archive.org/download/');
+    if (isDirectMedia) {
+      setState(() {
+        _liveTvMode = false;
+        _isScreenSharing = false;
+        _videoModeEnabled = true;
+        _youtubeMode = false;
+      });
+      await _switchMovieSource(url);
+      await _rt.emitWithAck('media:action', {
+        'roomId': widget.roomSummary.id,
+        'userId': app.user!.id,
+        'action': 'share_movie',
+        'mediaUrl': url,
+        'title': title,
+      });
+    } else {
+      setState(() {
+        _liveTvMode = false;
+        _isScreenSharing = false;
+        _audioPlayerMode = false;
+        _youtubeWebUrl = url;
+        _youtubeMode = true;
+        _videoModeEnabled = true;
+      });
+    }
+  }
+
+  Future<void> _tuneLiveTvChannel(
+    AppState app,
+    Map<String, dynamic> ch,
+    List<Map<String, dynamic>> list,
+    int idx,
+  ) async {
+    final id = ch['id']?.toString() ?? '';
+    final isVip = ch['accessTier'] == 'vip' && !_unlockedVipChannels.contains(id);
+    final cost = (ch['unlockCoins'] as num?)?.toInt() ?? 25;
+    if (isVip) {
+      if ((app.user?.coins ?? 0) < cost) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Need $cost coins to unlock VIP channel ${ch['name']}')),
+          );
+        }
+        return;
+      }
+      app.user!.coins -= cost;
+      _unlockedVipChannels.add(id);
+    }
+    final url = ch['streamUrl']?.toString() ?? '';
+    if (url.isEmpty) return;
+    setState(() {
+      _liveTvChannels = List<Map<String, dynamic>>.from(list);
+      _liveTvIndex = idx.clamp(0, _liveTvChannels.length - 1);
+      _liveTvChannelName = ch['name']?.toString() ?? 'Live TV';
+      _liveTvMode = true;
+      _isScreenSharing = false;
+      _youtubeMode = false;
+      _audioPlayerMode = false;
+      _videoModeEnabled = true;
+    });
+    await _switchMovieSource(url);
+    await _rt.emitWithAck('media:action', {
+      'roomId': widget.roomSummary.id,
+      'userId': app.user!.id,
+      'action': 'share_movie',
+      'mediaUrl': url,
+      'title': 'LIVE TV: $_liveTvChannelName',
+    });
+  }
+
+  Future<void> _openLiveTvModeSheet(AppState app) async {
+    final searchCtrl = TextEditingController();
+    String cat = 'all';
+    List<Map<String, dynamic>> channels = await app.fetchLiveTvChannels();
+    bool loading = false;
+    if (!mounted) return;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          Future<void> reload() async {
+            setSheetState(() => loading = true);
+            final list = await app.fetchLiveTvChannels(category: cat, query: searchCtrl.text);
+            if (!ctx.mounted) return;
+            setSheetState(() {
+              channels = list;
+              loading = false;
+            });
+          }
+
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.72,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.live_tv_rounded, color: Colors.tealAccent),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Live TV Mode (Free & VIP Channels)',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                      ),
+                      if (_liveTvMode)
+                        Chip(
+                          label: Text(_liveTvChannelName, style: const TextStyle(fontSize: 10)),
+                          backgroundColor: Colors.redAccent.withValues(alpha: 0.25),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: searchCtrl,
+                          onSubmitted: (_) => reload(),
+                          decoration: const InputDecoration(
+                            hintText: 'Search TV channels (9XM, News, Movies...)',
+                            isDense: true,
+                            prefixIcon: Icon(Icons.search),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(onPressed: reload, child: const Text('Find')),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: ['all', 'Music', 'News', 'Movies', 'VIP'].map((c) {
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(c == 'all' ? 'All' : c, style: const TextStyle(fontSize: 11)),
+                            selected: cat == c,
+                            onSelected: (_) {
+                              cat = c;
+                              reload();
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  if (loading) const LinearProgressIndicator(minHeight: 2),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: channels.length,
+                      itemBuilder: (_, i) {
+                        final ch = channels[i];
+                        final isVip = ch['accessTier'] == 'vip' && !_unlockedVipChannels.contains(ch['id']);
+                        return Card(
+                          child: ListTile(
+                            dense: true,
+                            leading: CircleAvatar(
+                              backgroundColor: isVip ? Colors.amber.withValues(alpha: 0.25) : Colors.teal.withValues(alpha: 0.25),
+                              child: Icon(isVip ? Icons.workspace_premium : Icons.tv, color: isVip ? Colors.amber : Colors.tealAccent, size: 18),
+                            ),
+                            title: Text(ch['name']?.toString() ?? 'TV', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                            subtitle: Text('${ch['category']} • ${ch['badge']}', style: const TextStyle(fontSize: 11)),
+                            trailing: FilledButton(
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _tuneLiveTvChannel(app, ch, channels, i);
+                              },
+                              child: Text(isVip ? 'Unlock ${ch['unlockCoins']}' : 'Watch'),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openOnlineMoviesSheet(AppState app) async {
+    final searchCtrl = TextEditingController();
+    final urlCtrl = TextEditingController(text: _movieUrlCtrl.text);
+    List<Map<String, dynamic>> movies = await app.searchOnlineMovies('hindi classic movie');
+    bool loading = false;
+    if (!mounted) return;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          Future<void> searchNow() async {
+            setSheetState(() => loading = true);
+            final list = await app.searchOnlineMovies(searchCtrl.text);
+            if (!ctx.mounted) return;
+            setSheetState(() {
+              movies = list;
+              loading = false;
+            });
+          }
+
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.78,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Online Movies Search & Website URL Player',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: searchCtrl,
+                          onSubmitted: (_) => searchNow(),
+                          decoration: const InputDecoration(
+                            hintText: 'Search New & Old Movies (title / actor / year)',
+                            isDense: true,
+                            prefixIcon: Icon(Icons.movie_creation_outlined),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton(onPressed: searchNow, child: const Text('Search')),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: urlCtrl,
+                          decoration: const InputDecoration(
+                            hintText: 'Third-party Movie Website or Direct MP4/M3U8 URL',
+                            isDense: true,
+                            prefixIcon: Icon(Icons.link),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        onPressed: () {
+                          final u = urlCtrl.text.trim();
+                          if (u.isEmpty) return;
+                          _movieUrlCtrl.text = u;
+                          Navigator.pop(ctx);
+                          _playCustomMediaOrWebsiteUrl(app, u, title: 'Custom Movie Stream');
+                        },
+                        child: const Text('Open URL'),
+                      ),
+                    ],
+                  ),
+                  if (loading) const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator(minHeight: 2)),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: movies.length,
+                      itemBuilder: (_, i) {
+                        final m = movies[i];
+                        final isYt = m['type'] == 'youtube';
+                        return Card(
+                          child: ListTile(
+                            dense: true,
+                            leading: CircleAvatar(
+                              backgroundColor: isYt ? Colors.redAccent.withValues(alpha: 0.25) : Colors.deepPurple.withValues(alpha: 0.25),
+                              child: Icon(isYt ? Icons.ondemand_video : Icons.movie, color: isYt ? Colors.redAccent : Colors.amberAccent, size: 18),
+                            ),
+                            title: Text(m['title']?.toString() ?? 'Movie', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                            subtitle: Text('${m['year']} • ${m['badge']}', style: const TextStyle(fontSize: 11)),
+                            trailing: FilledButton(
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _playCustomMediaOrWebsiteUrl(
+                                  app,
+                                  m['streamUrl']?.toString() ?? '',
+                                  title: m['title']?.toString() ?? 'Online Movie',
+                                );
+                              },
+                              child: const Text('Play'),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openShareSheet(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).viewInsets.bottom + 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Video Sources, Display Share & In-App APK', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              icon: const Icon(Icons.ondemand_video_rounded),
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              label: const Text('Watch YouTube Together (480p Cap)'),
+              onPressed: () {
+                Navigator.pop(context);
+                setState(() {
+                  _youtubeWebUrl = 'https://m.youtube.com';
+                  _liveTvMode = false;
+                  _videoModeEnabled = true;
+                  _youtubeMode = true;
+                  _audioPlayerMode = false;
+                  _isScreenSharing = false;
+                });
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.deepPurple),
+                    icon: const Icon(Icons.movie_filter_rounded),
+                    label: const Text('Online Movies'),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _openOnlineMoviesSheet(app);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.teal),
+                    icon: const Icon(Icons.live_tv_rounded),
+                    label: const Text('Live TV Mode'),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _openLiveTvModeSheet(app);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.music_note_rounded, color: Colors.amberAccent),
+              label: const Text('Online Searchable Audio / Music Player'),
+              onPressed: () {
+                Navigator.pop(context);
+                _openOnlineMusicSearchSheet(app);
+              },
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              icon: const Icon(Icons.video_library),
+              label: const Text('Option 1: Play Phone Video Directly'),
+              onPressed: () {
+                Navigator.pop(context);
+                _openDirectPhoneVideoSheet(app);
+              },
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.install_mobile),
+              label: const Text('Option 2: Install / Open App (APK) in MastiPlay'),
+              onPressed: () {
+                Navigator.pop(context);
+                _openInRoomAppsSheet(app);
+              },
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: Icon(_isScreenSharing ? Icons.stop_screen_share : Icons.screen_share),
+              label: Text(_isScreenSharing ? 'Stop Display Screen Share' : 'Share Display / Screen Live'),
+              onPressed: () async {
+                Navigator.pop(context);
+                if (_isScreenSharing) {
+                  await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
+                  if (mounted) setState(() => _isScreenSharing = false);
+                } else {
+                  final ok = await _rt.startScreenShare(widget.roomSummary.id, app.user!.id);
+                  if (mounted) {
+                    setState(() {
+                      _isScreenSharing = ok;
+                      if (ok) _videoModeEnabled = true;
+                    });
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(ok ? 'Display Sharing started!' : 'Grant screen capture permission to share display.')),
+                    );
+                  }
+                }
+              },
+            ),
+            const Divider(height: 22),
+            const Text('Or Share Online Movie URL with Room:', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _movieUrlCtrl,
+              decoration: const InputDecoration(
+                hintText: 'https://.../movie.mp4 or .m3u8',
+                prefixIcon: Icon(Icons.movie),
+              ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.cast_connected),
+              label: const Text('Play Movie / Website URL in Room'),
+              onPressed: () async {
+                final url = _movieUrlCtrl.text.trim().isEmpty
+                    ? 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4'
+                    : _movieUrlCtrl.text.trim();
+                Navigator.pop(context);
+                await _playCustomMediaOrWebsiteUrl(app, url, title: 'Shared Movie / Website');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openOwnerAccessSheet(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Owner / Admin Playback & Viewer Access Control', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 10),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'open_all', label: Text('Continue All')),
+                  ButtonSegment(value: 'preview_3m', label: Text('3m + Gift')),
+                  ButtonSegment(value: 'approved_only', label: Text('Private')),
+                ],
+                selected: {_accessMode},
+                onSelectionChanged: (sel) async {
+                  final nextMode = sel.first;
+                  setState(() => _accessMode = nextMode);
+                  setSheetState(() {});
+                  await _rt.emitWithAck('room:set_access_mode', {
+                    'roomId': widget.roomSummary.id,
+                    'ownerId': app.user!.id,
+                    'accessMode': nextMode,
+                  });
+                },
+              ),
+              const SizedBox(height: 10),
+              if (_pendingApprovals.isNotEmpty)
+                ..._pendingApprovals.map((uid) => ListTile(
+                      dense: true,
+                      title: Text('Approval request: $uid'),
+                      trailing: FilledButton(
+                        onPressed: () async {
+                          await _rt.emitWithAck('room:approve_access', {
+                            'roomId': widget.roomSummary.id,
+                            'ownerId': app.user!.id,
+                            'targetUserId': uid,
+                          });
+                          setState(() => _pendingApprovals.remove(uid));
+                          setSheetState(() {});
+                        },
+                      child: const Text('Approve'),
+                      ),
+                    )),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSeatAvatarBody({
+    required bool occupied,
+    required bool large,
+    required double avatarRadius,
+    required Color frameColor,
+    required double glowSpread,
+    required bool isSpeakingNow,
+    required SeatInfo seat,
+    required bool isMe,
+    required MastiUser user,
+    required MastiTheme theme,
+  }) {
+    return Container(
+      padding: EdgeInsets.all(large ? 3.2 : 2.2),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: occupied
+              ? frameColor
+              : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
+          width: occupied ? (large ? 3.0 : 2.2) : 1.2,
+        ),
+        boxShadow: isSpeakingNow
+            ? [
+                BoxShadow(
+                  color: Colors.greenAccent.withValues(alpha: 0.65),
+                  blurRadius: glowSpread * 2,
+                )
+              ]
+            : null,
+      ),
+      child: CircleAvatar(
+        radius: avatarRadius,
+        backgroundColor: occupied
+            ? theme.primary
+            : (_stageStyle == 'couple'
+                ? const Color(0x55FF4081)
+                : (_stageStyle == 'mehfil' ? const Color(0x44FFD54F) : const Color(0x336C5CE7))),
+        backgroundImage: occupied
+            ? ((isMe && user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync())
+                ? FileImage(File(user.localAvatarPath!))
+                : ((seat.avatarUrl?.isNotEmpty == true)
+                    ? NetworkImage(seat.avatarUrl!) as ImageProvider
+                    : null))
+            : null,
+        child: !occupied
+            ? Icon(
+                seat.preMuted
+                    ? Icons.mic_off
+                    : (_stageStyle == 'couple'
+                        ? Icons.favorite
+                        : (_stageStyle == 'mehfil' ? Icons.mic_rounded : Icons.mic_none_rounded)),
+                size: large ? 24 : 15,
+                color: seat.preMuted
+                    ? Colors.redAccent
+                    : (_stageStyle == 'couple'
+                        ? Colors.pinkAccent.shade100
+                        : (_stageStyle == 'mehfil' ? Colors.amber.shade200 : Colors.white)),
+              )
+            : (((isMe && user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync()) ||
+                    (seat.avatarUrl?.isNotEmpty == true))
+                ? null
+                : Text(
+                    (seat.displayName ?? 'U').characters.first.toUpperCase(),
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: large ? 22 : 13),
+                  )),
+      ),
+    );
+  }
+}
+
+class _LiveMicBars extends StatelessWidget {
+  final double level;
+  final Animation<double> anim;
+
+  const _LiveMicBars({required this.level, required this.anim});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: anim,
+      builder: (_, _) {
+        final amp = (0.35 + level * 0.65) * (0.6 + anim.value * 0.4);
+        return SizedBox(
+          width: 14,
+          height: 10,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(width: 2.5, height: (4 + 5 * amp).clamp(3, 10), color: Colors.white),
+              Container(width: 2.5, height: (5 + 5 * (1.2 - amp * 0.5)).clamp(3, 10), color: Colors.greenAccent),
+              Container(width: 2.5, height: (3 + 6 * amp).clamp(3, 10), color: Colors.white),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _RoyalRoomBackdropPainter extends CustomPainter {
+  final Color accent;
+  final String appName;
+
+  _RoyalRoomBackdropPainter({required this.accent, required this.appName});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height * 0.52;
+
+    // Subtle royal gold/rose orbital rings
+    final ringPaint = Paint()
+      ..color = accent.withValues(alpha: 0.09)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+    canvas.drawCircle(Offset(cx, cy), size.width * 0.36, ringPaint);
+    canvas.drawCircle(Offset(cx, cy), size.width * 0.52, ringPaint..color = accent.withValues(alpha: 0.05));
+
+    // Centered watermark TV frame & brand text
+    final tvRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, cy - 10), width: 110, height: 74),
+      const Radius.circular(14),
+    );
+    canvas.drawRRect(
+      tvRect,
+      Paint()
+        ..color = accent.withValues(alpha: 0.08)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+
+    final playPath = Path()
+      ..moveTo(cx - 12, cy - 26)
+      ..lineTo(cx + 18, cy - 10)
+      ..lineTo(cx - 12, cy + 6)
+      ..close();
+    canvas.drawPath(playPath, Paint()..color = accent.withValues(alpha: 0.1));
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: appName.toUpperCase(),
+        style: TextStyle(
+          color: accent.withValues(alpha: 0.14),
+          fontSize: 20,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 4,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(cx - tp.width / 2, cy + 36));
+  }
+
+  @override
+  bool shouldRepaint(covariant _RoyalRoomBackdropPainter oldDelegate) =>
+      oldDelegate.accent != accent || oldDelegate.appName != appName;
+}
+
+class _Live3DEmojiOverlay extends StatelessWidget {
+  final Animation<double> animation;
+  final String emojiId;
+  final String senderName;
+
+  const _Live3DEmojiOverlay({
+    required this.animation,
+    required this.emojiId,
+    required this.senderName,
+  });
+
+  Widget _badge3D({
+    required Widget child,
+    required List<Color> glowColors,
+    double tiltX = 0.0,
+    double tiltY = 0.0,
+    double scale = 1.0,
+  }) {
+    final m = Matrix4.identity()
+      ..setEntry(3, 2, 0.0018)
+      ..rotateX(tiltX)
+      ..rotateY(tiltY);
+    return Transform(
+      alignment: Alignment.center,
+      transform: m,
+      child: Transform.scale(
+        scale: scale,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: RadialGradient(colors: glowColors),
+            boxShadow: [
+              BoxShadow(
+                color: glowColors.first.withValues(alpha: 0.72),
+                blurRadius: 26,
+                spreadRadius: 6,
+              ),
+              const BoxShadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 8)),
+            ],
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, _) {
+        final t = animation.value;
+        final fade = t < 0.12
+            ? (t / 0.12)
+            : (t > 0.84 ? ((1.0 - t) / 0.16).clamp(0.0, 1.0) : 1.0);
+        final width = MediaQuery.of(context).size.width;
+        final height = MediaQuery.of(context).size.height;
+        final cy = height * 0.36;
+
+        Widget content;
+        String caption = senderName;
+        if (emojiId == 'left_right_kiss') {
+          final walkT = Curves.easeInOut.transform((t / 0.55).clamp(0.0, 1.0));
+          final kissBoom = t >= 0.48 ? math.sin(((t - 0.48) / 0.52) * math.pi) : 0.0;
+          final leftX = -width * 0.42 + (width * 0.31 * walkT);
+          final rightX = width * 0.42 - (width * 0.31 * walkT);
+          final stepBob = math.sin(t * math.pi * 10) * (1.0 - walkT) * 10.0;
+          caption = '$senderName: Left ↔ Right Kiss!';
+          content = Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.translate(
+                offset: Offset(leftX, stepBob),
+                child: _badge3D(
+                  tiltY: 0.25,
+                  scale: 1.0 + kissBoom * 0.12,
+                  glowColors: const [Colors.pinkAccent, Colors.deepPurple],
+                  child: const Text('🧑🏻', style: TextStyle(fontSize: 44)),
+                ),
+              ),
+              Transform.translate(
+                offset: Offset(rightX, -stepBob),
+                child: _badge3D(
+                  tiltY: -0.25,
+                  scale: 1.0 + kissBoom * 0.12,
+                  glowColors: const [Colors.redAccent, Colors.pink],
+                  child: const Text('👩🏻', style: TextStyle(fontSize: 44)),
+                ),
+              ),
+              if (t >= 0.44)
+                Transform.translate(
+                  offset: Offset(0, -34 - kissBoom * 36),
+                  child: _badge3D(
+                    tiltY: math.sin(t * 14) * 0.35,
+                    scale: 0.8 + kissBoom * 0.65,
+                    glowColors: const [Colors.pinkAccent, Colors.amber],
+                    child: const Text('💋', style: TextStyle(fontSize: 46)),
+                  ),
+                ),
+              if (t >= 0.52)
+                for (var h = -2; h <= 2; h++)
+                  Transform.translate(
+                    offset: Offset(h * 26.0 * (0.5 + kissBoom), -65 - (t - 0.52) * 170),
+                    child: Opacity(
+                      opacity: (1.0 - (t - 0.52) * 1.9).clamp(0.0, 1.0),
+                      child: const Text('❤️', style: TextStyle(fontSize: 22)),
+                    ),
+                  ),
+            ],
+          );
+        } else if (emojiId == 'left_kiss' || emojiId == 'right_kiss') {
+          final isLeft = emojiId == 'left_kiss';
+          final slide = Curves.easeOutBack.transform((t / 0.72).clamp(0.0, 1.0));
+          final startX = isLeft ? -width * 0.46 : width * 0.46;
+          final dx = startX * (1.0 - slide) + (isLeft ? 30 : -30) * slide;
+          caption = isLeft ? '$senderName: Left Kiss 💋' : '$senderName: Right Kiss 😘';
+          content = Transform.translate(
+            offset: Offset(dx, math.sin(t * math.pi * 4) * 12),
+            child: _badge3D(
+              tiltY: (isLeft ? 0.35 : -0.35) + math.sin(t * 10) * 0.2,
+              tiltX: 0.12,
+              scale: 1.05 + math.sin(t * math.pi) * 0.35,
+              glowColors: const [Colors.pinkAccent, Colors.redAccent],
+              child: Text(isLeft ? '💋' : '😘', style: const TextStyle(fontSize: 56)),
+            ),
+          );
+        } else if (emojiId == 'flying_kiss') {
+          final fly = Curves.easeOutCubic.transform(t);
+          caption = '$senderName: Flying Kiss 😘';
+          content = Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.translate(
+                offset: Offset(-50, math.sin(t * 8) * 10),
+                child: _badge3D(
+                  tiltY: -0.25 + math.sin(t * 12) * 0.15,
+                  scale: 1.0 + math.sin(t * math.pi) * 0.22,
+                  glowColors: const [Colors.pink, Colors.deepPurple],
+                  child: const Text('😘', style: TextStyle(fontSize: 54)),
+                ),
+              ),
+              for (var k = 0; k < 4; k++)
+                Transform.translate(
+                  offset: Offset(fly * (120 + k * 28) - 20, -fly * (35 + k * 22) + math.sin(t * 10 + k) * 14),
+                  child: Transform.scale(
+                    scale: 0.7 + math.sin(t * math.pi) * 0.45,
+                    child: Text(k.isEven ? '💋' : '❤️', style: const TextStyle(fontSize: 30)),
+                  ),
+                ),
+            ],
+          );
+        } else {
+          final Map<String, Map<String, dynamic>> meta = {
+            'good_morning': {'icon': '🌅', 'label': 'Good Morning!', 'colors': [Colors.amber, Colors.deepOrange]},
+            'good_night': {'icon': '🌙', 'label': 'Good Night ✨', 'colors': [Colors.indigoAccent, Colors.deepPurple]},
+            'hi': {'icon': '👋', 'label': 'Hi Everyone!', 'colors': [Colors.cyanAccent, Colors.blue]},
+            'hello': {'icon': '🤗', 'label': 'Hello Friends!', 'colors': [Colors.orangeAccent, Colors.pink]},
+            'namaste': {'icon': '🙏', 'label': 'Namaste!', 'colors': [Colors.amberAccent, Colors.deepOrange]},
+            'bye': {'icon': '👋', 'label': 'Bye-Bye 💫', 'colors': [Colors.tealAccent, Colors.indigo]},
+          };
+          final m = meta[emojiId] ?? {'icon': '✨', 'label': 'Live!', 'colors': [Colors.amber, Colors.purple]};
+          final colors = (m['colors'] as List<Color>);
+          final sway = math.sin(t * math.pi * 6);
+          final pop = Curves.elasticOut.transform((t / 0.45).clamp(0.0, 1.0));
+          caption = '$senderName: ${m['label']}';
+          content = Transform.translate(
+            offset: Offset(emojiId == 'bye' ? (t * 80) : 0, -math.sin(t * math.pi) * 32),
+            child: _badge3D(
+              tiltY: sway * 0.32,
+              tiltX: math.cos(t * math.pi * 4) * 0.16,
+              scale: 0.85 + pop * 0.35,
+              glowColors: colors,
+              child: Text(m['icon'].toString(), style: const TextStyle(fontSize: 58)),
+            ),
+          );
+        }
+
+        return Opacity(
+          opacity: fade,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: EdgeInsets.only(top: cy - 60),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  content,
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.65)),
+                    ),
+                    child: Text(
+                      caption,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
