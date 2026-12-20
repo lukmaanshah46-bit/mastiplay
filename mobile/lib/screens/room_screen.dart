@@ -73,7 +73,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isLandscape = false;
   bool _isScreenSharing = false;
   bool _remoteScreenActive = false;
-  String _currentMediaUrl = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+  String _currentMediaUrl = 'https://media.w3.org/2010/05/bunny/movie.mp4';
 
   bool _micMuted = false;
   bool _speakerOn = true;
@@ -447,7 +447,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
                 ));
       _videoCtrl = nextCtrl;
-      await nextCtrl.initialize().timeout(const Duration(seconds: 12));
+      await nextCtrl.initialize().timeout(const Duration(seconds: 22));
       await nextCtrl.setVolume(_movieVolume);
       await oldCtrl?.dispose();
       if (mounted) {
@@ -462,10 +462,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       }
     } catch (e) {
       await oldCtrl?.dispose();
+      try {
+        await _videoCtrl?.dispose();
+      } catch (_) {}
+      _videoCtrl = null;
       if (mounted) {
         setState(() {
           _videoBuffering = false;
-          _videoError = 'Video could not load — try Phone Video, YouTube, or Audio Player';
+          _videoError = 'Video stream unavailable — try another movie, YouTube, or Audio Player';
         });
       }
     }
@@ -3616,36 +3620,99 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         final m = movies[i];
                         final isYt = m['type'] == 'youtube';
                         final isWeb = m['type'] == 'web';
+                        final posterUrl = m['posterUrl']?.toString() ?? '';
+                        final movieTitle = m['title']?.toString() ?? 'Online Movie';
+                        void launchSelectedMovie() {
+                          Navigator.pop(ctx);
+                          _playCustomMediaOrWebsiteUrl(
+                            app,
+                            m['streamUrl']?.toString() ?? '',
+                            title: movieTitle,
+                          );
+                        }
                         return Card(
-                          child: ListTile(
-                            dense: true,
-                            leading: CircleAvatar(
-                              backgroundColor: isYt
-                                  ? Colors.redAccent.withValues(alpha: 0.25)
-                                  : (isWeb ? Colors.teal.withValues(alpha: 0.25) : Colors.deepPurple.withValues(alpha: 0.25)),
-                              child: Icon(
-                                isYt ? Icons.ondemand_video : (isWeb ? Icons.language : Icons.movie),
-                                color: isYt ? Colors.redAccent : (isWeb ? Colors.tealAccent : Colors.amberAccent),
-                                size: 18,
+                          color: Colors.black.withValues(alpha: 0.35),
+                          margin: const EdgeInsets.only(bottom: 8),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: launchSelectedMovie,
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Row(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      width: 54,
+                                      height: 74,
+                                      color: isYt
+                                          ? Colors.redAccent.withValues(alpha: 0.25)
+                                          : (isWeb ? Colors.teal.withValues(alpha: 0.25) : Colors.deepPurple.withValues(alpha: 0.3)),
+                                      child: posterUrl.isNotEmpty
+                                          ? Image.network(
+                                              posterUrl,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (_, _, _) => Icon(
+                                                isYt ? Icons.ondemand_video : (isWeb ? Icons.language : Icons.movie),
+                                                color: isYt ? Colors.redAccent : (isWeb ? Colors.tealAccent : Colors.amberAccent),
+                                                size: 26,
+                                              ),
+                                            )
+                                          : Icon(
+                                              isYt ? Icons.ondemand_video : (isWeb ? Icons.language : Icons.movie),
+                                              color: isYt ? Colors.redAccent : (isWeb ? Colors.tealAccent : Colors.amberAccent),
+                                              size: 26,
+                                            ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          movieTitle,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '${m['year'] ?? 'HD'} • ${m['category'] ?? 'Cinema'}',
+                                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isYt
+                                                ? Colors.redAccent.withValues(alpha: 0.25)
+                                                : Colors.deepPurpleAccent.withValues(alpha: 0.28),
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            m['badge']?.toString() ?? 'Playable',
+                                            style: const TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    ),
+                                    onPressed: launchSelectedMovie,
+                                    icon: const Icon(Icons.play_arrow, size: 16),
+                                    label: const Text('Play', style: TextStyle(fontSize: 12)),
+                                  ),
+                                ],
                               ),
-                            ),
-                            title: Text(
-                              m['title']?.toString() ?? 'Movie',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                            ),
-                            subtitle: Text('${m['year']} • ${m['category'] ?? ''} • ${m['badge']}', style: const TextStyle(fontSize: 11)),
-                            trailing: FilledButton(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _playCustomMediaOrWebsiteUrl(
-                                  app,
-                                  m['streamUrl']?.toString() ?? '',
-                                  title: m['title']?.toString() ?? 'Online Movie',
-                                );
-                              },
-                              child: const Text('Play'),
                             ),
                           ),
                         );
@@ -3783,7 +3850,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               label: const Text('Play Movie / Website URL in Room'),
               onPressed: () async {
                 final url = _movieUrlCtrl.text.trim().isEmpty
-                    ? 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4'
+                    ? 'https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4'
                     : _movieUrlCtrl.text.trim();
                 Navigator.pop(context);
                 await _playCustomMediaOrWebsiteUrl(app, url, title: 'Shared Movie / Website');

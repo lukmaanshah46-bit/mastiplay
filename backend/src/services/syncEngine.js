@@ -11,7 +11,7 @@ class SyncEngine {
   }
 
   createInitialMediaState({
-    mediaUrl = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+    mediaUrl = 'https://media.w3.org/2010/05/bunny/movie.mp4',
     title = 'MastiPlay Live Cinema',
     durationMs = 596000,
     maxQuality = '720p',

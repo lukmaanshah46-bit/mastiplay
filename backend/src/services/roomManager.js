@@ -21,8 +21,8 @@ class RoomManager {
       ownerId: 'user_host_riya',
       ownerName: 'Riya Verma',
       coverUrl: 'https://picsum.photos/seed/masti1/640/360',
-      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-      mediaTitle: 'Big Buck Bunny (720p ABR Demo)',
+      mediaUrl: 'https://media.w3.org/2010/05/bunny/movie.mp4',
+      mediaTitle: 'Big Buck Bunny (720p Full Film)',
       durationMs: 596000
     });
 
@@ -33,8 +33,8 @@ class RoomManager {
       ownerId: 'user_host_arjun',
       ownerName: 'Arjun Kapoor',
       coverUrl: 'https://picsum.photos/seed/masti2/640/360',
-      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
-      mediaTitle: 'Stadium Stream (720p -> 144p ABR)',
+      mediaUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      mediaTitle: 'Stadium & Action HD Stream (Adaptive ABR)',
       durationMs: 653000
     });
 
@@ -45,8 +45,8 @@ class RoomManager {
       ownerId: 'user_host_riya',
       ownerName: 'Riya Verma',
       coverUrl: 'https://picsum.photos/seed/masti3/640/360',
-      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-      mediaTitle: 'Live Concert Mix (720p ABR)',
+      mediaUrl: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
+      mediaTitle: 'Sintel Action & Live Concert Mix (HD)',
       durationMs: 15000
     });
 
@@ -57,8 +57,8 @@ class RoomManager {
       ownerId: 'user_host_arjun',
       ownerName: 'Arjun Kapoor',
       coverUrl: 'https://picsum.photos/seed/masti4/640/360',
-      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
-      mediaTitle: 'Comedy Premiere (720p -> 144p)',
+      mediaUrl: 'https://archive.org/download/charlie_chaplin_film_fest/charlie_chaplin_film_fest.mp4',
+      mediaTitle: 'Charlie Chaplin Classic Comedy Premiere',
       durationMs: 60000
     });
   }
