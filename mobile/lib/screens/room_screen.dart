@@ -1020,7 +1020,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       fit: BoxFit.cover,
                       colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
                     )
-                  : null),
+                  : (theme.wallpaperUrl.isNotEmpty
+                      ? DecorationImage(
+                          image: NetworkImage(theme.wallpaperUrl),
+                          fit: BoxFit.cover,
+                          colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
+                        )
+                      : null)),
         ),
         child: Stack(
             children: [
@@ -2780,35 +2786,35 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     required VoidCallback onPressed,
   }) {
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 2),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.08),
         shape: BoxShape.circle,
         border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
       child: IconButton(
-        padding: const EdgeInsets.all(6),
-        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
         tooltip: tooltip,
-        icon: Icon(icon, color: color, size: 19),
+        icon: Icon(icon, color: color, size: 18),
         onPressed: onPressed,
       ),
     );
   }
 
   Widget _buildBottomControlBar(AppState app, MastiTheme theme, MastiUser user) {
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
     return ClipRRect(
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
         child: Container(
-          padding: EdgeInsets.fromLTRB(6, 6, 6, 6 + MediaQuery.paddingOf(context).bottom),
+          padding: EdgeInsets.fromLTRB(10, 6, 10, 8 + bottomPad),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                Colors.white.withValues(alpha: 0.09),
-                Colors.black.withValues(alpha: 0.22),
+                Colors.white.withValues(alpha: 0.08),
+                Colors.black.withValues(alpha: 0.24),
               ],
             ),
             border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.16))),
@@ -2818,47 +2824,60 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             children: [
               if (_mentionUserName != null)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 4, left: 4),
-                  child: Row(
-                    children: [
-                      Chip(
-                        label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                        onDeleted: () => setState(() => _mentionUserName = null),
-                      ),
-                    ],
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Chip(
+                      label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      onDeleted: () => setState(() => _mentionUserName = null),
+                    ),
                   ),
                 ),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _chatCtrl,
-                      focusNode: _chatFocus,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendComment(app),
-                      decoration: InputDecoration(
-                        hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap name...',
-                        isDense: true,
-                        filled: true,
-                        fillColor: Colors.white.withValues(alpha: 0.08),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
-                        ),
-                        suffixIcon: IconButton(
-                          icon: const Icon(Icons.send_rounded, size: 17, color: Colors.white),
-                          onPressed: () => _sendComment(app),
+              // Row 1: Single clean full-width comment bar (never doubled or squeezed)
+              Container(
+                height: 38,
+                padding: const EdgeInsets.only(left: 12, right: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.09),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _chatCtrl,
+                        focusNode: _chatFocus,
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _sendComment(app),
+                        decoration: InputDecoration(
+                          hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap any name to @mention...',
+                          hintStyle: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                          isCollapsed: true,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
                         ),
                       ),
                     ),
-                  ),
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      tooltip: 'Send Comment',
+                      icon: Icon(Icons.send_rounded, size: 18, color: theme.accent),
+                      onPressed: () => _sendComment(app),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              // Row 2: All 8 transparent glass icons cleanly fitted across any screen width
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
                   _transparentCtrlIcon(
                     tooltip: 'Emoji Reactions',
                     icon: Icons.emoji_emotions_outlined,

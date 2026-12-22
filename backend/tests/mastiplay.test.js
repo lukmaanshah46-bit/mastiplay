@@ -415,6 +415,9 @@ test('Real-time User Portal: multi-device sync, numeric Masti ID lookup, shared 
 
     const cfgAfter = await fetch(`${baseUrl}/api/config`).then((r) => r.json());
     assert.equal(cfgAfter.themes.some((t) => t.name === 'Laptop Custom Neon'), true);
+    assert.equal(cfgAfter.themes.some((t) => t.id === 'city_skyline_lights' && t.wallpaperUrl.startsWith('https://')), true);
+    assert.equal(cfgAfter.themes.some((t) => t.id === 'starry_sky_galaxy' && t.wallpaperUrl.startsWith('https://')), true);
+    assert.equal(cfgAfter.themes.some((t) => t.id === 'mystic_forest_nature' && t.wallpaperUrl.startsWith('https://')), true);
 
     const gfRes = await fetch(`${baseUrl}/api/admin/gifts`, {
       method: 'POST',
@@ -469,12 +472,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     app1.services.roomManager._notifyChange();
     await new Promise((r) => setTimeout(r, 350));
 
-    const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6018&abi=armeabi-v7a`);
+    const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.17');
+    assert.equal(updJson.latestVersionName, '1.0.18');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.17'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.18'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }

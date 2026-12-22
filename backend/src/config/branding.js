@@ -25,6 +25,46 @@ const THEMES = [
     backgroundHex: '#090616',
     surfaceHex: '#17102C',
     accentHex: '#FFD54F',
+    wallpaperUrl: '',
+    isDark: true
+  },
+  {
+    id: 'city_skyline_lights',
+    name: 'Night City Lights',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#FF2E93',
+    secondaryHex: '#3A86FF',
+    backgroundHex: '#070B19',
+    surfaceHex: '#121933',
+    accentHex: '#00E5FF',
+    wallpaperUrl: 'https://images.unsplash.com/photo-1519501025264-65ba15a82390?w=1080&q=80',
+    isDark: true
+  },
+  {
+    id: 'starry_sky_galaxy',
+    name: 'Starry Night Sky',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#7C4DFF',
+    secondaryHex: '#00B0FF',
+    backgroundHex: '#06081A',
+    surfaceHex: '#111636',
+    accentHex: '#FFD54F',
+    wallpaperUrl: 'https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?w=1080&q=80',
+    isDark: true
+  },
+  {
+    id: 'mystic_forest_nature',
+    name: 'Emerald Forest',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#00C853',
+    secondaryHex: '#1DE9B6',
+    backgroundHex: '#05140D',
+    surfaceHex: '#0E291C',
+    accentHex: '#A7FFEB',
+    wallpaperUrl: 'https://images.unsplash.com/photo-1448375240586-882707db888b?w=1080&q=80',
     isDark: true
   },
   {
@@ -245,6 +285,7 @@ class BrandingStore {
       backgroundHex: hex(input.backgroundHex, '#0B0818'),
       surfaceHex: hex(input.surfaceHex, '#181330'),
       accentHex: hex(input.accentHex, '#FFD54F'),
+      wallpaperUrl: String(input.wallpaperUrl || '').trim(),
       isDark: true
     };
     const idx = this.themes.findIndex((t) => t.id === cleanId);

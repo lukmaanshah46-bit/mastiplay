@@ -10,6 +10,7 @@ class MastiTheme {
   final Color background;
   final Color surface;
   final Color accent;
+  final String wallpaperUrl;
   final bool isDark;
 
   const MastiTheme({
@@ -22,6 +23,7 @@ class MastiTheme {
     required this.background,
     required this.surface,
     required this.accent,
+    this.wallpaperUrl = '',
     required this.isDark,
   });
 
@@ -42,6 +44,7 @@ class MastiTheme {
       background: parseHex(json['backgroundHex'], const Color(0xFF0D0B1A)),
       surface: parseHex(json['surfaceHex'], const Color(0xFF18142E)),
       accent: parseHex(json['accentHex'], const Color(0xFF00E5FF)),
+      wallpaperUrl: json['wallpaperUrl']?.toString() ?? '',
       isDark: json['isDark'] != false,
     );
   }

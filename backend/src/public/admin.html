@@ -151,6 +151,13 @@
           </div>
           <label>Coin Price (0 = Free for All Users)</label>
           <input id="thPrice" type="number" value="0" />
+          <label>Scenic Photo Wallpaper URL (City / Sky / Forest)</label>
+          <input id="thWall" placeholder="https://images.unsplash.com/..." />
+          <div class="row3" style="margin-top:8px">
+            <button class="btn" type="button" onclick="presetWall('https://images.unsplash.com/photo-1519501025264-65ba15a82390?w=1080&q=80')">City</button>
+            <button class="btn" type="button" onclick="presetWall('https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?w=1080&q=80')">Sky</button>
+            <button class="btn" type="button" onclick="presetWall('https://images.unsplash.com/photo-1448375240586-882707db888b?w=1080&q=80')">Forest</button>
+          </div>
           <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="saveTheme()">Publish Custom Theme Live</button>
 
           <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
@@ -353,10 +360,10 @@
       document.getElementById('themesList').innerHTML = d.themes.map((t) => `
         <div class="item">
           <div style="display:flex;align-items:center;gap:10px">
-            <div class="swatch" style="background:linear-gradient(135deg,${t.primaryHex},${t.accentHex})"></div>
+            ${t.wallpaperUrl ? `<img src="${t.wallpaperUrl}" style="width:36px;height:36px;border-radius:9px;object-fit:cover;border:1px solid #fff4" />` : `<div class="swatch" style="background:linear-gradient(135deg,${t.primaryHex},${t.accentHex})"></div>`}
             <div>
               <strong>${t.name}</strong> <span class="badge">${t.isPaid ? t.priceCoins + ' Coins' : 'FREE'}</span>
-              <div style="font-size:11px;color:var(--muted)">ID: ${t.id} • ${t.primaryHex} / ${t.accentHex}</div>
+              <div style="font-size:11px;color:var(--muted)">ID: ${t.id} • ${t.primaryHex} / ${t.accentHex}${t.wallpaperUrl ? ' • Photo Theme' : ''}</div>
             </div>
           </div>
           <button class="btn btn-danger" onclick="delTheme('${t.id}')">Remove</button>
@@ -443,6 +450,10 @@
       }
     }
 
+    function presetWall(url) {
+      document.getElementById('thWall').value = url;
+    }
+
     async function saveTheme() {
       try {
         await api('/admin/themes', 'POST', {
@@ -452,7 +463,8 @@
           accentHex: document.getElementById('thAccent').value,
           backgroundHex: document.getElementById('thBg').value,
           surfaceHex: document.getElementById('thSurface').value,
-          priceCoins: Number(document.getElementById('thPrice').value || 0)
+          priceCoins: Number(document.getElementById('thPrice').value || 0),
+          wallpaperUrl: document.getElementById('thWall').value.trim()
         });
         toast('Custom Theme published live!');
         await loadOverview();

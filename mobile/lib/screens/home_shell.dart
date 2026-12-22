@@ -188,6 +188,13 @@ class _HomeShellState extends State<HomeShell> {
               theme.background,
             ],
           ),
+          image: theme.wallpaperUrl.isNotEmpty
+              ? DecorationImage(
+                  image: NetworkImage(theme.wallpaperUrl),
+                  fit: BoxFit.cover,
+                  colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.42), BlendMode.darken),
+                )
+              : null,
         ),
         child: Column(
         children: [
@@ -1803,12 +1810,20 @@ class _HomeShellState extends State<HomeShell> {
         const SizedBox(height: 8),
         ...app.themes.map((t) {
           final unlocked = !t.isPaid || user.unlockedThemes.contains(t.id);
-          return Card(
-            color: theme.surface,
+          return _glassPanel(
+            margin: const EdgeInsets.only(bottom: 8),
+            radius: 16,
+            borderColor: user.activeThemeId == t.id ? theme.accent.withValues(alpha: 0.7) : Colors.white.withValues(alpha: 0.16),
             child: ListTile(
-              leading: CircleAvatar(backgroundColor: t.primary),
-              title: Text(t.name, style: const TextStyle(color: Colors.white)),
-              subtitle: Text(t.isPaid ? '${t.priceCoins} coins (Paid)' : 'Free Theme', style: const TextStyle(color: Colors.white70)),
+              leading: CircleAvatar(
+                backgroundColor: t.primary,
+                backgroundImage: t.wallpaperUrl.isNotEmpty ? NetworkImage(t.wallpaperUrl) : null,
+              ),
+              title: Text(t.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                '${t.isPaid ? '${t.priceCoins} coins (Paid)' : 'Free Theme'}${t.wallpaperUrl.isNotEmpty ? ' • Scenic Photo' : ''}',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
               trailing: FilledButton(
                 onPressed: () async => _showSnack(await app.selectOrUnlockTheme(t)),
                 child: Text(user.activeThemeId == t.id ? 'Active' : (unlocked ? 'Apply' : 'Buy')),
