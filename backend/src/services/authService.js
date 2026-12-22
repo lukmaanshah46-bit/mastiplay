@@ -17,6 +17,7 @@ class AuthService {
     this.seedUser({
       id: 'user_host_riya',
       mastiId: 'MP-100101',
+      isDemo: true,
       role: 'owner',
       sellerBadgeId: 'OWN-001',
       sellerCoins: 0,
@@ -46,6 +47,7 @@ class AuthService {
     this.seedUser({
       id: 'user_host_arjun',
       mastiId: 'MP-100202',
+      isDemo: true,
       role: 'seller',
       sellerBadgeId: 'SL-100202',
       sellerCoins: 500000,
@@ -74,6 +76,52 @@ class AuthService {
     });
     this.followUser('user_host_riya', 'user_host_arjun');
     this.followUser('user_host_arjun', 'user_host_riya');
+    this._onChange = null;
+  }
+
+  setOnChange(cb) {
+    this._onChange = typeof cb === 'function' ? cb : null;
+  }
+
+  _notifyChange() {
+    if (this._onChange) this._onChange();
+  }
+
+  exportState() {
+    return {
+      users: Array.from(this.users.values()),
+      following: Array.from(this.followingMap.entries()).map(([k, v]) => [k, Array.from(v)]),
+      followers: Array.from(this.followersMap.entries()).map(([k, v]) => [k, Array.from(v)]),
+      coinLedger: this.coinLedger.slice(0, 200)
+    };
+  }
+
+  importState(state) {
+    if (!state || typeof state !== 'object') return;
+    if (Array.isArray(state.users)) {
+      for (const u of state.users) {
+        if (u && u.id) {
+          this.users.set(u.id, { ...u });
+        }
+      }
+    }
+    if (Array.isArray(state.following)) {
+      for (const [uid, targets] of state.following) {
+        if (uid && Array.isArray(targets)) {
+          this.followingMap.set(uid, new Set(targets));
+        }
+      }
+    }
+    if (Array.isArray(state.followers)) {
+      for (const [uid, targets] of state.followers) {
+        if (uid && Array.isArray(targets)) {
+          this.followersMap.set(uid, new Set(targets));
+        }
+      }
+    }
+    if (Array.isArray(state.coinLedger)) {
+      this.coinLedger = state.coinLedger.slice(0, 200);
+    }
   }
 
   computeLevel(points) {
@@ -185,15 +233,102 @@ class AuthService {
         unlockedThemes: ['neon_pulse', 'sunset_cinema'],
         activeFrameId: 'frame_starter_glow',
         frameLevels: { frame_starter_glow: 1 },
+        isDemo: false,
+        lastSeenAt: Date.now(),
         createdAt: Date.now()
       };
       this.users.set(user.id, user);
     } else if (cleanDeviceId && !user.deviceId) {
       user.deviceId = cleanDeviceId;
     }
+    user.lastSeenAt = Date.now();
+    this._notifyChange();
     const token = `mp_${uuidv4().replace(/-/g, '')}`;
     this.sessions.set(token, user.id);
     return { token, user };
+  }
+
+  upsertSyncedUser(profile = {}) {
+    const rawId = String(profile.id || '').trim();
+    const cleanDeviceId = profile.deviceId ? String(profile.deviceId).trim() : '';
+    const provider = String(profile.provider || 'sync').trim();
+    const rawMastiId = String(profile.mastiId || '').trim().toUpperCase();
+    const isGenericLocalId = !rawId || ['usr_local_otp', 'usr_gmail_local', 'usr_facebook_local', 'usr_guest'].includes(rawId);
+
+    let resolvedId = rawId;
+    if (isGenericLocalId) {
+      const seed = `${cleanDeviceId || 'dev'}::${provider}::${rawMastiId || profile.email || profile.phone || profile.displayName || 'user'}`;
+      resolvedId = `usr_${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 10)}`;
+    }
+
+    const email = profile.email ? String(profile.email).trim() : null;
+    const phone = profile.phone ? String(profile.phone).trim() : null;
+    let user = this.users.get(resolvedId) ||
+      (rawMastiId ? this.getUserByMastiId(rawMastiId) : null) ||
+      Array.from(this.users.values()).find((u) => (email && u.email === email) || (phone && u.phone === phone));
+
+    let safeName = String(profile.displayName || user?.displayName || 'MastiPlayer').trim().slice(0, 32) || 'MastiPlayer';
+    let safeAvatar = String(profile.avatarUrl || user?.avatarUrl || '').trim();
+    const nameSafety = checkContentSafety({ text: safeName, avatarUrl: safeAvatar });
+    if (!nameSafety.safe) {
+      safeName = user?.displayName || 'MastiPlayer';
+      safeAvatar = user?.avatarUrl || '';
+    }
+
+    if (!user) {
+      const mastiNum = crypto.randomInt(100000, 999999);
+      const cleanMasti = /^MP-[A-Z0-9]{4,10}$/.test(rawMastiId) ? rawMastiId : `MP-${mastiNum}`;
+      user = {
+        id: resolvedId,
+        mastiId: cleanMasti,
+        role: ['owner', 'seller'].includes(profile.role) ? profile.role : 'user',
+        sellerBadgeId: profile.sellerBadgeId || null,
+        sellerCoins: Number(profile.sellerCoins || 0),
+        deviceId: cleanDeviceId || null,
+        deviceModel: profile.deviceModel ? String(profile.deviceModel).trim().slice(0, 64) : null,
+        androidRelease: profile.androidRelease ? String(profile.androidRelease).trim().slice(0, 24) : null,
+        deviceAbi: profile.deviceAbi ? String(profile.deviceAbi).trim().slice(0, 24) : null,
+        provider,
+        providerId: `${provider}:${cleanDeviceId || resolvedId}`,
+        email,
+        phone,
+        passwordHash: this.hashPassword('123456'),
+        dob: String(profile.dob || '2000-01-01'),
+        gender: String(profile.gender || 'Other'),
+        displayName: safeName,
+        avatarUrl: safeAvatar || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(safeName)}`,
+        coins: Number.isFinite(Number(profile.coins)) ? Number(profile.coins) : 999000000000,
+        earnedCoins: Number(profile.earnedCoins || 0),
+        rechargePoints: Number(profile.rechargePoints || 0),
+        rechargeLevel: Number(profile.rechargeLevel || 1),
+        sendingPoints: Number(profile.sendingPoints || 0),
+        sendingLevel: Number(profile.sendingLevel || 1),
+        cpPartnerId: profile.cpPartnerId || null,
+        cpPartnerName: profile.cpPartnerName || null,
+        cpPoints: Number(profile.cpPoints || 0),
+        cpLevel: Number(profile.cpLevel || 0),
+        activeThemeId: String(profile.activeThemeId || 'neon_pulse'),
+        unlockedThemes: Array.isArray(profile.unlockedThemes) ? profile.unlockedThemes : ['neon_pulse', 'sunset_cinema'],
+        activeFrameId: String(profile.activeFrameId || 'frame_starter_glow'),
+        frameLevels: profile.frameLevels && typeof profile.frameLevels === 'object' ? profile.frameLevels : { frame_starter_glow: 1 },
+        isDemo: false,
+        lastSeenAt: Date.now(),
+        createdAt: Date.now()
+      };
+      this.users.set(user.id, user);
+    } else {
+      if (safeName && safeName !== 'MastiPlayer') user.displayName = safeName;
+      if (safeAvatar) user.avatarUrl = safeAvatar;
+      if (cleanDeviceId && !user.deviceId) user.deviceId = cleanDeviceId;
+      if (profile.deviceModel) user.deviceModel = String(profile.deviceModel).trim().slice(0, 64);
+      if (profile.androidRelease) user.androidRelease = String(profile.androidRelease).trim().slice(0, 24);
+      if (profile.deviceAbi) user.deviceAbi = String(profile.deviceAbi).trim().slice(0, 24);
+      if (profile.activeFrameId) user.activeFrameId = String(profile.activeFrameId);
+      if (profile.activeThemeId) user.activeThemeId = String(profile.activeThemeId);
+      user.lastSeenAt = Date.now();
+    }
+    this._notifyChange();
+    return user;
   }
 
   loginWithMastiId(mastiId, password) {
@@ -250,21 +385,38 @@ class AuthService {
 
   searchUsers(query) {
     const q = String(query || '').trim().toLowerCase();
+    const digitsOnly = q.replace(/[^a-z0-9]/g, '');
     if (!q) return [];
     return Array.from(this.users.values())
-      .filter((u) =>
-        String(u.mastiId || '').toLowerCase().includes(q) ||
-        String(u.id || '').toLowerCase().includes(q) ||
-        String(u.displayName || '').toLowerCase().includes(q) ||
-        String(u.phone || '').toLowerCase().includes(q)
-      )
-      .slice(0, 20)
+      .filter((u) => {
+        const mid = String(u.mastiId || '').toLowerCase();
+        const midNorm = mid.replace(/[^a-z0-9]/g, '');
+        return (
+          mid.includes(q) ||
+          (digitsOnly && midNorm.includes(digitsOnly)) ||
+          String(u.id || '').toLowerCase().includes(q) ||
+          String(u.displayName || '').toLowerCase().includes(q) ||
+          String(u.phone || '').toLowerCase().includes(q) ||
+          String(u.email || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const ao = this.isUserOnline(a.id) ? 1 : 0;
+        const bo = this.isUserOnline(b.id) ? 1 : 0;
+        if (ao !== bo) return bo - ao;
+        const ad = a.isDemo ? 1 : 0;
+        const bd = b.isDemo ? 1 : 0;
+        if (ad !== bd) return ad - bd;
+        return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+      })
+      .slice(0, 30)
       .map((u) => ({
         id: u.id,
         mastiId: u.mastiId,
         displayName: u.displayName,
         avatarUrl: u.avatarUrl || '',
         role: u.role || 'user',
+        isDemo: Boolean(u.isDemo),
         rechargeLevel: u.rechargeLevel || 1,
         sendingLevel: u.sendingLevel || 1,
         cpLevel: u.cpLevel || 1
@@ -303,7 +455,9 @@ class AuthService {
       followsMe,
       isFriend: iFollow && followsMe,
       isOnline,
-      liveBadge: isOnline ? 'LIVE' : 'OFFLINE'
+      liveBadge: isOnline ? 'LIVE' : 'OFFLINE',
+      isDemo: Boolean(user.isDemo),
+      lastSeenAt: user.lastSeenAt || user.createdAt || Date.now()
     };
   }
 
@@ -312,6 +466,8 @@ class AuthService {
     if (!this.onlineSockets.has(userId)) this.onlineSockets.set(userId, new Set());
     this.onlineSockets.get(userId).add(socketId);
     this.socketToUser.set(socketId, userId);
+    const u = this.users.get(userId);
+    if (u) u.lastSeenAt = Date.now();
   }
 
   markSocketOffline(socketId) {
@@ -336,6 +492,10 @@ class AuthService {
       .map((u) => this.summarizeUser(u, viewerId))
       .sort((a, b) => {
         if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+        if (a.isDemo !== b.isDemo) return a.isDemo ? 1 : -1;
+        if ((b.lastSeenAt || 0) !== (a.lastSeenAt || 0)) {
+          return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+        }
         return String(a.displayName).localeCompare(String(b.displayName));
       });
   }
@@ -349,6 +509,7 @@ class AuthService {
     }
     this._followingSet(userId).add(targetUserId);
     this._followersSet(targetUserId).add(userId);
+    this._notifyChange();
     return this.getSocialSummary(userId);
   }
 
@@ -356,6 +517,7 @@ class AuthService {
     if (!this.users.has(userId)) throw new Error('User not found');
     this._followingSet(userId).delete(targetUserId);
     this._followersSet(targetUserId).delete(userId);
+    this._notifyChange();
     return this.getSocialSummary(userId);
   }
 
@@ -523,6 +685,56 @@ class AuthService {
   getUserByToken(token) {
     const userId = this.sessions.get(token);
     return userId ? this.users.get(userId) || null : null;
+  }
+
+  getDeviceDirectorySummary() {
+    const devicesMap = new Map();
+    for (const u of this.users.values()) {
+      const did = u.deviceId || 'unknown_device';
+      if (!devicesMap.has(did)) {
+        devicesMap.set(did, {
+          deviceId: did,
+          deviceModel: u.deviceModel || (u.isDemo ? 'Server Demo Host' : 'Android Device'),
+          androidRelease: u.androidRelease || '',
+          abi: u.deviceAbi || '',
+          isDemo: Boolean(u.isDemo),
+          maxIdsPerDevice: 4,
+          accountCount: 0,
+          onlineCount: 0,
+          accounts: []
+        });
+      }
+      const entry = devicesMap.get(did);
+      if (u.deviceModel && entry.deviceModel === 'Android Device') {
+        entry.deviceModel = u.deviceModel;
+      }
+      if (u.androidRelease && !entry.androidRelease) entry.androidRelease = u.androidRelease;
+      if (u.deviceAbi && !entry.abi) entry.abi = u.deviceAbi;
+      const online = this.isUserOnline(u.id);
+      entry.accountCount += 1;
+      if (online) entry.onlineCount += 1;
+      entry.accounts.push({
+        id: u.id,
+        mastiId: u.mastiId,
+        displayName: u.displayName,
+        provider: u.provider || 'sync',
+        isOnline: online,
+        isDemo: Boolean(u.isDemo),
+        lastSeenAt: u.lastSeenAt || u.createdAt || Date.now()
+      });
+    }
+    const devices = Array.from(devicesMap.values()).sort((a, b) => {
+      if (a.isDemo !== b.isDemo) return a.isDemo ? 1 : -1;
+      if (a.onlineCount !== b.onlineCount) return b.onlineCount - a.onlineCount;
+      return b.accountCount - a.accountCount;
+    });
+    return {
+      totalDevices: devices.length,
+      realDevices: devices.filter((d) => !d.isDemo).length,
+      totalUsers: this.users.size,
+      maxIdsPerDevice: 4,
+      devices
+    };
   }
 }
 

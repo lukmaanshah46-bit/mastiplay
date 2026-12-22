@@ -1,9 +1,11 @@
 const http = require('http');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { Server } = require('socket.io');
 
 const { BrandingStore } = require('./config/branding');
+const { PersistenceStore } = require('./services/persistenceStore');
 const { AuthService } = require('./services/authService');
 const { SyncEngine } = require('./services/syncEngine');
 const { RoomManager } = require('./services/roomManager');
@@ -27,6 +29,16 @@ function createMastiPlayApp(options = {}) {
   });
 
   const brandingStore = new BrandingStore();
+  const isTestEnv = process.env.NODE_ENV === 'test' || process.argv.some((a) => a.includes('.test.js'));
+  const defaultStorePath = path.resolve(__dirname, '../../data/mastiplay-store.json');
+  const storePath =
+    options.persistencePath !== undefined
+      ? options.persistencePath
+      : options.disablePersistence || isTestEnv
+        ? null
+        : defaultStorePath;
+  const persistence = new PersistenceStore(storePath);
+
   const authService = new AuthService();
   const syncEngine = new SyncEngine({ driftToleranceMs: options.driftToleranceMs || 650 });
   const roomManager = new RoomManager(syncEngine, authService);
@@ -36,6 +48,22 @@ function createMastiPlayApp(options = {}) {
   const inboxService = new InboxService();
   const assistantService = new AssistantService();
   const videoCatalogService = new VideoCatalogService();
+
+  const saved = persistence.load();
+  if (saved) {
+    authService.importState(saved.auth);
+    roomManager.importState(saved.rooms);
+    inboxService.importState(saved.inbox);
+  }
+  const persistAll = () =>
+    persistence.scheduleSave(() => ({
+      auth: authService.exportState(),
+      rooms: roomManager.exportState(),
+      inbox: inboxService.exportState()
+    }));
+  authService.setOnChange(persistAll);
+  roomManager.setOnChange(persistAll);
+  inboxService.setOnChange(persistAll);
 
   app.use(
     '/api',

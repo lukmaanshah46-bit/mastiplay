@@ -16,6 +16,18 @@ const VOICE_CHANGERS = [
 
 const THEMES = [
   {
+    id: 'new_year_2027',
+    name: 'New Year 2027 Gala',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#FF2E93',
+    secondaryHex: '#FFB300',
+    backgroundHex: '#090616',
+    surfaceHex: '#17102C',
+    accentHex: '#FFD54F',
+    isDark: true
+  },
+  {
     id: 'neon_pulse',
     name: 'Neon Pulse',
     isPaid: false,
@@ -100,6 +112,17 @@ const DP_FRAMES = [
     priceCoins: 600
   },
   {
+    id: 'frame_new_year_2027',
+    name: '2027 Fireworks Crown',
+    format: 'gif',
+    assetUrl: '/assets/frames/new_year_2027.gif',
+    previewColor: '#FFD54F',
+    level: 1,
+    maxLevel: 5,
+    upgradeCostCoins: 150,
+    priceCoins: 0
+  },
+  {
     id: 'frame_royal_diamond',
     name: 'Diamond Aura',
     format: 'gif',
@@ -132,6 +155,12 @@ class BrandingStore {
   getConfig() {
     return {
       branding: { ...this.branding },
+      launchInfo: {
+        targetYear: 2027,
+        launchAtIso: '2027-01-01T00:00:00Z',
+        title: 'MastiPlay Jan 1 Grand Launch',
+        countdownEnabled: true
+      },
       themes: THEMES,
       dpFrames: DP_FRAMES,
       abrProfiles: ABR_PROFILES,

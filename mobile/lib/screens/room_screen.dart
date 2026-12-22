@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -117,6 +118,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   static const List<int> _seatPresets = [2, 5, 10, 15, 20];
   static const List<String> _quickEmojis = ['❤️', '😂', '🔥', '👏', '🥳', '😍', '🏏', '👑'];
   static const List<Map<String, String>> _live3dEmojis = [
+    {'id': 'new_year_2027', 'icon': '🎆', 'label': 'Happy 2027', 'desc': '3D Fireworks'},
     {'id': 'left_right_kiss', 'icon': '💑', 'label': 'Couple Kiss', 'desc': 'Left ↔ Right'},
     {'id': 'left_kiss', 'icon': '💋', 'label': 'Left Kiss', 'desc': 'Slides Right'},
     {'id': 'right_kiss', 'icon': '😘', 'label': 'Right Kiss', 'desc': 'Slides Left'},
@@ -304,6 +306,24 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       },
     );
 
+      unawaited(_rt.emitWithAck('user:online', {
+        'userId': user.id,
+        'mastiId': user.mastiId,
+        'displayName': user.displayName,
+        'avatarUrl': user.avatarUrl,
+        'userProfile': {
+          'id': user.id,
+          'mastiId': user.mastiId,
+          'displayName': user.displayName,
+          'provider': user.provider,
+          'email': user.email,
+          'phone': user.phone,
+          'avatarUrl': user.avatarUrl,
+          'activeFrameId': user.activeFrameId,
+          'activeThemeId': user.activeThemeId,
+          'deviceId': app.deviceId,
+        },
+      }));
       final joinAck = await _rt.emitWithAck('room:join', {
         'roomId': widget.roomSummary.id,
         'userId': user.id,
@@ -839,9 +859,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       appBar: _isFullscreen
           ? null
           : AppBar(
-              toolbarHeight: 46,
+              toolbarHeight: 50,
               automaticallyImplyLeading: false,
-              backgroundColor: theme.surface.withValues(alpha: 0.88),
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              flexibleSpace: ClipRect(
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.white.withValues(alpha: 0.14),
+                          theme.surface.withValues(alpha: 0.45),
+                        ],
+                      ),
+                      border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.18))),
+                    ),
+                  ),
+                ),
+              ),
               title: Row(
                 children: [
                   CircleAvatar(
@@ -868,6 +905,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     context,
                     onPlayTrack: (tr) => _playAudioTrack(app, tr, playlist: [tr], index: 0),
                   ),
+                ),
+                IconButton(
+                  tooltip: 'Invite Online Users to This Room',
+                  icon: const Icon(Icons.person_add_alt_1_rounded, color: Colors.greenAccent, size: 20),
+                  onPressed: () => _openInvitePeopleSheet(app),
                 ),
                 IconButton(
                   tooltip: 'Room Visitors (${_visitors.length})',
@@ -3428,15 +3470,24 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 itemCount: app.gifts.length,
                 itemBuilder: (_, i) {
                   final g = app.gifts[i];
+                  final nyEmoji = g.icon == 'sparkler'
+                      ? '✨'
+                      : (g.icon == 'popper'
+                          ? '🎉'
+                          : (g.icon == 'champagne'
+                              ? '🥂'
+                              : (g.icon == 'fireworks' ? '🎆' : (g.id.startsWith('gift_ny_') ? '👑' : null))));
                   return ListTile(
                     dense: true,
-                    leading: Icon(
-                      g.icon == 'heart' || g.icon == 'couple'
-                          ? Icons.favorite
-                          : (g.isLucky ? Icons.auto_awesome : Icons.card_giftcard),
-                      color: g.isLucky ? Colors.amber : Colors.pinkAccent,
-                    ),
-                    title: Text(g.name),
+                    leading: nyEmoji != null
+                        ? Text(nyEmoji, style: const TextStyle(fontSize: 24))
+                        : Icon(
+                            g.icon == 'heart' || g.icon == 'couple'
+                                ? Icons.favorite
+                                : (g.isLucky ? Icons.auto_awesome : Icons.card_giftcard),
+                            color: g.isLucky ? Colors.amber : Colors.pinkAccent,
+                          ),
+                    title: Text(g.id.startsWith('gift_ny_') ? '${g.name} • 2027' : g.name),
                     subtitle: Text('${g.coinCost} coins ${g.isLucky ? "• Lucky 50x Jackpot" : ""}'),
                     trailing: FilledButton(
                       onPressed: () async {
@@ -4373,6 +4424,87 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       ),
     );
   }
+
+  void _openInvitePeopleSheet(AppState app) {
+    app.refreshLiveUsers();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: app.activeTheme.surface.withValues(alpha: 0.92),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final users = app.liveUsers.where((u) => u['id']?.toString() != app.user?.id).toList();
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.65,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Invite Real Users to Room', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Colors.white70),
+                        onPressed: () async {
+                          await app.refreshLiveUsers();
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  Text('Room: $_roomTitle', style: TextStyle(color: app.activeTheme.accent, fontSize: 12)),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: users.isEmpty
+                        ? const Center(child: Text('No other users found yet. Share your Masti ID!', style: TextStyle(color: Colors.white70)))
+                        : ListView.builder(
+                            itemCount: users.length,
+                            itemBuilder: (_, idx) {
+                              final u = users[idx];
+                              final online = u['isOnline'] == true;
+                              final name = u['displayName']?.toString() ?? 'User';
+                              final mid = u['mastiId']?.toString() ?? '';
+                              return ListTile(
+                                dense: true,
+                                leading: CircleAvatar(
+                                  backgroundColor: online ? Colors.green : Colors.white24,
+                                  child: Text(name.characters.first.toUpperCase(), style: const TextStyle(color: Colors.white)),
+                                ),
+                                title: Text('$name ($mid)', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                subtitle: Text(online ? 'LIVE NOW • Ready to join' : 'Offline • Invite queued',
+                                    style: TextStyle(color: online ? Colors.greenAccent : Colors.white54, fontSize: 11)),
+                                trailing: FilledButton.tonal(
+                                  onPressed: () async {
+                                    final res = await app.inviteUserToRoom(
+                                      targetUserId: u['id']?.toString() ?? '',
+                                      roomId: widget.roomSummary.id,
+                                      roomTitle: _roomTitle,
+                                    );
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(res['deliveredOnline'] == true
+                                            ? 'Live room invite sent to $name!'
+                                            : 'Invite queued for $name.'),
+                                      ),
+                                    );
+                                  },
+                                  child: const Text('Invite'),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _LiveMicBars extends StatelessWidget {
@@ -4618,6 +4750,7 @@ class _Live3DEmojiOverlay extends StatelessWidget {
           );
         } else {
           final Map<String, Map<String, dynamic>> meta = {
+            'new_year_2027': {'icon': '🎆', 'label': 'Happy New Year 2027!', 'colors': [Color(0xFFFFD54F), Color(0xFFFF2E93)]},
             'good_morning': {'icon': '🌅', 'label': 'Good Morning!', 'colors': [Colors.amber, Colors.deepOrange]},
             'good_night': {'icon': '🌙', 'label': 'Good Night ✨', 'colors': [Colors.indigoAccent, Colors.deepPurple]},
             'hi': {'icon': '👋', 'label': 'Hi Everyone!', 'colors': [Colors.cyanAccent, Colors.blue]},

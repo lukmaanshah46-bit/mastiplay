@@ -364,3 +364,104 @@ test('Separate Online Movies Search & Live TV Mode (Free + VIP) endpoints work c
     await new Promise((res) => server.close(res));
   }
 });
+
+test('Real-time User Portal: multi-device sync, numeric Masti ID lookup, shared canonical room & invite', async () => {
+  const { server, baseUrl } = await startServer();
+  const s1 = Client(baseUrl);
+  const s2 = Client(baseUrl);
+  try {
+    // Two different devices that both fell back to generic usr_local_otp get distinct persistent IDs
+    const syncA = await fetch(`${baseUrl}/api/users/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'usr_local_otp', deviceId: 'dev_vivo_v50', displayName: 'Lukman Vivo' })
+    }).then((r) => r.json());
+    const syncB = await fetch(`${baseUrl}/api/users/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'usr_local_otp', deviceId: 'dev_realme_1', displayName: 'Zaid Realme' })
+    }).then((r) => r.json());
+
+    assert.equal(syncA.ok, true);
+    assert.equal(syncB.ok, true);
+    assert.notEqual(syncA.user.id, syncB.user.id);
+    assert.ok(syncB.personalRoom.id.startsWith('room_u_'));
+
+    // Connect both users over Socket.IO and verify live presence + shared room join + invite
+    const onlineA = await new Promise((resolve) => s1.emit('user:online', { userId: syncA.user.id }, resolve));
+    const onlineB = await new Promise((resolve) => s2.emit('user:online', { userId: syncB.user.id }, resolve));
+    assert.equal(onlineA.ok, true);
+    assert.equal(onlineB.ok, true);
+
+    // Search User B by numeric digits of their Masti ID (without MP- prefix)
+    const digitsB = syncB.user.mastiId.replace('MP-', '');
+    const searchRes = await fetch(`${baseUrl}/api/users/search?q=${digitsB}&viewerId=${syncA.user.id}`).then((r) => r.json());
+    assert.equal(searchRes.users.some((u) => u.id === syncB.user.id && u.isOnline === true), true);
+
+    const devSum = await fetch(`${baseUrl}/api/devices/summary`).then((r) => r.json());
+    assert.equal(devSum.realDevices >= 2, true);
+    assert.equal(devSum.devices.some((d) => d.deviceId === 'dev_realme_1' && d.accountCount === 1), true);
+
+    // User A sends real-time portal invite to User B
+    const invitePromise = new Promise((resolve) => s2.once('portal:room_invite', resolve));
+    const invAck = await new Promise((resolve) =>
+      s1.emit('portal:invite_to_room', { targetUserId: syncB.user.id, roomId: syncA.personalRoom.id }, resolve)
+    );
+    assert.equal(invAck.ok, true);
+    assert.equal(invAck.deliveredOnline, true);
+    const receivedInvite = await invitePromise;
+    assert.equal(receivedInvite.roomId, syncA.personalRoom.id);
+
+    // Both users join User A's canonical room and communicate
+    await new Promise((resolve) => s1.emit('room:join', { roomId: syncA.personalRoom.id, userId: syncA.user.id }, resolve));
+    const joinB = await new Promise((resolve) =>
+      s2.emit('room:join', { roomId: syncA.personalRoom.id, userId: syncB.user.id }, resolve)
+    );
+    assert.equal(joinB.ok, true);
+    assert.equal(joinB.room.viewerCount, 2);
+  } finally {
+    s1.disconnect();
+    s2.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('PersistenceStore retains registered users & rooms across server restarts and OTA has anti-cache headers', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const tmpFile = path.join(os.tmpdir(), `mastiplay-test-${Date.now()}.json`);
+
+  const app1 = await startServer({ persistencePath: tmpFile });
+  let savedUser;
+  try {
+    const res = await fetch(`${app1.baseUrl}/api/users/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'dev_persist_1', displayName: 'Realme Persistent' })
+    }).then((r) => r.json());
+    savedUser = res.user;
+    // Force immediate flush for deterministic test
+    app1.services.roomManager._notifyChange();
+    await new Promise((r) => setTimeout(r, 350));
+
+    const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=7017&abi=armeabi-v7a`);
+    assert.match(updResp.headers.get('cache-control') || '', /no-store/);
+    const updJson = await updResp.json();
+    assert.equal(updJson.latestVersionName, '1.0.16');
+    assert.equal(updJson.updateAvailable, true);
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.16'));
+  } finally {
+    await new Promise((res) => app1.server.close(res));
+  }
+
+  // Restart fresh instance with same persistencePath
+  const app2 = await startServer({ persistencePath: tmpFile });
+  try {
+    const live = await fetch(`${app2.baseUrl}/api/users/live`).then((r) => r.json());
+    assert.equal(live.users.some((u) => u.id === savedUser.id && u.mastiId === savedUser.mastiId), true);
+  } finally {
+    await new Promise((res) => app2.server.close(res));
+    try { fs.unlinkSync(tmpFile); } catch (_) {}
+  }
+});

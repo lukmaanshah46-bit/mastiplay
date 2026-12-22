@@ -42,6 +42,55 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PICK_IMAGE = 9103
     }
 
+    private fun collectDeviceBuildInfo(): Map<String, Any> {
+        val supportedAbis = Build.SUPPORTED_ABIS.toList()
+        val abi = supportedAbis.firstOrNull() ?: "arm64-v8a"
+        val is64Bit = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            android.os.Process.is64Bit()
+        } else {
+            abi.contains("64")
+        }
+        var vCode = 7018L
+        var vName = "1.0.16"
+        try {
+            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+            vName = pInfo.versionName ?: vName
+        } catch (_: Throwable) {}
+
+        val mfg = (Build.MANUFACTURER ?: "").trim()
+        val brand = (Build.BRAND ?: "").trim()
+        val model = (Build.MODEL ?: "").trim()
+        val combinedOem = "$mfg $brand".lowercase()
+        val isOemStrict = Regex("(realme|oppo|vivo|xiaomi|redmi|poco|oneplus|itel|tecno|infinix)").containsMatchIn(combinedOem)
+        val profile = when {
+            abi.contains("x86", ignoreCase = true) -> "emulator_x86_64"
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> "legacy_android_${Build.VERSION.RELEASE}_compat"
+            isOemStrict -> "oem_${brand.lowercase()}_tuned"
+            else -> "standard_android_${Build.VERSION.RELEASE}"
+        }
+        return mapOf(
+            "abi" to abi,
+            "supportedAbis" to supportedAbis,
+            "is64Bit" to is64Bit,
+            "versionCode" to vCode,
+            "versionName" to vName,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "release" to (Build.VERSION.RELEASE ?: ""),
+            "manufacturer" to mfg,
+            "brand" to brand,
+            "model" to model,
+            "isLegacyAndroid" to (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P),
+            "isOemCompat" to isOemStrict,
+            "profile" to profile
+        )
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         audioEngine = MastiAudioEngine(applicationContext)
@@ -91,19 +140,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "audio.status" -> result.success(audioEngine.statusSnapshot())
                     "device.buildInfo" -> {
-                        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-                        val vCode = try {
-                            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
-                            } else {
-                                @Suppress("DEPRECATION")
-                                packageManager.getPackageInfo(packageName, 0)
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
-                        } catch (_: Throwable) {
-                            7006L
-                        }
-                        result.success(mapOf("abi" to abi, "versionCode" to vCode))
+                        result.success(collectDeviceBuildInfo())
+                    }
+                    "device.autoConfigure" -> {
+                        val info = collectDeviceBuildInfo()
+                        try {
+                            audioEngine.configureVoiceSession(true)
+                        } catch (_: Throwable) {}
+                        result.success(info + mapOf("ok" to true, "autoConfigured" to true))
                     }
                     "apk.canInstall" -> result.success(apkInstaller.canRequestPackageInstalls())
                     "apk.openPermissionSettings" -> {

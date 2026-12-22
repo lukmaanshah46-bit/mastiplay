@@ -18,21 +18,25 @@ class ApiClient {
 
   String get socketOrigin => baseUrl.replaceFirst(RegExp(r'/api/?$'), '');
 
-  Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 15)}) async {
+  Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 20)}) async {
     final res = await http
         .get(Uri.parse('$baseUrl$path'))
         .timeout(timeout);
     return _decode(res);
   }
 
-  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 28),
+  }) async {
     final res = await http
         .post(
           Uri.parse('$baseUrl$path'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode(body),
         )
-        .timeout(const Duration(seconds: 15));
+        .timeout(timeout);
     return _decode(res);
   }
 

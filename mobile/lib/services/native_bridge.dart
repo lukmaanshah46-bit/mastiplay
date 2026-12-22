@@ -17,12 +17,26 @@ class NativeBridge {
   bool get isAndroidNative => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   Future<Map<String, dynamic>> getDeviceBuildInfo() async {
-    if (!isAndroidNative) return {'abi': 'arm64-v8a', 'versionCode': 7006};
+    if (!isAndroidNative) {
+      return {'abi': 'arm64-v8a', 'versionCode': 7018, 'versionName': '1.0.16'};
+    }
     try {
       final res = await _channel.invokeMethod('device.buildInfo');
       return Map<String, dynamic>.from(res as Map);
     } catch (_) {
-      return {'abi': 'arm64-v8a', 'versionCode': 7006};
+      return {'abi': 'arm64-v8a', 'versionCode': 7018, 'versionName': '1.0.16'};
+    }
+  }
+
+  Future<Map<String, dynamic>> autoConfigureDevice() async {
+    if (!isAndroidNative) {
+      return {'ok': true, 'abi': 'arm64-v8a', 'profile': 'web_desktop', 'autoConfigured': true};
+    }
+    try {
+      final res = await _channel.invokeMethod('device.autoConfigure');
+      return Map<String, dynamic>.from(res as Map);
+    } catch (_) {
+      return await getDeviceBuildInfo();
     }
   }
 

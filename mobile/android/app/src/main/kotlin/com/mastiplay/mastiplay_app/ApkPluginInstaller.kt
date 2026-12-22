@@ -49,8 +49,11 @@ class ApkPluginInstaller(private val context: Context) {
                 val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 45000
                     readTimeout = 120000
+                    useCaches = false
                     instanceFollowRedirects = true
                     setRequestProperty("Accept-Encoding", "identity")
+                    setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                    setRequestProperty("Pragma", "no-cache")
                     connect()
                 }
                 if (conn.responseCode >= 400) {
@@ -96,6 +99,12 @@ class ApkPluginInstaller(private val context: Context) {
                     onDone(mapOf("ok" to false, "error" to "Downloaded file is corrupted or blocked by network. Please retry."))
                     return@execute
                 }
+                val downloadedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkgInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo.versionCode.toLong()
+                }
                 if (dest.exists()) dest.delete()
                 if (!tmp.renameTo(dest)) {
                     tmp.copyTo(dest, overwrite = true)
@@ -106,7 +115,8 @@ class ApkPluginInstaller(private val context: Context) {
                         "ok" to true,
                         "downloadedPath" to dest.absolutePath,
                         "sizeBytes" to dest.length(),
-                        "versionName" to (pkgInfo.versionName ?: "")
+                        "versionName" to (pkgInfo.versionName ?: ""),
+                        "versionCode" to downloadedCode
                     )
                 )
             } catch (e: Throwable) {
@@ -263,17 +273,40 @@ class ApkPluginInstaller(private val context: Context) {
         }
 
         val meta = readApkMetadata(apkFilePath)
-        // Use FileProvider Intent so Android's interactive Package Installer UI always pops up cleanly
-        // across BlueStacks & Android 7-16 devices, with Session fallback.
+        // Ensure a mirror in externalFilesDir/apks exists for strict ColorOS 6 / Realme / MIUI Android 7-9 installers
+        val installTarget = prepareAccessibleApkCopy(apkFile)
         return try {
-            val intentRes = installViaIntent(apkFile)
+            val intentRes = installViaIntent(installTarget)
             intentRes + meta
         } catch (_: Throwable) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                installViaSession(apkFile) + meta
-            } else {
-                mapOf("ok" to false, "error" to "Unable to launch package installer")
+            try {
+                installViaIntent(apkFile) + meta
+            } catch (_: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    installViaSession(installTarget) + meta
+                } else {
+                    mapOf("ok" to false, "error" to "Unable to launch package installer")
+                }
             }
+        }
+    }
+
+    private fun prepareAccessibleApkCopy(apkFile: File): File {
+        return try {
+            val extDir = context.getExternalFilesDir("apks")
+            if (extDir != null) {
+                extDir.mkdirs()
+                val extCopy = File(extDir, apkFile.name)
+                if (extCopy.absolutePath != apkFile.absolutePath) {
+                    apkFile.copyTo(extCopy, overwrite = true)
+                }
+                if (extCopy.exists() && extCopy.length() == apkFile.length()) {
+                    return extCopy
+                }
+            }
+            apkFile
+        } catch (_: Throwable) {
+            apkFile
         }
     }
 
@@ -310,6 +343,22 @@ class ApkPluginInstaller(private val context: Context) {
             "${context.packageName}.fileprovider",
             apkFile
         )
+        // On Android 7-9 (ColorOS 6 / Realme 1, MIUI, etc.) ACTION_INSTALL_PACKAGE is the primary OEM installer action
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            try {
+                @Suppress("DEPRECATION")
+                val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, context.packageName)
+                }
+                context.startActivity(legacyIntent)
+                return mapOf("ok" to true, "mode" to "ActionInstallPackageLegacy")
+            } catch (_: Throwable) {
+                // Fall through to ACTION_VIEW below
+            }
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)

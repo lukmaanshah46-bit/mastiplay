@@ -3,6 +3,11 @@ const { v4: uuidv4 } = require('uuid');
 const { THEMES, DP_FRAMES } = require('../config/branding');
 
 const GIFT_CATALOG = [
+  { id: 'gift_ny_sparkler', name: '2027 Gold Sparkler', coinCost: 30, isLucky: false, icon: 'sparkler' },
+  { id: 'gift_ny_popper', name: 'New Year Party Popper', coinCost: 75, isLucky: true, icon: 'popper' },
+  { id: 'gift_ny_champagne', name: 'Midnight Celebration', coinCost: 150, isLucky: true, icon: 'champagne' },
+  { id: 'gift_ny_fireworks', name: '2027 Grand Fireworks', coinCost: 500, isLucky: true, icon: 'fireworks' },
+  { id: 'gift_ny_launch_trophy', name: 'Jan 1 Launch Crown', coinCost: 1200, isLucky: true, icon: 'crown' },
   { id: 'gift_heart', name: 'Glowing Heart', coinCost: 10, isLucky: false, icon: 'heart' },
   { id: 'gift_flower', name: 'Rose Bouquet', coinCost: 25, isLucky: false, icon: 'flower' },
   { id: 'gift_couple', name: 'Couple Love', coinCost: 99, isLucky: false, icon: 'couple' },

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -22,6 +23,7 @@ class _HomeShellState extends State<HomeShell> {
   final Set<int> _visitedTabs = {0}; // 0: Home, 1: Discover, 2: My Room, 3: Gaming, 4: Me
   String _discoverSearch = '';
   String _discoverCategory = 'All';
+  String _portalPeopleFilter = 'all'; // all | online | real
   String _appSearchQuery = '';
   String _gameResultText = 'Pick Greedy Gaming or Cricket to play and earn coins!';
   String _selectedGreedyItem = 'tomato';
@@ -31,17 +33,24 @@ class _HomeShellState extends State<HomeShell> {
   String? _promptedUpdateVersion;
   List<Map<String, dynamic>> _searchedUsers = [];
   bool _searchingUsers = false;
+  Timer? _nyCountdownTimer;
+  Duration _nyRemaining = DateTime(2027, 1, 1).difference(DateTime.now());
 
   @override
   void initState() {
     super.initState();
+    _nyCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final diff = DateTime(2027, 1, 1).difference(DateTime.now());
+      setState(() => _nyRemaining = diff.isNegative ? Duration.zero : diff);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final app = context.read<AppState>();
       final upd = await app.checkForAppUpdate();
       if (!mounted) return;
       if (upd != null && upd['updateAvailable'] == true) {
-        final v = upd['latestVersionName']?.toString() ?? '1.0.9';
+        final v = upd['latestVersionName']?.toString() ?? '1.0.16';
         if (_promptedUpdateVersion != v) {
           _promptedUpdateVersion = v;
           _showUpdateDialog(app, upd);
@@ -53,6 +62,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    _nyCountdownTimer?.cancel();
     _brandNameCtrl.dispose();
     super.dispose();
   }
@@ -66,65 +76,172 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       backgroundColor: theme.background,
       appBar: AppBar(
-        toolbarHeight: 50,
-        backgroundColor: theme.surface,
+        toolbarHeight: 54,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        flexibleSpace: ClipRect(
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.14),
+                    theme.surface.withValues(alpha: 0.55),
+                  ],
+                ),
+                border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.16))),
+              ),
+            ),
+          ),
+        ),
         title: Row(
           children: [
-            CircleAvatar(
-              radius: 15,
-              backgroundColor: theme.primary,
-              child: const Icon(Icons.tv, color: Colors.white, size: 17),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [theme.primary, theme.accent]),
+                borderRadius: BorderRadius.circular(11),
+                boxShadow: [BoxShadow(color: theme.primary.withValues(alpha: 0.35), blurRadius: 8)],
+              ),
+              child: const Icon(Icons.live_tv_rounded, color: Colors.white, size: 19),
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                app.appName,
-                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 17),
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    app.appName,
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 16.5),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    '🎆 New Year 2027 Edition • v${app.deviceProfile['versionName'] ?? '1.0.16'} • ${app.onlineUsersCount} Online',
+                    style: const TextStyle(color: Color(0xFFFFD54F), fontSize: 10, fontWeight: FontWeight.w600),
+                  ),
+                ],
               ),
             ),
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Masti AI Framework (Search, Tasks, Memory & Device)',
-            icon: Badge(
-              isLabelVisible: app.aiPendingTasksCount > 0,
-              label: Text('${app.aiPendingTasksCount}', style: const TextStyle(fontSize: 9)),
-              child: Icon(Icons.auto_awesome, color: theme.accent, size: 21),
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 8),
+            decoration: BoxDecoration(
+              color: theme.accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.accent.withValues(alpha: 0.32)),
             ),
-            onPressed: () => showMastiAiSheet(
-              context,
-              onJoinRoom: (roomId) async {
-                final match = app.rooms.where((r) => r.id == roomId).toList();
-                if (match.isNotEmpty && mounted) {
-                  await Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: match.first)),
-                  );
-                }
-              },
+            child: IconButton(
+              tooltip: 'Masti AI Framework (Search, Tasks, Memory & Device)',
+              icon: Badge(
+                isLabelVisible: app.aiPendingTasksCount > 0,
+                label: Text('${app.aiPendingTasksCount}', style: const TextStyle(fontSize: 9)),
+                child: Icon(Icons.auto_awesome_rounded, color: theme.accent, size: 20),
+              ),
+              onPressed: () => showMastiAiSheet(
+                context,
+                onJoinRoom: (roomId) async {
+                  final match = app.rooms.where((r) => r.id == roomId).toList();
+                  if (match.isNotEmpty && mounted) {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: match.first)),
+                    );
+                  }
+                },
+              ),
             ),
           ),
+          const SizedBox(width: 6),
           Container(
-            margin: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            margin: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
             decoration: BoxDecoration(
-              color: theme.primary.withValues(alpha: 0.2),
+              color: theme.primary.withValues(alpha: 0.18),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: theme.accent),
+              border: Border.all(color: theme.accent.withValues(alpha: 0.7)),
             ),
             child: Row(
               children: [
-                Icon(Icons.monetization_on, size: 16, color: theme.accent),
+                Icon(Icons.monetization_on_rounded, size: 16, color: theme.accent),
                 const SizedBox(width: 4),
-                Text(app.formatCoins(user.coins), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                Text(app.formatCoins(user.coins), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12.5)),
               ],
             ),
           ),
         ],
       ),
-      body: Column(
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              theme.background,
+              theme.secondary.withValues(alpha: 0.18),
+              theme.background,
+            ],
+          ),
+        ),
+        child: Column(
         children: [
+          if (app.latestRoomInvite != null)
+            Material(
+              color: theme.primary.withValues(alpha: 0.92),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.mark_chat_unread_rounded, color: Colors.white, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${app.latestRoomInvite!['fromName'] ?? 'User'} (${app.latestRoomInvite!['fromMastiId'] ?? ''}) invited you to "${app.latestRoomInvite!['roomTitle'] ?? 'Live Room'}"',
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                      onPressed: () async {
+                        final inv = app.latestRoomInvite!;
+                        app.dismissRoomInvite();
+                        final rId = inv['roomId']?.toString() ?? '';
+                        if (rId.isEmpty) return;
+                        final summary = RoomSummary(
+                          id: rId,
+                          title: inv['roomTitle']?.toString() ?? 'Live Room',
+                          category: 'Voice Party',
+                          ownerId: inv['fromUserId']?.toString() ?? '',
+                          ownerMastiId: inv['fromMastiId']?.toString() ?? '',
+                          ownerName: inv['fromName']?.toString() ?? 'Host',
+                          coverUrl: inv['fromAvatarUrl']?.toString() ?? '',
+                          occupiedSeats: 1,
+                          maxSeats: 20,
+                          viewerCount: 1,
+                          isPlaying: false,
+                          maxQuality: '720p',
+                          minQuality: '144p',
+                        );
+                        if (!mounted) return;
+                        await Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: summary)),
+                        );
+                      },
+                      child: const Text('Join Now'),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                      onPressed: app.dismissRoomInvite,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: IndexedStack(
               index: _tabIndex,
@@ -141,8 +258,26 @@ class _HomeShellState extends State<HomeShell> {
             _buildMinimizedRoomBar(app, theme, app.activeMinimizedRoom!),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: theme.surface,
+      ),
+      bottomNavigationBar: ClipRRect(
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white.withValues(alpha: 0.12),
+                  theme.surface.withValues(alpha: 0.65),
+                ],
+              ),
+              border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.18))),
+            ),
+            child: NavigationBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              indicatorColor: theme.accent.withValues(alpha: 0.22),
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) async {
           if (idx == 2) {
@@ -175,6 +310,7 @@ class _HomeShellState extends State<HomeShell> {
           } else if (idx == 4) {
             app.refreshSocial();
             app.refreshInbox();
+            app.refreshDeviceSummary();
           }
         },
         destinations: [
@@ -202,10 +338,146 @@ class _HomeShellState extends State<HomeShell> {
             icon: Badge(
               isLabelVisible: app.availableUpdate?['updateAvailable'] == true,
               smallSize: 8,
-              child: const Icon(Icons.person_outline),
+              child: const Icon(Icons.person_outline_rounded),
             ),
-            selectedIcon: const Icon(Icons.person),
+            selectedIcon: const Icon(Icons.person_rounded),
             label: 'Me',
+          ),
+        ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _glassPanel({
+    required Widget child,
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+    EdgeInsetsGeometry padding = EdgeInsets.zero,
+    double radius = 18,
+    Color? borderColor,
+  }) {
+    return Container(
+      margin: margin,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Colors.white.withValues(alpha: 0.14),
+                  Colors.white.withValues(alpha: 0.04),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(
+                color: borderColor ?? Colors.white.withValues(alpha: 0.22),
+                width: 1.0,
+              ),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNewYearCountdownBanner(AppState app, MastiTheme theme) {
+    final totalSec = _nyRemaining.inSeconds.clamp(0, 999999999);
+    final days = totalSec ~/ 86400;
+    final hrs = (totalSec % 86400) ~/ 3600;
+    final mins = (totalSec % 3600) ~/ 60;
+    final secs = totalSec % 60;
+    final isLaunched = totalSec == 0;
+
+    Widget unitBox(int value, String label) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.32),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFFFD54F).withValues(alpha: 0.55)),
+          ),
+          child: Column(
+            children: [
+              Text(value.toString().padLeft(2, '0'),
+                  style: const TextStyle(color: Color(0xFFFFD54F), fontWeight: FontWeight.bold, fontSize: 16)),
+              Text(label, style: const TextStyle(color: Colors.white70, fontSize: 9.5)),
+            ],
+          ),
+        );
+
+    return _glassPanel(
+      radius: 20,
+      padding: const EdgeInsets.all(14),
+      borderColor: const Color(0xFFFFD54F).withValues(alpha: 0.65),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text('🎆', style: TextStyle(fontSize: 24)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isLaunched ? 'Happy New Year 2027 • Product Launched!' : 'New Year 2027 • Jan 1 Launch Countdown',
+                      style: const TextStyle(color: Color(0xFFFFD54F), fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    const Text(
+                      'Celebration Gifts, 2027 Gala Theme & Jan 1 Live Launch Ready',
+                      style: TextStyle(color: Colors.white70, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.tonal(
+                onPressed: () async {
+                  final gala = app.themes.where((t) => t.id == 'new_year_2027').toList();
+                  if (gala.isNotEmpty) {
+                    _showSnack(await app.selectOrUnlockTheme(gala.first));
+                  } else {
+                    final room = await app.getOrCreateMyRoom();
+                    if (!mounted) return;
+                    Navigator.of(context).push(MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)));
+                  }
+                },
+                child: const Text('2027 Theme', style: TextStyle(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  unitBox(days, 'DAYS'),
+                  const SizedBox(width: 6),
+                  unitBox(hrs, 'HRS'),
+                  const SizedBox(width: 6),
+                  unitBox(mins, 'MIN'),
+                  const SizedBox(width: 6),
+                  unitBox(secs, 'SEC'),
+                ],
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.celebration_rounded, size: 16),
+                label: const Text('Party Room', style: TextStyle(fontSize: 11.5)),
+                onPressed: () async {
+                  final room = await app.getOrCreateMyRoom();
+                  if (!mounted) return;
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)));
+                },
+              ),
+            ],
           ),
         ],
       ),
@@ -217,7 +489,7 @@ class _HomeShellState extends State<HomeShell> {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        if (upd != null)
+        if (upd != null && upd['updateAvailable'] == true)
           Card(
             color: theme.secondary.withValues(alpha: 0.35),
             margin: const EdgeInsets.only(bottom: 12),
@@ -239,6 +511,8 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
           ),
+        _buildNewYearCountdownBanner(app, theme),
+        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -356,10 +630,65 @@ class _HomeShellState extends State<HomeShell> {
     }).toList()
       ..sort((a, b) => (b.viewerCount + b.occupiedSeats).compareTo(a.viewerCount + a.occupiedSeats));
 
+    final portalUsers = app.liveUsers.where((u) {
+      if (_portalPeopleFilter == 'online') return u['isOnline'] == true;
+      if (_portalPeopleFilter == 'real') return u['isDemo'] != true;
+      return true;
+    }).toList();
+
     return Column(
       children: [
+        Container(
+          margin: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+          child: _glassPanel(
+            radius: 16,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            borderColor: theme.accent.withValues(alpha: 0.48),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [theme.accent.withValues(alpha: 0.35), theme.primary.withValues(alpha: 0.35)]),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+                  ),
+                  child: const Icon(Icons.hub_rounded, color: Colors.greenAccent, size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Real Users Portal • ${app.onlineUsersCount} Online • ${app.realUsersCount} Joined',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5),
+                      ),
+                      Text(
+                        'My ID: ${app.user?.mastiId ?? ''} • Tap Copy to share or Join any user',
+                        style: TextStyle(color: theme.accent, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.copy_rounded, size: 15),
+                  label: const Text('Copy ID', style: TextStyle(fontSize: 11)),
+                  onPressed: () {
+                    final id = app.user?.mastiId ?? '';
+                    if (id.isNotEmpty) {
+                      Clipboard.setData(ClipboardData(text: id));
+                      _showSnack('Copied your ID: $id — share it with friends!');
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
           child: Row(
             children: [
               Expanded(
@@ -442,45 +771,56 @@ class _HomeShellState extends State<HomeShell> {
             },
           ),
         ),
-        if (app.liveUsers.isNotEmpty && _discoverSearch.trim().isEmpty)
+        if (app.liveUsers.isNotEmpty && _discoverSearch.trim().isEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: Text('All People (${app.liveUsers.length})', style: const TextStyle(fontSize: 11)),
+                  selected: _portalPeopleFilter == 'all',
+                  onSelected: (_) => setState(() => _portalPeopleFilter = 'all'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text('Online Live (${app.onlineUsersCount})', style: const TextStyle(fontSize: 11)),
+                  selected: _portalPeopleFilter == 'online',
+                  onSelected: (_) => setState(() => _portalPeopleFilter = 'online'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text('Real Users (${app.realUsersCount})', style: const TextStyle(fontSize: 11)),
+                  selected: _portalPeopleFilter == 'real',
+                  onSelected: (_) => setState(() => _portalPeopleFilter = 'real'),
+                ),
+              ],
+            ),
+          ),
           SizedBox(
-            height: 112,
+            height: 136,
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
               scrollDirection: Axis.horizontal,
-              itemCount: app.liveUsers.length,
+              itemCount: portalUsers.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (_, idx) {
-                final u = app.liveUsers[idx];
+                final u = portalUsers[idx];
                 final isOnline = u['isOnline'] == true;
+                final isDemo = u['isDemo'] == true;
+                final isMe = u['id']?.toString() == app.user?.id;
                 final roomMap = u['room'] as Map?;
-                final roomTitle = roomMap?['title']?.toString() ?? "${u['displayName']}'s Room";
+                final roomTitle = roomMap?['title']?.toString() ?? "${u['displayName']}'s Live Room";
                 final name = u['displayName']?.toString() ?? 'User';
                 final mastiId = u['mastiId']?.toString() ?? '';
                 final avatar = u['avatarUrl']?.toString() ?? '';
-                return InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () async {
-                    try {
-                      final room = await app.resolveRoomForUser(u);
-                      if (!mounted) return;
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
-                      );
-                    } catch (e) {
-                      _showSnack('Could not open room: $e');
-                    }
-                  },
-                  child: Container(
-                    width: 176,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: theme.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isOnline ? Colors.greenAccent.withValues(alpha: 0.7) : Colors.white12,
-                      ),
-                    ),
+                return _glassPanel(
+                  radius: 16,
+                  padding: const EdgeInsets.all(10),
+                  borderColor: isOnline
+                      ? Colors.greenAccent.withValues(alpha: 0.78)
+                      : (isDemo ? Colors.white.withValues(alpha: 0.14) : theme.accent.withValues(alpha: 0.42)),
+                  child: SizedBox(
+                    width: 196,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -495,28 +835,111 @@ class _HomeShellState extends State<HomeShell> {
                             ),
                             const SizedBox(width: 6),
                             Expanded(
-                              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                              child: Text(
+                                isMe ? '$name (You)' : name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5),
+                              ),
                             ),
+                            if (!isDemo)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(color: Colors.teal, borderRadius: BorderRadius.circular(5)),
+                                child: const Text('REAL', style: TextStyle(color: Colors.white, fontSize: 8.5, fontWeight: FontWeight.bold)),
+                              ),
                           ],
                         ),
                         Row(
                           children: [
                             Text(mastiId, style: TextStyle(color: theme.accent, fontSize: 10.5, fontWeight: FontWeight.w600)),
                             const SizedBox(width: 6),
-                            if (isOnline)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: Colors.redAccent,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: isOnline ? Colors.green : Colors.white12,
+                                borderRadius: BorderRadius.circular(6),
                               ),
+                              child: Text(
+                                isOnline ? 'LIVE' : 'OFFLINE',
+                                style: const TextStyle(color: Colors.white, fontSize: 8.5, fontWeight: FontWeight.bold),
+                              ),
+                            ),
                           ],
                         ),
                         Text('🏠 $roomTitle', maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white70, fontSize: 10.5)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                                  minimumSize: const Size(0, 28),
+                                ),
+                                onPressed: () async {
+                                  try {
+                                    final room = await app.resolveRoomForUser(u);
+                                    if (!mounted) return;
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                                    );
+                                  } catch (e) {
+                                    _showSnack('Could not open room: $e');
+                                  }
+                                },
+                                child: const Text('Room', style: TextStyle(fontSize: 11)),
+                              ),
+                            ),
+                            if (!isMe) ...[
+                              const SizedBox(width: 2),
+                              IconButton(
+                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                padding: EdgeInsets.zero,
+                                tooltip: app.isFriendUser(u['id']?.toString() ?? '')
+                                    ? 'Mutual Friend'
+                                    : (app.isFollowingUser(u['id']?.toString() ?? '') ? 'Unfollow' : 'Follow / Add Friend'),
+                                icon: Icon(
+                                  app.isFriendUser(u['id']?.toString() ?? '')
+                                      ? Icons.how_to_reg_rounded
+                                      : (app.isFollowingUser(u['id']?.toString() ?? '')
+                                          ? Icons.person_remove_outlined
+                                          : Icons.person_add_alt_1_rounded),
+                                  color: app.isFriendUser(u['id']?.toString() ?? '') ? Colors.greenAccent : Colors.white,
+                                  size: 16,
+                                ),
+                                onPressed: () async {
+                                  final msg = await app.toggleFollowUser(u['id']?.toString() ?? '');
+                                  if (msg != null) _showSnack(msg);
+                                },
+                              ),
+                              IconButton(
+                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                padding: EdgeInsets.zero,
+                                tooltip: 'Chat / Inbox DM',
+                                icon: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.amber, size: 16),
+                                onPressed: () => showDirectChatSheet(context, app, u),
+                              ),
+                              IconButton(
+                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                padding: EdgeInsets.zero,
+                                tooltip: 'Invite to My Room',
+                                icon: const Icon(Icons.send_to_mobile_rounded, color: Colors.lightBlueAccent, size: 16),
+                                onPressed: () async {
+                                  final myRoom = await app.getOrCreateMyRoom();
+                                  final invRes = await app.inviteUserToRoom(
+                                    targetUserId: u['id']?.toString() ?? '',
+                                    roomId: myRoom.id,
+                                    roomTitle: myRoom.title,
+                                  );
+                                  _showSnack(invRes['deliveredOnline'] == true
+                                      ? 'Live invite sent to $name!'
+                                      : 'Room invite queued for $name.');
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -524,6 +947,7 @@ class _HomeShellState extends State<HomeShell> {
               },
             ),
           ),
+        ],
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
@@ -647,22 +1071,25 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildRoomCard(RoomSummary room, MastiTheme theme, {bool showLiveBadge = false}) {
-    return Card(
-      color: theme.surface,
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    return _glassPanel(
+      margin: const EdgeInsets.only(bottom: 10),
+      radius: 18,
+      borderColor: showLiveBadge ? theme.accent.withValues(alpha: 0.34) : Colors.white.withValues(alpha: 0.2),
       child: ListTile(
-        contentPadding: const EdgeInsets.all(14),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         leading: Stack(
           children: [
             Container(
-              width: 56,
-              height: 56,
+              width: 54,
+              height: 54,
               decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
-                borderRadius: BorderRadius.circular(14),
+                gradient: LinearGradient(
+                  colors: [theme.primary.withValues(alpha: 0.85), theme.secondary.withValues(alpha: 0.85)],
+                ),
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
               ),
-              child: const Icon(Icons.live_tv, color: Colors.white, size: 30),
+              child: const Icon(Icons.live_tv_rounded, color: Colors.white, size: 28),
             ),
             if (showLiveBadge)
               Positioned(
@@ -692,18 +1119,18 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
         ),
-        trailing: FilledButton(
-          onPressed: () {
-            if (room.isLocked && room.ownerId != context.read<AppState>().user?.id) {
-              _promptLockedRoomPin(room);
-              return;
-            }
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
-            );
-          },
-          child: const Text('Join'),
-        ),
+            trailing: FilledButton(
+              onPressed: () {
+                if (room.isLocked && room.ownerId != context.read<AppState>().user?.id) {
+                  _promptLockedRoomPin(room);
+                  return;
+                }
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                );
+              },
+              child: const Text('Join'),
+            ),
       ),
     );
   }
@@ -1160,33 +1587,69 @@ class _HomeShellState extends State<HomeShell> {
         const SizedBox(height: 18),
         Text('Settings — In-App Updates, Themes, Branding & APKs', style: TextStyle(color: theme.accent, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        Card(
-          color: app.availableUpdate?['updateAvailable'] == true
-              ? theme.primary.withValues(alpha: 0.25)
-              : theme.surface,
+        _glassPanel(
+          radius: 18,
+          borderColor: app.availableUpdate?['updateAvailable'] == true
+              ? theme.primary.withValues(alpha: 0.65)
+              : theme.accent.withValues(alpha: 0.34),
           child: ListTile(
             leading: Badge(
               isLabelVisible: app.availableUpdate?['updateAvailable'] == true,
               label: const Text('NEW'),
-              child: CircleAvatar(backgroundColor: theme.primary, child: const Icon(Icons.system_update, color: Colors.white)),
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.system_update_rounded, color: Colors.white, size: 22),
+              ),
             ),
             title: Text(
               app.availableUpdate?['updateAvailable'] == true
                   ? 'Update Ready: v${app.availableUpdate?['latestVersionName']} (${app.availableUpdate?['apkSizeLabel'] ?? ''})'
-                  : 'MastiPlay v1.0.9',
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  : 'MastiPlay v${app.deviceProfile['versionName'] ?? app.availableUpdate?['installedVersionName'] ?? '1.0.16'} (Up to Date)',
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
             ),
             subtitle: Text(
               app.availableUpdate?['updateAvailable'] == true
-                  ? (app.availableUpdate?['releaseNotes']?.toString() ?? 'Tap Check Update to view size & fixes.')
-                  : 'Tap Check Update to view app size & what is fixed.',
+                  ? (app.availableUpdate?['releaseNotes']?.toString() ?? 'Tap Update Now to install the latest release.')
+                  : 'Auto-Configured: ${app.deviceProfile['brand'] ?? 'Android'} ${app.deviceProfile['model'] ?? ''} • Android ${app.deviceProfile['release'] ?? ''} • ${app.deviceProfile['abi'] ?? 'arm64-v8a'}',
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
             ),
             trailing: FilledButton(
               onPressed: () => _handleDirectUpdateCheck(app),
               child: Text(app.availableUpdate?['updateAvailable'] == true ? 'Update Now' : 'Check Update'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        _glassPanel(
+          radius: 18,
+          borderColor: Colors.greenAccent.withValues(alpha: 0.35),
+          child: ListTile(
+            leading: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(colors: [Color(0xFF00C853), Color(0xFF00B0FF)]),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.devices_rounded, color: Colors.white, size: 22),
+            ),
+            title: const Text('Device ID & Multi-Account Monitor', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5)),
+            subtitle: Text(
+              'This Device: ${app.deviceId} • ${app.totalTrackedDevices} device(s) on server',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+            trailing: FilledButton.tonal(
+              onPressed: () => _openDeviceMonitorSheet(app),
+              child: const Text('Devices'),
             ),
           ),
         ),
@@ -1525,6 +1988,120 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  void _openDeviceMonitorSheet(AppState app) {
+    app.refreshDeviceSummary();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: app.activeTheme.surface.withValues(alpha: 0.94),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final state = ctx.watch<AppState>();
+          final list = state.deviceSummary;
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.72,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Text('Device IDs & Running Accounts',
+                            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
+                        onPressed: () async {
+                          await state.refreshDeviceSummary();
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'My Device ID: ${state.deviceId} • ${state.deviceProfile['brand'] ?? ''} ${state.deviceProfile['model'] ?? ''} (${state.deviceProfile['abi'] ?? ''})',
+                    style: TextStyle(color: state.activeTheme.accent, fontSize: 11.5),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: list.isEmpty
+                        ? const Center(child: Text('Syncing device directory from server...', style: TextStyle(color: Colors.white70)))
+                        : ListView.builder(
+                            itemCount: list.length,
+                            itemBuilder: (_, idx) {
+                              final d = list[idx];
+                              final accs = (d['accounts'] as List?) ?? [];
+                              final did = d['deviceId']?.toString() ?? 'unknown';
+                              final isMine = did == state.deviceId;
+                              return _glassPanel(
+                                margin: const EdgeInsets.only(bottom: 10),
+                                padding: const EdgeInsets.all(12),
+                                radius: 14,
+                                borderColor: isMine ? Colors.greenAccent.withValues(alpha: 0.7) : Colors.white24,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${d['deviceModel'] ?? 'Android Device'}${isMine ? ' (This Phone)' : ''}',
+                                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.teal.withValues(alpha: 0.6),
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                          child: Text(
+                                            '${d['accountCount'] ?? accs.length}/${d['maxIdsPerDevice'] ?? 4} IDs • ${d['onlineCount'] ?? 0} LIVE',
+                                            style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Device ID: $did${(d['androidRelease']?.toString().isNotEmpty == true) ? ' • Android ${d['androidRelease']}' : ''}${(d['abi']?.toString().isNotEmpty == true) ? ' • ${d['abi']}' : ''}',
+                                      style: const TextStyle(color: Colors.white60, fontSize: 10.5),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: accs.map((a) {
+                                        final online = a['isOnline'] == true;
+                                        return Chip(
+                                          visualDensity: VisualDensity.compact,
+                                          backgroundColor: online ? Colors.green.withValues(alpha: 0.28) : Colors.white10,
+                                          label: Text(
+                                            '${a['displayName']} (${a['mastiId']})${online ? ' • LIVE' : ''}',
+                                            style: const TextStyle(color: Colors.white, fontSize: 10.5),
+                                          ),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _openFeedbackDialog(AppState app) {
     final msgCtrl = TextEditingController();
     String category = 'Bug Report';
@@ -1666,7 +2243,9 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     final hasUpdate = info['updateAvailable'] == true;
-    final verName = info['latestVersionName']?.toString() ?? '1.0.2';
+    final verName = info['latestVersionName']?.toString() ?? '1.0.16';
+    final installedVer = info['installedVersionName']?.toString() ?? app.deviceProfile['versionName']?.toString() ?? verName;
+    final installedCode = info['installedVersionCode']?.toString() ?? app.deviceProfile['versionCode']?.toString() ?? '';
     final sizeLabel = info['apkSizeLabel']?.toString() ?? '';
     final fixes = (info['fixes'] is List)
         ? (info['fixes'] as List).map((e) => e.toString()).toList()
@@ -1675,7 +2254,7 @@ class _HomeShellState extends State<HomeShell> {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('Up to Date (v$verName)'),
+          title: Text('Up to Date (v$installedVer)'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1687,7 +2266,8 @@ class _HomeShellState extends State<HomeShell> {
                     label: Text('Build Size: $sizeLabel', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 const SizedBox(height: 6),
-                Text('You are running MastiPlay v$verName.', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text('Installed: MastiPlay v$installedVer ($installedCode) • Latest on server: v$verName',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
                 if (fixes.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   const Text('Latest Fixes Included:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
@@ -1710,32 +2290,55 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _showUpdateDialog(AppState app, Map<String, dynamic> info) {
-    final verName = info['latestVersionName']?.toString() ?? '1.0.2';
+    final verName = info['latestVersionName']?.toString() ?? '1.0.16';
+    final latestCode = (info['latestVersionCode'] as num?)?.toInt() ?? 0;
+    final installedVer = info['installedVersionName']?.toString() ?? 'current';
+    final installedCode = info['installedVersionCode']?.toString() ?? '';
+    final dev = (info['deviceProfile'] is Map)
+        ? Map<String, dynamic>.from(info['deviceProfile'] as Map)
+        : app.deviceProfile;
+    final devLabel = [
+      if ((dev['brand']?.toString() ?? '').isNotEmpty) dev['brand'].toString(),
+      if ((dev['model']?.toString() ?? '').isNotEmpty) dev['model'].toString(),
+      if ((dev['release']?.toString() ?? '').isNotEmpty) 'Android ${dev['release']}',
+      if ((dev['abi']?.toString() ?? '').isNotEmpty) dev['abi'].toString(),
+    ].join(' • ');
     final sizeLabel = info['apkSizeLabel']?.toString() ?? '';
     final fixes = (info['fixes'] is List)
         ? (info['fixes'] as List).map((e) => e.toString()).toList()
         : <String>[];
     final notes = info['releaseNotes']?.toString() ?? '';
-    final dlUrl = '${app.api.socketOrigin}${info['apkDownloadUrl']}';
+    final rawPath = info['apkDownloadUrl']?.toString() ?? '/api/app-update/apk';
+    final sep = rawPath.contains('?') ? '&' : '?';
+    final dlUrl = '${app.api.socketOrigin}$rawPath${sep}t=${DateTime.now().millisecondsSinceEpoch}';
 
     String? downloadedPath;
     bool downloading = false;
     int downloadPercent = 0;
     String downloadBytesLabel = '';
     StreamSubscription<Map<String, dynamic>>? progSub;
-    String statusMsg = 'Tap Download first, then Install when ready.';
+    String statusMsg = 'Auto-configured for your device. Tap Download Update!';
 
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          title: Text('Update Available: v$verName'),
+          title: Text('Update Ready: v$verName'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  'Installed: v$installedVer ($installedCode) → New: v$verName ($latestCode)',
+                  style: const TextStyle(fontSize: 11.5, color: Colors.lightBlueAccent, fontWeight: FontWeight.w600),
+                ),
+                if (devLabel.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text('Auto-Detected: $devLabel', style: const TextStyle(fontSize: 11, color: Colors.greenAccent)),
+                ],
+                const SizedBox(height: 6),
                 if (sizeLabel.isNotEmpty) ...[
                   Chip(
                     avatar: const Icon(Icons.download_for_offline, size: 16),

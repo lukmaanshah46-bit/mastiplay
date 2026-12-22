@@ -29,6 +29,24 @@ class InboxService {
   constructor() {
     this.threads = new Map();
     this.nonFriendLimit = 3;
+    this._onChange = null;
+  }
+
+  setOnChange(cb) {
+    this._onChange = typeof cb === 'function' ? cb : null;
+  }
+
+  exportState() {
+    return Array.from(this.threads.entries()).map(([k, msgs]) => [k, msgs.slice(-100)]);
+  }
+
+  importState(savedThreads) {
+    if (!Array.isArray(savedThreads)) return;
+    for (const [k, msgs] of savedThreads) {
+      if (k && Array.isArray(msgs)) {
+        this.threads.set(k, msgs.slice(-100));
+      }
+    }
   }
 
   _pairKey(a, b) {
@@ -167,6 +185,7 @@ class InboxService {
       timestamp: Date.now()
     };
     list.push(msg);
+    if (this._onChange) this._onChange();
 
     const newSentCount = sentCount + 1;
     return {

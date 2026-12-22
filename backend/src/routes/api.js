@@ -77,9 +77,62 @@ function createApiRouter({
     }
   });
 
+  router.post('/users/sync', (req, res) => {
+    try {
+      const user = authService.upsertSyncedUser(req.body || {});
+      const personal = roomManager.ensureUserPersonalRoom(user, {
+        title: req.body?.roomTitle,
+        category: req.body?.roomCategory
+      });
+      const personalRoom = personal ? roomManager.getRoomSnapshot(personal.id, user.id) : null;
+      if (io) {
+        io.emit('users:presence', {
+          userId: user.id,
+          mastiId: user.mastiId,
+          displayName: user.displayName,
+          isOnline: authService.isUserOnline(user.id)
+        });
+        io.emit('rooms:updated', { reason: 'user_sync', userId: user.id });
+      }
+      res.json({ ok: true, user, personalRoom });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/portal/invite', (req, res) => {
+    const { fromUserId, targetUserId, roomId, roomTitle } = req.body || {};
+    if (!targetUserId || !roomId) {
+      return res.status(400).json({ error: 'targetUserId and roomId are required' });
+    }
+    const sender = authService.getUserById(fromUserId);
+    const room = roomManager.getRoom(roomId);
+    const payload = {
+      fromUserId: sender?.id || fromUserId || '',
+      fromName: sender?.displayName || 'User',
+      fromMastiId: sender?.mastiId || '',
+      fromAvatarUrl: sender?.avatarUrl || '',
+      roomId,
+      roomTitle: room?.title || roomTitle || `${sender?.displayName || 'User'}'s Room`,
+      timestamp: Date.now()
+    };
+    if (io) {
+      io.to(`user:${targetUserId}`).emit('portal:room_invite', payload);
+    }
+    res.json({
+      ok: true,
+      deliveredOnline: authService.isUserOnline(targetUserId),
+      invite: payload
+    });
+  });
+
   router.put('/users/:userId/profile', (req, res) => {
     try {
       const user = authService.updateUserProfile(req.params.userId, req.body);
+      roomManager.ensureUserPersonalRoom(user);
+      if (io) {
+        io.emit('users:presence', { userId: user.id, displayName: user.displayName, isOnline: authService.isUserOnline(user.id) });
+      }
       res.json({ user });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -91,10 +144,19 @@ function createApiRouter({
     const allUsers = authService.listAllUsersWithPresence(viewerId);
     const liveRooms = roomManager.listRooms();
     const enriched = allUsers.map((u) => {
-      const hosted = liveRooms.find((r) => r.ownerId === u.id) || null;
+      const personalId = roomManager.personalRoomIdForUser(u.id);
+      const hosted =
+        liveRooms.find((r) => r.id === personalId) ||
+        liveRooms.find((r) => r.ownerId === u.id) ||
+        null;
       return { ...u, room: hosted };
     });
-    res.json({ users: enriched });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      users: enriched,
+      onlineCount: enriched.filter((u) => u.isOnline).length,
+      realUsersCount: enriched.filter((u) => !u.isDemo).length
+    });
   });
 
   router.get('/users/search', (req, res) => {
@@ -105,10 +167,20 @@ function createApiRouter({
     const enriched = matches.map((u) => {
       const fullUser = authService.getUserById(u.id);
       const summary = fullUser ? authService.summarizeUser(fullUser, viewerId) : u;
-      const hosted = liveRooms.find((r) => r.ownerId === u.id) || null;
+      const personalId = roomManager.personalRoomIdForUser(u.id);
+      const hosted =
+        liveRooms.find((r) => r.id === personalId) ||
+        liveRooms.find((r) => r.ownerId === u.id) ||
+        null;
       return { ...summary, room: hosted };
     });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ users: enriched });
+  });
+
+  router.get('/devices/summary', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(authService.getDeviceDirectorySummary());
   });
 
   // --- Social Graph: Following, Followers & Mutual Friends ---
@@ -272,12 +344,16 @@ function createApiRouter({
       ownerOnline: authService.isUserOnline(r.ownerId)
     }));
     const categories = Array.from(new Set(rooms.map((r) => r.category)));
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ rooms, categories, voiceChangers: VOICE_CHANGERS });
   });
 
   router.post('/rooms', (req, res) => {
     try {
       const room = roomManager.createRoom(req.body);
+      if (io) {
+        io.emit('rooms:updated', { reason: 'room_created', roomId: room.id, ownerId: room.ownerId });
+      }
       res.status(201).json({ room: roomManager.getRoomSnapshot(room.id, room.ownerId) });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -500,21 +576,41 @@ function createApiRouter({
 
   // --- App-in-App APK Catalog & In-App Self-Update ---
   router.get('/app-update', (req, res) => {
+    res.set({
+      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      Pragma: 'no-cache',
+      Expires: '0'
+    });
     const currentCode = Number(req.query.currentVersionCode || 1);
     const abiRaw = String(req.query.abi || 'arm64-v8a').toLowerCase();
-    const isX86 = abiRaw.includes('x86_64');
-    const abiKey = isX86 ? 'x86_64' : 'arm64-v8a';
-    const latestVersionCode = isX86 ? 9017 : 7017;
-    const candidates = isX86
-      ? [
-          path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-x86_64-release.apk'),
-          path.resolve(__dirname, '../../updates/MastiPlay-x86_64.apk')
-        ]
-      : [
-          path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'),
-          path.resolve(__dirname, '../../updates/MastiPlay.apk')
-        ];
-    const stagedApk = candidates.find((p) => fs.existsSync(p));
+    const isX86 = abiRaw.includes('x86_64') || abiRaw.includes('x86');
+    const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
+
+    let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
+    let latestVersionCode = isX86 ? 9018 : isArm32 ? 6018 : 7018;
+    const arm32Candidates = [
+      path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
+      path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
+    ];
+    const arm64Candidates = [
+      path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'),
+      path.resolve(__dirname, '../../updates/MastiPlay.apk')
+    ];
+    const x86Candidates = [
+      path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-x86_64-release.apk'),
+      path.resolve(__dirname, '../../updates/MastiPlay-x86_64.apk')
+    ];
+
+    let candidates = isX86 ? x86Candidates : isArm32 ? arm32Candidates : arm64Candidates;
+    let stagedApk = candidates.find((p) => fs.existsSync(p));
+    // Fallback if a 32-bit binary was not staged separately
+    if (!stagedApk && isArm32) {
+      stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
+      if (stagedApk) {
+        abiKey = 'arm64-v8a';
+        latestVersionCode = 7018;
+      }
+    }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
     const apkSizeKb = apkSizeBytes > 0 ? Math.round(apkSizeBytes / 1024) : 0;
     const apkSizeMb = apkSizeBytes > 0 ? (apkSizeBytes / (1024 * 1024)).toFixed(2) : '0.00';
@@ -522,17 +618,17 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Clean Video Player: Auto-hides all overlay icons after 3 seconds & tap anywhere to bring them back',
-      'Screen Size Adjust & Horizontal Landscape Fullscreen toggle (Half Screen / Fit / Zoom Fill)',
-      'Watch History & Auto Resume Playback: resumes any movie from the exact second you left off',
-      'Dual-Audio & Dubbed Language tags visible directly on movie cards + 1-tap Audio Language switcher',
-      'Verified HTTP 200 Direct HD MP4 & HLS streams + real Posters + 1-tap OTA installer'
+      'Real-Time User Portal: New users appear LIVE instantly, share/copy IDs, 1-tap Room Invite & Join the exact same room',
+      'Persistent Cloud Accounts & Canonical Rooms: Zero lost users or mismatched room IDs across reconnects',
+      'All-Android Compatibility & Auto-Config: Full support for Realme/ColorOS Android 9 (armeabi-v7a + arm64-v8a) through Android 16+',
+      'Anti-Cache OTA Updater: Fresh APK version verification, ColorOS/OEM installer cascade & no stale cached builds',
+      'Clean Video Player: 3s auto-hide controls, Screen Size Fit/Fill, Watch History Resume & Dual-Audio Switcher'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.15',
+      latestVersionName: '1.0.16',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -542,27 +638,41 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.16`
     });
   });
 
   router.get('/app-update/apk', (req, res) => {
+    res.set({
+      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      Pragma: 'no-cache',
+      Expires: '0'
+    });
     const abiRaw = String(req.query.abi || 'arm64-v8a').toLowerCase();
-    const isX86 = abiRaw.includes('x86_64');
+    const isX86 = abiRaw.includes('x86_64') || abiRaw.includes('x86');
+    const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
     const candidates = isX86
       ? [
           path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-x86_64-release.apk'),
           path.resolve(__dirname, '../../updates/MastiPlay-x86_64.apk')
         ]
-      : [
-          path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'),
-          path.resolve(__dirname, '../../updates/MastiPlay.apk')
-        ];
+      : isArm32
+        ? [
+            path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
+            path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk'),
+            path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'),
+            path.resolve(__dirname, '../../updates/MastiPlay.apk')
+          ]
+        : [
+            path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk'),
+            path.resolve(__dirname, '../../updates/MastiPlay.apk')
+          ];
     const existing = candidates.find((p) => fs.existsSync(p));
     if (!existing) {
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
-    res.download(existing, `MastiPlay-${isX86 ? 'x86_64' : 'arm64'}-update.apk`);
+    const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.16.apk`);
   });
 
   router.get('/apks', (req, res) => {

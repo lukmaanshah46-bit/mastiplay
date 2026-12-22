@@ -54,6 +54,12 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> phoneLibrarySongs = [];
   List<Map<String, dynamic>> watchHistory = [];
   List<Map<String, dynamic>> liveUsers = [];
+  int onlineUsersCount = 0;
+  int realUsersCount = 0;
+  Map<String, dynamic> deviceProfile = {};
+  List<Map<String, dynamic>> deviceSummary = [];
+  int totalTrackedDevices = 0;
+  Map<String, dynamic>? latestRoomInvite;
   sio.Socket? _presenceSocket;
   bool _apksLoaded = false;
 
@@ -66,6 +72,12 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> aiSavedNotes = [];
   int get aiPendingTasksCount => aiTasks.where((t) => t['status'] != 'done').length;
   List<Map<String, String>> events = [
+    {
+      'id': 'evt_ny_2027_launch',
+      'title': '🎆 Jan 1, 2027 Grand Product Launch Gala',
+      'time': 'COUNTDOWN LIVE • New Year Party & 2027 Gifts',
+      'reward': 'Free 2027 Fireworks Crown + 50x New Year Gifts',
+    },
     {
       'id': 'evt_ipl_mega',
       'title': 'IPL Mega Watch & Voice Party',
@@ -545,7 +557,7 @@ class AppState extends ChangeNotifier {
     final deviceState = {
       'abi': devInfo['abi'] ?? 'arm64-v8a',
       'sdkInt': devInfo['sdkInt'] ?? '',
-      'versionName': devInfo['versionName'] ?? '1.0.10',
+      'versionName': devInfo['versionName'] ?? '1.0.16',
       'serverUrl': api.baseUrl,
       'micActive': activeRealtime != null,
     };
@@ -728,9 +740,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>?> checkForAppUpdate() async {
-    final dev = await native.getDeviceBuildInfo();
-    final vCode = dev['versionCode'] ?? 7007;
+    final dev = await native.autoConfigureDevice();
+    deviceProfile = dev;
+    final vCode = dev['versionCode'] ?? 7018;
+    final vName = dev['versionName']?.toString() ?? '1.0.16';
     final abi = Uri.encodeComponent(dev['abi']?.toString() ?? 'arm64-v8a');
+    final ts = DateTime.now().millisecondsSinceEpoch;
     final candidates = {
       if (api.baseUrl.isNotEmpty) api.baseUrl,
       ApiClient.permanentCloudServerUrl,
@@ -740,13 +755,18 @@ class AppState extends ChangeNotifier {
       try {
         api.baseUrl = url;
         final upd = await api.getJson(
-          '/app-update?currentVersionCode=$vCode&abi=$abi',
-          timeout: Duration(seconds: url.contains('onrender.com') ? 22 : 5),
+          '/app-update?currentVersionCode=$vCode&abi=$abi&t=$ts',
+          timeout: Duration(seconds: url.contains('onrender.com') ? 26 : 5),
         );
-        availableUpdate = upd;
+        availableUpdate = {
+          ...upd,
+          'installedVersionName': vName,
+          'installedVersionCode': vCode,
+          'deviceProfile': dev,
+        };
         backendOnline = true;
         notifyListeners();
-        return upd;
+        return availableUpdate;
       } catch (_) {}
     }
     return null;
@@ -754,6 +774,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> bootstrap() async {
     await restoreSession();
+    try {
+      deviceProfile = await native.autoConfigureDevice();
+    } catch (_) {}
     loading = true;
     notifyListeners();
     try {
@@ -768,7 +791,7 @@ class AppState extends ChangeNotifier {
           api.baseUrl = candidate;
           cfg = await api.getJson(
             '/config',
-            timeout: Duration(seconds: candidate.contains('onrender.com') ? 22 : 4),
+            timeout: Duration(seconds: candidate.contains('onrender.com') ? 26 : 4),
           );
           break;
         } catch (_) {}
@@ -789,6 +812,10 @@ class AppState extends ChangeNotifier {
         dpFrames = (cfg['dpFrames'] as List)
             .map((e) => DpFrame.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
+      }
+
+      if (user != null) {
+        await syncUserToServer();
       }
 
       final roomsData = await api.getJson('/rooms');
@@ -812,18 +839,21 @@ class AppState extends ChangeNotifier {
             .toList();
       }
       try {
-        final dev = await native.getDeviceBuildInfo();
-        final vCode = dev['versionCode'] ?? 7007;
+        final dev = deviceProfile.isNotEmpty ? deviceProfile : await native.autoConfigureDevice();
+        final vCode = dev['versionCode'] ?? 7018;
+        final vName = dev['versionName']?.toString() ?? '1.0.16';
         final abi = Uri.encodeComponent(dev['abi']?.toString() ?? 'arm64-v8a');
+        final ts = DateTime.now().millisecondsSinceEpoch;
         final upd = await api.getJson(
-          '/app-update?currentVersionCode=$vCode&abi=$abi',
-          timeout: const Duration(seconds: 4),
+          '/app-update?currentVersionCode=$vCode&abi=$abi&t=$ts',
+          timeout: const Duration(seconds: 15),
         );
-        if (upd['updateAvailable'] == true) {
-          availableUpdate = upd;
-        } else {
-          availableUpdate = upd;
-        }
+        availableUpdate = {
+          ...upd,
+          'installedVersionName': vName,
+          'installedVersionCode': vCode,
+          'deviceProfile': dev,
+        };
       } catch (_) {}
       backendOnline = true;
       errorMessage = null;
@@ -978,38 +1008,88 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> syncUserToServer() async {
+    final currentUser = user;
+    if (currentUser == null) return;
+    try {
+      final devBrand = deviceProfile['brand']?.toString() ?? '';
+      final devModelRaw = deviceProfile['model']?.toString() ?? '';
+      final devModel = ('$devBrand $devModelRaw').trim();
+      final res = await api.postJson('/users/sync', {
+        'id': currentUser.id,
+        'mastiId': currentUser.mastiId,
+        'displayName': currentUser.displayName,
+        'provider': currentUser.provider,
+        'email': currentUser.email,
+        'phone': currentUser.phone,
+        'avatarUrl': currentUser.avatarUrl,
+        'activeFrameId': currentUser.activeFrameId,
+        'activeThemeId': currentUser.activeThemeId,
+        'deviceId': deviceId,
+        if (devModel.isNotEmpty) 'deviceModel': devModel,
+        if (deviceProfile['release'] != null) 'androidRelease': deviceProfile['release'].toString(),
+        if (deviceProfile['abi'] != null) 'deviceAbi': deviceProfile['abi'].toString(),
+      });
+      if (res['user'] is Map) {
+        final synced = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
+        user = synced;
+        await _saveSession();
+      }
+      if (res['personalRoom'] is Map) {
+        final pr = RoomSummary.fromJson(Map<String, dynamic>.from(res['personalRoom'] as Map));
+        rooms = [pr, ...rooms.where((r) => r.id != pr.id)];
+      }
+      backendOnline = true;
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<RoomSummary> getOrCreateMyRoom() async {
+    if (user != null) {
+      await syncUserToServer();
+    }
     final currentUser = user;
     final ownerId = currentUser?.id ?? 'usr_local';
     final ownerName = currentUser?.displayName ?? 'Host';
-    final existing = rooms.where((r) => r.ownerId == ownerId || r.ownerName == ownerName).toList();
+    final canonicalId = 'room_u_$ownerId';
+    final existing = rooms.where((r) => r.id == canonicalId || r.ownerId == ownerId).toList();
     if (existing.isNotEmpty) return existing.first;
 
+    try {
+      final res = await api.postJson('/rooms', {
+        'id': canonicalId,
+        'personal': true,
+        'title': "$ownerName's Live Room",
+        'category': 'Voice Party',
+        'ownerId': ownerId,
+        'ownerMastiId': currentUser?.mastiId ?? 'MP-100001',
+        'ownerName': ownerName,
+      });
+      if (res['room'] is Map) {
+        final createdRoom = RoomSummary.fromJson(Map<String, dynamic>.from(res['room'] as Map));
+        rooms = [createdRoom, ...rooms.where((r) => r.id != createdRoom.id)];
+        notifyListeners();
+        return createdRoom;
+      }
+    } catch (_) {}
+
     final localRoom = RoomSummary(
-      id: 'room_${ownerId}_${DateTime.now().millisecondsSinceEpoch}',
-      title: "$ownerName's Royal Room",
+      id: canonicalId,
+      title: "$ownerName's Live Room",
       category: 'Voice Party',
       ownerId: ownerId,
       ownerMastiId: currentUser?.mastiId ?? 'MP-100001',
       ownerName: ownerName,
-      coverUrl: '',
+      coverUrl: currentUser?.avatarUrl ?? '',
       occupiedSeats: 1,
-      maxSeats: 10,
+      maxSeats: 20,
       viewerCount: 1,
-      isPlaying: true,
+      isPlaying: false,
       maxQuality: '720p',
       minQuality: '144p',
     );
-    rooms = [localRoom, ...rooms];
+    rooms = [localRoom, ...rooms.where((r) => r.id != localRoom.id)];
     notifyListeners();
-
-    // Sync room creation to server in background so My Room opens instantly without blocking or crashing
-    if (currentUser != null) {
-      unawaited(createLiveRoom(
-        title: localRoom.title,
-        category: localRoom.category,
-      ).then((_) {}).catchError((_) {}));
-    }
     return localRoom;
   }
 
@@ -1068,20 +1148,64 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshLiveUsers() async {
+  Future<void> refreshDeviceSummary() async {
     try {
-      final vid = user?.id ?? '';
-      final res = await api.getJson('/users/live?viewerId=${Uri.encodeQueryComponent(vid)}', timeout: const Duration(seconds: 5));
-      if (res['users'] is List) {
-        liveUsers = (res['users'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final res = await api.getJson(
+        '/devices/summary?t=${DateTime.now().millisecondsSinceEpoch}',
+        timeout: const Duration(seconds: 10),
+      );
+      if (res['devices'] is List) {
+        deviceSummary = (res['devices'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        totalTrackedDevices = (res['realDevices'] as num?)?.toInt() ?? deviceSummary.length;
         notifyListeners();
       }
     } catch (_) {}
   }
 
+  Future<void> refreshLiveUsers() async {
+    try {
+      final vid = user?.id ?? '';
+      final res = await api.getJson(
+        '/users/live?viewerId=${Uri.encodeQueryComponent(vid)}&t=${DateTime.now().millisecondsSinceEpoch}',
+        timeout: const Duration(seconds: 8),
+      );
+      if (res['users'] is List) {
+        liveUsers = (res['users'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        onlineUsersCount = (res['onlineCount'] as num?)?.toInt() ?? liveUsers.where((u) => u['isOnline'] == true).length;
+        realUsersCount = (res['realUsersCount'] as num?)?.toInt() ?? liveUsers.where((u) => u['isDemo'] != true).length;
+        backendOnline = true;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> inviteUserToRoom({
+    required String targetUserId,
+    required String roomId,
+    String? roomTitle,
+  }) async {
+    if (user == null) return {'ok': false, 'error': 'Sign in required'};
+    try {
+      final res = await api.postJson('/portal/invite', {
+        'fromUserId': user!.id,
+        'targetUserId': targetUserId,
+        'roomId': roomId,
+        if (roomTitle != null) 'roomTitle': roomTitle,
+      });
+      return res;
+    } catch (e) {
+      return {'ok': false, 'error': e.toString().replaceFirst('Exception: ', '')};
+    }
+  }
+
+  void dismissRoomInvite() {
+    latestRoomInvite = null;
+    notifyListeners();
+  }
+
   void connectPresenceSocket() {
     if (user == null) return;
-    final uid = user!.id;
+    final currentUser = user!;
     _presenceSocket?.dispose();
     _presenceSocket = sio.io(
       api.socketOrigin,
@@ -1092,15 +1216,43 @@ class AppState extends ChangeNotifier {
           .build(),
     );
     _presenceSocket!.on('connect', (_) {
-      _presenceSocket?.emit('user:online', {'userId': uid});
+      _presenceSocket?.emit('user:online', {
+        'userId': currentUser.id,
+        'mastiId': currentUser.mastiId,
+        'displayName': currentUser.displayName,
+        'avatarUrl': currentUser.avatarUrl,
+        'userProfile': {
+          'id': currentUser.id,
+          'mastiId': currentUser.mastiId,
+          'displayName': currentUser.displayName,
+          'provider': currentUser.provider,
+          'email': currentUser.email,
+          'phone': currentUser.phone,
+          'avatarUrl': currentUser.avatarUrl,
+          'activeFrameId': currentUser.activeFrameId,
+          'activeThemeId': currentUser.activeThemeId,
+          'deviceId': deviceId,
+        },
+      });
       refreshLiveUsers();
+      refreshRooms();
     });
     _presenceSocket!.on('users:presence', (_) {
       refreshLiveUsers();
       refreshRooms();
     });
+    _presenceSocket!.on('rooms:updated', (_) {
+      refreshRooms();
+      refreshLiveUsers();
+    });
     _presenceSocket!.on('dm:received', (_) {
       refreshInbox();
+    });
+    _presenceSocket!.on('portal:room_invite', (data) {
+      if (data is Map) {
+        latestRoomInvite = Map<String, dynamic>.from(data);
+        notifyListeners();
+      }
     });
     _presenceSocket!.connect();
   }
@@ -1226,16 +1378,20 @@ class AppState extends ChangeNotifier {
       return RoomSummary.fromJson(Map<String, dynamic>.from(targetUser['room'] as Map));
     }
     final targetId = targetUser['id']?.toString() ?? '';
-    final existing = rooms.where((r) => r.ownerId == targetId).toList();
+    final canonicalId = 'room_u_$targetId';
+    final existing = rooms.where((r) => r.id == canonicalId || r.ownerId == targetId).toList();
     if (existing.isNotEmpty) return existing.first;
     final created = await api.postJson('/rooms', {
-      'title': "${targetUser['displayName'] ?? 'User'}'s Room",
+      'id': canonicalId,
+      'personal': true,
+      'title': "${targetUser['displayName'] ?? 'User'}'s Live Room",
       'category': 'Voice Party',
       'ownerId': targetId,
+      'ownerMastiId': targetUser['mastiId']?.toString() ?? 'MP-100000',
       'ownerName': targetUser['displayName']?.toString() ?? 'User',
     });
     final room = RoomSummary.fromJson(Map<String, dynamic>.from(created['room'] as Map));
-    rooms = [room, ...rooms];
+    rooms = [room, ...rooms.where((r) => r.id != room.id)];
     notifyListeners();
     return room;
   }
@@ -1625,6 +1781,18 @@ class AppState extends ChangeNotifier {
 
   static final List<MastiTheme> _fallbackThemes = [
     const MastiTheme(
+      id: 'new_year_2027',
+      name: 'New Year 2027 Gala',
+      isPaid: false,
+      priceCoins: 0,
+      primary: Color(0xFFFF2E93),
+      secondary: Color(0xFFFFB300),
+      background: Color(0xFF090616),
+      surface: Color(0xFF17102C),
+      accent: Color(0xFFFFD54F),
+      isDark: true,
+    ),
+    const MastiTheme(
       id: 'neon_pulse',
       name: 'Neon Pulse',
       isPaid: false,
@@ -1663,6 +1831,16 @@ class AppState extends ChangeNotifier {
   ];
 
   static final List<DpFrame> _fallbackFrames = [
+    const DpFrame(
+      id: 'frame_new_year_2027',
+      name: '2027 Fireworks Crown',
+      format: 'gif',
+      assetUrl: '',
+      previewColor: Color(0xFFFFD54F),
+      maxLevel: 5,
+      upgradeCostCoins: 150,
+      priceCoins: 0,
+    ),
     const DpFrame(
       id: 'frame_starter_glow',
       name: 'Starter Pulse',
@@ -1745,6 +1923,11 @@ class AppState extends ChangeNotifier {
   ];
 
   static final List<GiftItem> _fallbackGifts = [
+    const GiftItem(id: 'gift_ny_sparkler', name: '2027 Gold Sparkler', coinCost: 30, isLucky: false, icon: 'sparkler'),
+    const GiftItem(id: 'gift_ny_popper', name: 'New Year Party Popper', coinCost: 75, isLucky: true, icon: 'popper'),
+    const GiftItem(id: 'gift_ny_champagne', name: 'Midnight Celebration', coinCost: 150, isLucky: true, icon: 'champagne'),
+    const GiftItem(id: 'gift_ny_fireworks', name: '2027 Grand Fireworks', coinCost: 500, isLucky: true, icon: 'fireworks'),
+    const GiftItem(id: 'gift_ny_launch_trophy', name: 'Jan 1 Launch Crown', coinCost: 1200, isLucky: true, icon: 'crown'),
     const GiftItem(id: 'gift_heart', name: 'Glowing Heart', coinCost: 10, isLucky: false, icon: 'heart'),
     const GiftItem(id: 'gift_flower', name: 'Rose Bouquet', coinCost: 25, isLucky: false, icon: 'flower'),
     const GiftItem(id: 'gift_couple', name: 'Couple Love', coinCost: 99, isLucky: false, icon: 'couple'),

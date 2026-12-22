@@ -5,16 +5,63 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     let currentRoomId = null;
     let currentUserId = null;
 
-    socket.on('user:online', ({ userId } = {}, ack) => {
-      if (userId) {
-        currentUserId = userId;
-        socket.join(`user:${userId}`);
-        if (authService) {
-          authService.markUserOnline(userId, socket.id);
-          io.emit('users:presence', { userId, isOnline: true });
+    socket.on('user:online', ({ userId, userProfile, mastiId, displayName, avatarUrl, roomTitle } = {}, ack) => {
+      let canonicalUser = null;
+      let personalRoom = null;
+      if (authService) {
+        if (userProfile || displayName || mastiId || (userId && !authService.getUserById(userId))) {
+          canonicalUser = authService.upsertSyncedUser({
+            ...(userProfile && typeof userProfile === 'object' ? userProfile : {}),
+            id: userId || userProfile?.id,
+            mastiId: mastiId || userProfile?.mastiId,
+            displayName: displayName || userProfile?.displayName,
+            avatarUrl: avatarUrl || userProfile?.avatarUrl
+          });
+        } else if (userId) {
+          canonicalUser = authService.getUserById(userId);
+        }
+        const effectiveId = canonicalUser?.id || userId;
+        if (effectiveId) {
+          currentUserId = effectiveId;
+          socket.join(`user:${effectiveId}`);
+          authService.markUserOnline(effectiveId, socket.id);
+          if (canonicalUser && roomManager) {
+            const ens = roomManager.ensureUserPersonalRoom(canonicalUser, { title: roomTitle });
+            personalRoom = ens ? roomManager.getRoomSnapshot(ens.id, effectiveId) : null;
+          }
+          io.emit('users:presence', {
+            userId: effectiveId,
+            mastiId: canonicalUser?.mastiId,
+            displayName: canonicalUser?.displayName,
+            isOnline: true
+          });
+          io.emit('rooms:updated', { reason: 'user_online', userId: effectiveId });
         }
       }
-      if (typeof ack === 'function') ack({ ok: true });
+      if (typeof ack === 'function') {
+        ack({ ok: true, user: canonicalUser, personalRoom });
+      }
+    });
+
+    socket.on('portal:invite_to_room', ({ targetUserId, roomId, roomTitle, fromUserId, fromName, fromMastiId } = {}, ack) => {
+      if (!targetUserId || !roomId) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Target user and room are required' });
+        return;
+      }
+      const sender = authService?.getUserById(fromUserId || currentUserId);
+      const room = roomManager?.getRoom(roomId);
+      const payload = {
+        fromUserId: sender?.id || fromUserId || currentUserId,
+        fromName: sender?.displayName || fromName || 'Friend',
+        fromMastiId: sender?.mastiId || fromMastiId || '',
+        fromAvatarUrl: sender?.avatarUrl || '',
+        roomId,
+        roomTitle: room?.title || roomTitle || `${sender?.displayName || 'User'}'s Room`,
+        timestamp: Date.now()
+      };
+      io.to(`user:${targetUserId}`).emit('portal:room_invite', payload);
+      const deliveredOnline = Boolean(authService && authService.isUserOnline(targetUserId));
+      if (typeof ack === 'function') ack({ ok: true, deliveredOnline, invite: payload });
     });
 
     // NTP-style RTT & clock offset measurement

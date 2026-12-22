@@ -4,13 +4,94 @@ const MAX_SEATS = 20;
 const MAX_SUPER_ADMINS = 4;
 const MAX_NORMAL_ADMINS = 30;
 const FREE_PREVIEW_SECONDS = 180; // 3-minute free preview
+const SEED_ROOM_IDS = new Set([
+  'room_bollywood_live',
+  'room_cricket_lounge',
+  'room_music_adda',
+  'room_comedy_cinema'
+]);
 
 class RoomManager {
   constructor(syncEngine, authService) {
     this.syncEngine = syncEngine;
     this.authService = authService;
     this.rooms = new Map();
+    this._onChange = null;
     this.seedRooms();
+  }
+
+  setOnChange(cb) {
+    this._onChange = typeof cb === 'function' ? cb : null;
+  }
+
+  _notifyChange() {
+    if (this._onChange) this._onChange();
+  }
+
+  personalRoomIdForUser(userId) {
+    const clean = String(userId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return `room_u_${clean}`;
+  }
+
+  ensureUserPersonalRoom(user, { title, category } = {}) {
+    if (!user || !user.id) return null;
+    const canonicalId = this.personalRoomIdForUser(user.id);
+    const existing =
+      this.rooms.get(canonicalId) ||
+      Array.from(this.rooms.values()).find((r) => r.ownerId === user.id && !SEED_ROOM_IDS.has(r.id));
+    if (existing) {
+      existing.ownerName = user.displayName || existing.ownerName;
+      existing.ownerMastiId = user.mastiId || existing.ownerMastiId;
+      if (title && String(title).trim()) existing.title = String(title).trim();
+      if (category && String(category).trim()) existing.category = String(category).trim();
+      return existing;
+    }
+    return this.createRoom({
+      id: canonicalId,
+      title: (title && String(title).trim()) || `${user.displayName}'s Live Room`,
+      category: category || 'Voice Party',
+      ownerId: user.id,
+      ownerName: user.displayName,
+      coverUrl: user.avatarUrl || 'https://picsum.photos/seed/mastiplay/640/360'
+    });
+  }
+
+  exportState() {
+    const customRooms = [];
+    for (const r of this.rooms.values()) {
+      if (SEED_ROOM_IDS.has(r.id)) continue;
+      customRooms.push({
+        id: r.id,
+        title: r.title,
+        category: r.category,
+        ownerId: r.ownerId,
+        ownerMastiId: r.ownerMastiId,
+        ownerName: r.ownerName,
+        coverUrl: r.coverUrl,
+        activeSeatCount: r.activeSeatCount,
+        stageStyle: r.stageStyle,
+        isLocked: Boolean(r.isLocked),
+        roomPin: r.roomPin || '',
+        accessMode: r.accessMode || 'preview_3m',
+        mediaUrl: r.media?.mediaUrl,
+        mediaTitle: r.media?.title,
+        durationMs: r.media?.durationMs
+      });
+    }
+    return customRooms;
+  }
+
+  importState(savedRooms) {
+    if (!Array.isArray(savedRooms)) return;
+    for (const sr of savedRooms) {
+      if (!sr || !sr.id || !sr.ownerId) continue;
+      const room = this.createRoom(sr);
+      room.activeSeatCount = sr.activeSeatCount || 10;
+      room.stageStyle = sr.stageStyle || 'mehfil';
+      room.isLocked = Boolean(sr.isLocked);
+      room.roomPin = sr.roomPin || '';
+      room.accessMode = sr.accessMode || 'preview_3m';
+    }
   }
 
   seedRooms() {
@@ -63,8 +144,18 @@ class RoomManager {
     });
   }
 
-  createRoom({ id, title, category = 'Entertainment', ownerId, ownerName, coverUrl, mediaUrl, mediaTitle, durationMs }) {
-    const roomId = id || `room_${uuidv4().slice(0, 8)}`;
+  createRoom({ id, personal = false, title, category = 'Entertainment', ownerId, ownerName, coverUrl, mediaUrl, mediaTitle, durationMs }) {
+    if (personal && ownerId) {
+      const user = this.authService.getUserById(ownerId);
+      if (user) return this.ensureUserPersonalRoom(user, { title, category });
+    }
+    const roomId = id || (ownerId && !SEED_ROOM_IDS.has(id) ? this.personalRoomIdForUser(ownerId) : `room_${uuidv4().slice(0, 8)}`);
+    if (this.rooms.has(roomId)) {
+      const existing = this.rooms.get(roomId);
+      if (title && String(title).trim()) existing.title = String(title).trim();
+      if (category && String(category).trim()) existing.category = String(category).trim();
+      return existing;
+    }
     const seats = Array.from({ length: MAX_SEATS }, (_, idx) => ({
       seatIndex: idx,
       userId: null,
@@ -142,29 +233,42 @@ class RoomManager {
     });
 
     this.rooms.set(roomId, room);
+    if (!SEED_ROOM_IDS.has(roomId)) {
+      this._notifyChange();
+    }
     return room;
   }
 
   listRooms() {
     return Array.from(this.rooms.values())
-      .map((r) => ({
-        id: r.id,
-        title: r.title,
-        category: r.category,
-        ownerId: r.ownerId,
-        ownerMastiId: r.ownerMastiId || 'MP-100000',
-        ownerName: r.ownerName,
-        coverUrl: r.coverUrl,
-        occupiedSeats: r.seats.filter((s) => s.userId !== null).length,
-        maxSeats: r.maxSeats,
-        viewerCount: r.viewers.size,
-        isLocked: Boolean(r.isLocked),
-        isPlaying: r.media.isPlaying,
-        maxQuality: r.media.maxQuality,
-        minQuality: r.media.minQuality
-      }))
-      // Highest live traffic rooms ranked first
-      .sort((a, b) => (b.viewerCount + b.occupiedSeats) - (a.viewerCount + a.occupiedSeats));
+      .map((r) => {
+        const owner = this.authService.getUserById(r.ownerId);
+        const ownerOnline = this.authService.isUserOnline(r.ownerId);
+        const ownerIsDemo = owner ? Boolean(owner.isDemo) : SEED_ROOM_IDS.has(r.id);
+        return {
+          id: r.id,
+          title: r.title,
+          category: r.category,
+          ownerId: r.ownerId,
+          ownerMastiId: r.ownerMastiId || 'MP-100000',
+          ownerName: r.ownerName,
+          ownerOnline,
+          ownerIsDemo,
+          coverUrl: r.coverUrl,
+          occupiedSeats: r.seats.filter((s) => s.userId !== null).length,
+          maxSeats: r.maxSeats,
+          viewerCount: r.viewers.size,
+          isLocked: Boolean(r.isLocked),
+          isPlaying: r.media.isPlaying,
+          maxQuality: r.media.maxQuality,
+          minQuality: r.media.minQuality
+        };
+      })
+      .sort((a, b) => {
+        if (a.ownerOnline !== b.ownerOnline) return a.ownerOnline ? -1 : 1;
+        if (a.ownerIsDemo !== b.ownerIsDemo) return a.ownerIsDemo ? 1 : -1;
+        return (b.viewerCount + b.occupiedSeats) - (a.viewerCount + a.occupiedSeats);
+      });
   }
 
   getRoom(roomId) {
@@ -172,9 +276,19 @@ class RoomManager {
   }
 
   joinRoom(roomId, userId, nowMs = Date.now(), roomPin = '') {
-    const room = this.rooms.get(roomId);
+    let room = this.rooms.get(roomId);
+    if (!room && String(roomId || '').startsWith('room_u_')) {
+      const targetOwnerId = String(roomId).slice('room_u_'.length);
+      const targetOwner = this.authService.getUserById(targetOwnerId);
+      if (targetOwner) {
+        room = this.ensureUserPersonalRoom(targetOwner);
+      }
+    }
     if (!room) throw new Error('Room not found');
-    const user = this.authService.getUserById(userId);
+    let user = this.authService.getUserById(userId);
+    if (!user && userId) {
+      user = this.authService.upsertSyncedUser({ id: userId, displayName: 'MastiPlayer' });
+    }
     if (!user) throw new Error('User not found');
 
     if (room.isLocked && userId !== room.ownerId && !this.isSuperAdmin(room, userId)) {
