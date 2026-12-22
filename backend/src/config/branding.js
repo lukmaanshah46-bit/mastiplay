@@ -147,22 +147,34 @@ class BrandingStore {
         { id: 'com.mastiplay.app.LauncherNeon', label: 'MastiPlay Neon' },
         { id: 'com.mastiplay.app.LauncherGold', label: 'MastiPlay VIP Gold' }
       ],
-      defaultThemeId: 'neon_pulse',
+      defaultThemeId: 'new_year_2027',
       updatedAt: Date.now()
     };
+    this.launchInfo = {
+      targetYear: 2027,
+      launchAtIso: '2027-01-01T00:00:00Z',
+      title: 'MastiPlay Jan 1 Grand Launch',
+      countdownEnabled: true
+    };
+    this.themes = THEMES.map((t) => ({ ...t }));
+    this.dpFrames = DP_FRAMES.map((f) => ({ ...f }));
+    this._onChange = null;
+  }
+
+  setOnChange(cb) {
+    this._onChange = typeof cb === 'function' ? cb : null;
+  }
+
+  _notify() {
+    if (this._onChange) this._onChange();
   }
 
   getConfig() {
     return {
       branding: { ...this.branding },
-      launchInfo: {
-        targetYear: 2027,
-        launchAtIso: '2027-01-01T00:00:00Z',
-        title: 'MastiPlay Jan 1 Grand Launch',
-        countdownEnabled: true
-      },
-      themes: THEMES,
-      dpFrames: DP_FRAMES,
+      launchInfo: { ...this.launchInfo },
+      themes: this.themes,
+      dpFrames: this.dpFrames,
       abrProfiles: ABR_PROFILES,
       voiceChangers: VOICE_CHANGERS
     };
@@ -186,12 +198,123 @@ class BrandingStore {
     }
     if (
       typeof patch.defaultThemeId === 'string' &&
-      THEMES.some((t) => t.id === patch.defaultThemeId)
+      this.themes.some((t) => t.id === patch.defaultThemeId)
     ) {
       this.branding.defaultThemeId = patch.defaultThemeId;
     }
+    if (patch.launchInfo && typeof patch.launchInfo === 'object') {
+      this.updateLaunchInfo(patch.launchInfo);
+    }
     this.branding.updatedAt = Date.now();
+    this._notify();
     return { ...this.branding };
+  }
+
+  updateLaunchInfo(patch = {}) {
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      this.launchInfo.title = patch.title.trim().slice(0, 64);
+    }
+    if (typeof patch.launchAtIso === 'string' && patch.launchAtIso.trim()) {
+      this.launchInfo.launchAtIso = patch.launchAtIso.trim();
+    }
+    if (typeof patch.countdownEnabled === 'boolean') {
+      this.launchInfo.countdownEnabled = patch.countdownEnabled;
+    }
+    this._notify();
+    return { ...this.launchInfo };
+  }
+
+  addOrUpdateTheme(input = {}) {
+    const cleanName = String(input.name || '').trim().slice(0, 36);
+    if (!cleanName) throw new Error('Theme name is required');
+    const cleanId =
+      String(input.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') ||
+      `custom_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 18)}_${Date.now().toString(36).slice(-4)}`;
+    const hex = (val, fb) => (/^#[0-9a-fA-F]{6}$/.test(String(val || '').trim()) ? String(val).trim().toUpperCase() : fb);
+    const price = Math.max(0, Math.round(Number(input.priceCoins || 0)));
+    const theme = {
+      id: cleanId,
+      name: cleanName,
+      isPaid: price > 0,
+      priceCoins: price,
+      primaryHex: hex(input.primaryHex, '#FF2E93'),
+      secondaryHex: hex(input.secondaryHex, '#6C5CE7'),
+      backgroundHex: hex(input.backgroundHex, '#0B0818'),
+      surfaceHex: hex(input.surfaceHex, '#181330'),
+      accentHex: hex(input.accentHex, '#FFD54F'),
+      isDark: true
+    };
+    const idx = this.themes.findIndex((t) => t.id === cleanId);
+    if (idx >= 0) this.themes[idx] = theme;
+    else this.themes.unshift(theme);
+    this._notify();
+    return theme;
+  }
+
+  removeTheme(themeId) {
+    if (this.themes.length <= 1) throw new Error('At least one theme must remain');
+    const before = this.themes.length;
+    this.themes = this.themes.filter((t) => t.id !== themeId);
+    if (this.themes.length !== before) this._notify();
+    return this.themes;
+  }
+
+  addOrUpdateFrame(input = {}) {
+    const cleanName = String(input.name || '').trim().slice(0, 36);
+    if (!cleanName) throw new Error('Frame name is required');
+    const cleanId =
+      String(input.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') ||
+      `frame_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 18)}_${Date.now().toString(36).slice(-4)}`;
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(input.previewColor || '').trim())
+      ? String(input.previewColor).trim().toUpperCase()
+      : '#FFD54F';
+    const frame = {
+      id: cleanId,
+      name: cleanName,
+      format: String(input.format || 'gif').toLowerCase() === 'webp' ? 'webp' : 'gif',
+      assetUrl: String(input.assetUrl || `/assets/frames/${cleanId}.gif`).trim(),
+      previewColor: color,
+      level: 1,
+      maxLevel: Math.max(1, Math.min(10, Math.round(Number(input.maxLevel || 5)))),
+      upgradeCostCoins: Math.max(0, Math.round(Number(input.upgradeCostCoins || 150))),
+      priceCoins: Math.max(0, Math.round(Number(input.priceCoins || 0)))
+    };
+    const idx = this.dpFrames.findIndex((f) => f.id === cleanId);
+    if (idx >= 0) this.dpFrames[idx] = frame;
+    else this.dpFrames.unshift(frame);
+    this._notify();
+    return frame;
+  }
+
+  exportState() {
+    return {
+      branding: { ...this.branding },
+      launchInfo: { ...this.launchInfo },
+      themes: this.themes,
+      dpFrames: this.dpFrames
+    };
+  }
+
+  importState(saved) {
+    if (!saved || typeof saved !== 'object') return;
+    if (saved.branding && typeof saved.branding === 'object') {
+      this.branding = { ...this.branding, ...saved.branding };
+    }
+    if (saved.launchInfo && typeof saved.launchInfo === 'object') {
+      this.launchInfo = { ...this.launchInfo, ...saved.launchInfo };
+    }
+    if (Array.isArray(saved.themes) && saved.themes.length > 0) {
+      this.themes = saved.themes;
+    }
+    if (Array.isArray(saved.dpFrames) && saved.dpFrames.length > 0) {
+      this.dpFrames = saved.dpFrames;
+    }
   }
 }
 

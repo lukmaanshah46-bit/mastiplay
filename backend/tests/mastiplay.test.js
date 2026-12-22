@@ -402,6 +402,30 @@ test('Real-time User Portal: multi-device sync, numeric Masti ID lookup, shared 
     assert.equal(devSum.realDevices >= 2, true);
     assert.equal(devSum.devices.some((d) => d.deviceId === 'dev_realme_1' && d.accountCount === 1), true);
 
+    // Web Admin Control Panel HTML + live custom Theme / DP Frame / Gift publishing
+    const adminHtml = await fetch(`${baseUrl}/admin`).then((r) => r.text());
+    assert.equal(adminHtml.includes('MastiPlay Web Admin Panel'), true);
+
+    const thRes = await fetch(`${baseUrl}/api/admin/themes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-owner-pin': 'MASTI-OWNER-786' },
+      body: JSON.stringify({ name: 'Laptop Custom Neon', primaryHex: '#00E5FF', accentHex: '#FFD54F', priceCoins: 0 })
+    }).then((r) => r.json());
+    assert.equal(thRes.ok, true);
+
+    const cfgAfter = await fetch(`${baseUrl}/api/config`).then((r) => r.json());
+    assert.equal(cfgAfter.themes.some((t) => t.name === 'Laptop Custom Neon'), true);
+
+    const gfRes = await fetch(`${baseUrl}/api/admin/gifts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-owner-pin': 'MASTI-OWNER-786' },
+      body: JSON.stringify({ name: '2027 Admin Crown', coinCost: 777, isLucky: true, icon: 'crown' })
+    }).then((r) => r.json());
+    assert.equal(gfRes.ok, true);
+
+    const catAfter = await fetch(`${baseUrl}/api/monetization/catalog`).then((r) => r.json());
+    assert.equal(catAfter.gifts.some((g) => g.name === '2027 Admin Crown'), true);
+
     // User A sends real-time portal invite to User B
     const invitePromise = new Promise((resolve) => s2.once('portal:room_invite', resolve));
     const invAck = await new Promise((resolve) =>
@@ -445,12 +469,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     app1.services.roomManager._notifyChange();
     await new Promise((r) => setTimeout(r, 350));
 
-    const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=7017&abi=armeabi-v7a`);
+    const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6018&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.16');
+    assert.equal(updJson.latestVersionName, '1.0.17');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.16'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.17'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }

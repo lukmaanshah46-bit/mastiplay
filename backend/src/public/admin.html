@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MastiPlay Owner Control Panel — 2027 Command Center</title>
+  <style>
+    :root {
+      --bg: #080515;
+      --surface: rgba(24, 18, 48, 0.72);
+      --glass: rgba(255, 255, 255, 0.08);
+      --border: rgba(255, 255, 255, 0.16);
+      --primary: #ff2e93;
+      --secondary: #6c5ce7;
+      --gold: #ffd54f;
+      --cyan: #00e5ff;
+      --text: #f5f6ff;
+      --muted: #a6acd4;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 12% 18%, rgba(255, 46, 147, 0.22), transparent 36%),
+        radial-gradient(circle at 86% 12%, rgba(255, 213, 79, 0.18), transparent 35%),
+        radial-gradient(circle at 72% 82%, rgba(0, 229, 255, 0.16), transparent 40%),
+        var(--bg);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    .glass {
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 12px 38px rgba(0, 0, 0, 0.45);
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 16px 22px; margin-bottom: 18px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 14px;
+      background: linear-gradient(135deg, var(--primary), var(--gold));
+      display: grid; place-items: center; font-size: 22px; font-weight: 800; color: #12081a;
+    }
+    .title { font-size: 20px; font-weight: 800; margin: 0; }
+    .sub { color: var(--gold); font-size: 12px; margin-top: 2px; }
+    .btn {
+      border: 1px solid var(--border); border-radius: 12px; padding: 9px 14px;
+      color: #fff; background: var(--glass); cursor: pointer; font-weight: 600; font-size: 13px;
+      transition: transform .12s, background .15s;
+    }
+    .btn:hover { transform: translateY(-1px); background: rgba(255,255,255,.15); }
+    .btn-primary { background: linear-gradient(135deg, var(--primary), var(--secondary)); border-color: transparent; }
+    .btn-gold { background: linear-gradient(135deg, #ff9800, var(--gold)); color: #190d00; border-color: transparent; }
+    .btn-danger { background: rgba(255, 68, 92, 0.25); border-color: rgba(255, 68, 92, 0.55); color: #ffb5bf; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .stat { padding: 14px 16px; }
+    .stat .k { color: var(--muted); font-size: 12px; }
+    .stat .v { font-size: 24px; font-weight: 800; color: var(--cyan); margin-top: 4px; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .tab.active { background: linear-gradient(135deg, var(--primary), var(--secondary)); border-color: transparent; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+    .panel { padding: 18px; }
+    .panel h3 { margin: 0 0 12px; font-size: 16px; color: var(--gold); }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, select {
+      width: 100%; padding: 9px 11px; border-radius: 10px;
+      background: rgba(0,0,0,0.36); border: 1px solid var(--border);
+      color: var(--text); font-size: 13px; outline: none;
+    }
+    input[type="color"] { height: 38px; padding: 3px; cursor: pointer; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; margin-top: 8px;
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.09);
+    }
+    .swatch { width: 28px; height: 28px; border-radius: 8px; border: 1px solid #fff3; flex-shrink: 0; }
+    .badge {
+      display: inline-block; font-size: 10.5px; padding: 2px 7px; border-radius: 20px; font-weight: 700;
+      background: rgba(0, 229, 255, 0.16); color: var(--cyan); margin-left: 6px;
+    }
+    .live { background: rgba(0, 230, 118, 0.2); color: #69f0ae; }
+    #loginGate { max-width: 420px; margin: 90px auto; padding: 28px; text-align: center; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; padding: 12px 18px; border-radius: 12px;
+      background: rgba(16, 185, 129, 0.94); color: #052014; font-weight: 700; display: none; z-index: 999;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="loginGate" class="glass">
+      <div class="logo" style="margin:0 auto 12px">🎆</div>
+      <h2 style="margin:0 0 6px">MastiPlay Web Admin Panel</h2>
+      <p style="color:var(--muted);font-size:13px;margin:0 0 16px">
+        Manage Custom Themes, Animated DP Frames, New Year Gifts, Users, Devices & Rooms Live on Render
+      </p>
+      <label for="pinInput" style="text-align:left">Owner Master Key</label>
+      <input id="pinInput" type="password" value="MASTI-OWNER-786" placeholder="Enter Owner Master Key" />
+      <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="loginAdmin()">Unlock Control Panel</button>
+      <div id="loginErr" style="color:#ff8095;font-size:12px;margin-top:10px"></div>
+    </div>
+
+    <div id="appShell" class="hidden">
+      <header class="glass">
+        <div class="brand">
+          <div class="logo">🎆</div>
+          <div>
+            <h1 class="title" id="hdrTitle">MastiPlay Owner Control Center</h1>
+            <div class="sub" id="hdrSub">2027 Grand Launch Ready • Server v1.0.17 • Connected Live</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-gold" onclick="loadOverview()">Refresh Live Data</button>
+          <button class="btn btn-danger" onclick="logoutAdmin()">Lock Panel</button>
+        </div>
+      </header>
+
+      <div class="stats" id="statsGrid"></div>
+
+      <div class="tabs">
+        <button class="btn tab active" onclick="switchTab('themes', this)">Themes & Launch</button>
+        <button class="btn tab" onclick="switchTab('gifts', this)">DP Frames & Gifts</button>
+        <button class="btn tab" onclick="switchTab('devices', this)">Users & Device IDs</button>
+        <button class="btn tab" onclick="switchTab('rooms', this)">Rooms & Coins</button>
+      </div>
+
+      <!-- TAB: THEMES & BRANDING -->
+      <section id="tab-themes" class="grid">
+        <div class="glass panel">
+          <h3>Create / Publish Custom Theme to All Users</h3>
+          <label>Theme Name</label>
+          <input id="thName" placeholder="e.g. Royal New Year Midnight" />
+          <div class="row3">
+            <div><label>Primary</label><input id="thPrimary" type="color" value="#FF2E93" /></div>
+            <div><label>Secondary</label><input id="thSecondary" type="color" value="#FFB300" /></div>
+            <div><label>Accent</label><input id="thAccent" type="color" value="#FFD54F" /></div>
+          </div>
+          <div class="row2">
+            <div><label>Background</label><input id="thBg" type="color" value="#090616" /></div>
+            <div><label>Surface</label><input id="thSurface" type="color" value="#17102C" /></div>
+          </div>
+          <label>Coin Price (0 = Free for All Users)</label>
+          <input id="thPrice" type="number" value="0" />
+          <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="saveTheme()">Publish Custom Theme Live</button>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+          <h3>App Branding & Jan 1 Launch Countdown</h3>
+          <div class="row2">
+            <div><label>App Name</label><input id="brName" /></div>
+            <div><label>Tagline</label><input id="brTagline" /></div>
+          </div>
+          <label>Launch Banner Title</label>
+          <input id="lnTitle" />
+          <button class="btn btn-gold" style="width:100%;margin-top:12px" onclick="saveBranding()">Save Branding & Countdown</button>
+        </div>
+
+        <div class="glass panel">
+          <h3>Live App Themes (<span id="thCount">0</span>)</h3>
+          <div id="themesList"></div>
+        </div>
+      </section>
+
+      <!-- TAB: DP FRAMES & GIFTS -->
+      <section id="tab-gifts" class="grid hidden">
+        <div class="glass panel">
+          <h3>Add Custom Animated DP Frame</h3>
+          <label>Frame Name</label>
+          <input id="frName" placeholder="e.g. 2027 Golden Halo" />
+          <div class="row3">
+            <div><label>Format</label><select id="frFormat"><option value="gif">GIF</option><option value="webp">WebP</option></select></div>
+            <div><label>Color</label><input id="frColor" type="color" value="#FFD54F" /></div>
+            <div><label>Unlock Coins</label><input id="frPrice" type="number" value="0" /></div>
+          </div>
+          <label>Asset / Preview URL</label>
+          <input id="frUrl" placeholder="/assets/frames/new_year_2027.gif" />
+          <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="saveFrame()">Publish DP Frame Live</button>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+          <h3>Add New Year / Virtual Gift</h3>
+          <div class="row2">
+            <div><label>Gift Name</label><input id="gfName" placeholder="e.g. Diamond Fireworks" /></div>
+            <div><label>Coin Cost</label><input id="gfCost" type="number" value="100" /></div>
+          </div>
+          <div class="row2">
+            <div>
+              <label>Emoji / Icon Style</label>
+              <select id="gfIcon">
+                <option value="fireworks">🎆 Fireworks</option>
+                <option value="popper">🎉 Party Popper</option>
+                <option value="champagne">🥂 Midnight Toast</option>
+                <option value="sparkler">✨ Sparkler</option>
+                <option value="crown">👑 Royal Crown</option>
+                <option value="heart">❤️ Heart</option>
+                <option value="rocket">🚀 Rocket</option>
+              </select>
+            </div>
+            <div>
+              <label>Lucky 50x Jackpot?</label>
+              <select id="gfLucky"><option value="true">Yes (Lucky Gift)</option><option value="false">Standard Gift</option></select>
+            </div>
+          </div>
+          <button class="btn btn-gold" style="width:100%;margin-top:12px" onclick="saveGift()">Publish Gift Live</button>
+        </div>
+
+        <div class="glass panel">
+          <h3>Active DP Frames & Virtual Gifts</h3>
+          <div id="framesList"></div>
+          <h3 style="margin-top:18px">Live Gift Catalog</h3>
+          <div id="giftsList"></div>
+        </div>
+      </section>
+
+      <!-- TAB: USERS & DEVICES -->
+      <section id="tab-devices" class="grid hidden">
+        <div class="glass panel">
+          <h3>All Registered Devices (<span id="devCount">0</span> Devices • Max 4 IDs/Device)</h3>
+          <div id="devicesList"></div>
+        </div>
+        <div class="glass panel">
+          <h3>Real Users & Online Presence</h3>
+          <div id="usersList"></div>
+        </div>
+      </section>
+
+      <!-- TAB: ROOMS & COINS -->
+      <section id="tab-rooms" class="grid hidden">
+        <div class="glass panel">
+          <h3>Manage Live Rooms (Update Name / Room DP / Lock)</h3>
+          <label>Select Room</label>
+          <select id="rmSelect" onchange="fillRoomEditor()"></select>
+          <label>Room Name</label>
+          <input id="rmTitle" />
+          <label>Room DP Image URL</label>
+          <input id="rmDp" />
+          <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="saveRoom()">Update Room Live</button>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+          <h3>Transfer Coins / Promote Seller / Reset Password</h3>
+          <div class="row2">
+            <div><label>Target Masti ID</label><input id="cnMastiId" placeholder="MP-100202" /></div>
+            <div><label>Coins Amount</label><input id="cnAmount" type="number" value="5000" /></div>
+          </div>
+          <div class="row2" style="margin-top:10px">
+            <button class="btn btn-gold" onclick="grantCoins(false)">Send Coins</button>
+            <button class="btn btn-primary" onclick="grantCoins(true)">Promote Seller + Coins</button>
+          </div>
+          <div class="row2" style="margin-top:12px">
+            <input id="pwNew" placeholder="New Password (min 4 chars)" />
+            <button class="btn btn-danger" onclick="resetPass()">Reset Password</button>
+          </div>
+        </div>
+
+        <div class="glass panel">
+          <h3>Active Rooms Directory</h3>
+          <div id="roomsList"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let ownerPin = sessionStorage.getItem('mp_admin_pin') || '';
+    let state = null;
+
+    function toast(msg, err = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.background = err ? 'rgba(239, 68, 68, 0.95)' : 'rgba(16, 185, 129, 0.94)';
+      el.style.color = err ? '#fff' : '#052014';
+      el.style.display = 'block';
+      clearTimeout(window._tTimer);
+      window._tTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    async function api(path, method = 'GET', body = null) {
+      const opts = {
+        method,
+        headers: { 'Content-Type': 'application/json', 'x-owner-pin': ownerPin }
+      };
+      if (body) opts.body = JSON.stringify(body);
+      const r = await fetch(`/api${path}`, opts);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      return data;
+    }
+
+    async function loginAdmin() {
+      ownerPin = document.getElementById('pinInput').value.trim();
+      try {
+        await api('/admin/login', 'POST', { ownerPin });
+        sessionStorage.setItem('mp_admin_pin', ownerPin);
+        document.getElementById('loginGate').classList.add('hidden');
+        document.getElementById('appShell').classList.remove('hidden');
+        await loadOverview();
+      } catch (e) {
+        document.getElementById('loginErr').textContent = e.message;
+      }
+    }
+
+    function logoutAdmin() {
+      sessionStorage.removeItem('mp_admin_pin');
+      ownerPin = '';
+      location.reload();
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('section[id^="tab-"]').forEach((s) => s.classList.add('hidden'));
+      document.getElementById(`tab-${id}`).classList.remove('hidden');
+      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+    }
+
+    async function loadOverview() {
+      try {
+        state = await api('/admin/overview');
+        renderAll();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    function renderAll() {
+      if (!state) return;
+      const d = state;
+      const onlineCount = d.users.filter((u) => u.isOnline).length;
+      const realUsers = d.users.filter((u) => !u.isDemo).length;
+      document.getElementById('hdrTitle').textContent = `${d.branding.appName} Control Center`;
+      document.getElementById('hdrSub').textContent = `${d.launchInfo.title} • Server v${d.serverVersion}`;
+      document.getElementById('brName').value = d.branding.appName || '';
+      document.getElementById('brTagline').value = d.branding.tagline || '';
+      document.getElementById('lnTitle').value = d.launchInfo.title || '';
+
+      document.getElementById('statsGrid').innerHTML = `
+        <div class="glass stat"><div class="k">Live Online Users</div><div class="v">${onlineCount}</div></div>
+        <div class="glass stat"><div class="k">Real Users Joined</div><div class="v">${realUsers}</div></div>
+        <div class="glass stat"><div class="k">Tracked Devices</div><div class="v">${d.devices.realDevices} / ${d.devices.totalDevices}</div></div>
+        <div class="glass stat"><div class="k">Live Rooms</div><div class="v">${d.rooms.length}</div></div>
+        <div class="glass stat"><div class="k">Themes & Gifts</div><div class="v">${d.themes.length} / ${d.gifts.length}</div></div>
+      `;
+
+      document.getElementById('thCount').textContent = d.themes.length;
+      document.getElementById('themesList').innerHTML = d.themes.map((t) => `
+        <div class="item">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="swatch" style="background:linear-gradient(135deg,${t.primaryHex},${t.accentHex})"></div>
+            <div>
+              <strong>${t.name}</strong> <span class="badge">${t.isPaid ? t.priceCoins + ' Coins' : 'FREE'}</span>
+              <div style="font-size:11px;color:var(--muted)">ID: ${t.id} • ${t.primaryHex} / ${t.accentHex}</div>
+            </div>
+          </div>
+          <button class="btn btn-danger" onclick="delTheme('${t.id}')">Remove</button>
+        </div>
+      `).join('');
+
+      document.getElementById('framesList').innerHTML = d.dpFrames.map((f) => `
+        <div class="item">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="swatch" style="background:${f.previewColor};border-radius:50%"></div>
+            <div>
+              <strong>${f.name}</strong> <span class="badge">${f.format.toUpperCase()}</span>
+              <div style="font-size:11px;color:var(--muted)">Unlock: ${f.priceCoins} coins • Max Lv ${f.maxLevel}</div>
+            </div>
+          </div>
+        </div>
+      `).join('');
+
+      document.getElementById('giftsList').innerHTML = d.gifts.map((g) => `
+        <div class="item">
+          <div>
+            <strong>${g.name}</strong> <span class="badge">${g.coinCost} Coins</span>${g.isLucky ? '<span class="badge live">50x LUCKY</span>' : ''}
+            <div style="font-size:11px;color:var(--muted)">ID: ${g.id} • Icon: ${g.icon}</div>
+          </div>
+          <button class="btn btn-danger" onclick="delGift('${g.id}')">Remove</button>
+        </div>
+      `).join('');
+
+      document.getElementById('devCount').textContent = d.devices.totalDevices;
+      document.getElementById('devicesList').innerHTML = d.devices.devices.map((dev) => `
+        <div class="item" style="flex-direction:column;align-items:stretch">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>${dev.deviceModel} ${dev.isDemo ? '(Demo)' : ''}</strong>
+            <span class="badge ${dev.onlineCount ? 'live' : ''}">${dev.accountCount}/${dev.maxIdsPerDevice} IDs • ${dev.onlineCount} LIVE</span>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin:3px 0">ID: ${dev.deviceId} ${dev.androidRelease ? '• Android ' + dev.androidRelease : ''} ${dev.abi ? '• ' + dev.abi : ''}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+            ${dev.accounts.map((a) => `<span class="badge ${a.isOnline ? 'live' : ''}">${a.displayName} (${a.mastiId})</span>`).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      document.getElementById('usersList').innerHTML = d.users.map((u) => `
+        <div class="item">
+          <div>
+            <strong>${u.displayName}</strong> (${u.mastiId})
+            <span class="badge ${u.isOnline ? 'live' : ''}">${u.isOnline ? 'LIVE' : 'OFFLINE'}</span>
+            ${!u.isDemo ? '<span class="badge">REAL</span>' : ''}
+            <div style="font-size:11px;color:var(--muted)">Role: ${u.role} • Lv.${u.rechargeLevel}</div>
+          </div>
+          <button class="btn" onclick="pickUserId('${u.mastiId}')">Manage</button>
+        </div>
+      `).join('');
+
+      const sel = document.getElementById('rmSelect');
+      sel.innerHTML = d.rooms.map((r) => `<option value="${r.id}">${r.title} (${r.ownerMastiId})</option>`).join('');
+      fillRoomEditor();
+      document.getElementById('roomsList').innerHTML = d.rooms.map((r) => `
+        <div class="item">
+          <div style="display:flex;align-items:center;gap:10px">
+            <img src="${r.coverUrl || ''}" onerror="this.style.display='none'" style="width:40px;height:40px;border-radius:10px;object-fit:cover" />
+            <div>
+              <strong>${r.title}</strong>
+              <div style="font-size:11px;color:var(--muted)">Host: ${r.ownerName} (${r.ownerMastiId}) • ${r.viewerCount} watching</div>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function pickUserId(mastiId) {
+      document.getElementById('cnMastiId').value = mastiId;
+      switchTab('rooms', document.querySelectorAll('.tab')[3]);
+      toast(`Selected ${mastiId} in Coins/Password panel`);
+    }
+
+    function fillRoomEditor() {
+      if (!state) return;
+      const id = document.getElementById('rmSelect').value;
+      const r = state.rooms.find((x) => x.id === id);
+      if (r) {
+        document.getElementById('rmTitle').value = r.title || '';
+        document.getElementById('rmDp').value = r.coverUrl || '';
+      }
+    }
+
+    async function saveTheme() {
+      try {
+        await api('/admin/themes', 'POST', {
+          name: document.getElementById('thName').value,
+          primaryHex: document.getElementById('thPrimary').value,
+          secondaryHex: document.getElementById('thSecondary').value,
+          accentHex: document.getElementById('thAccent').value,
+          backgroundHex: document.getElementById('thBg').value,
+          surfaceHex: document.getElementById('thSurface').value,
+          priceCoins: Number(document.getElementById('thPrice').value || 0)
+        });
+        toast('Custom Theme published live!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function delTheme(id) {
+      try { await api(`/admin/themes/${encodeURIComponent(id)}`, 'DELETE'); toast('Theme removed'); await loadOverview(); }
+      catch (e) { toast(e.message, true); }
+    }
+
+    async function saveBranding() {
+      try {
+        await api('/admin/branding', 'PUT', {
+          appName: document.getElementById('brName').value,
+          tagline: document.getElementById('brTagline').value,
+          launchInfo: { title: document.getElementById('lnTitle').value }
+        });
+        toast('Branding & Countdown updated live!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveFrame() {
+      try {
+        await api('/admin/frames', 'POST', {
+          name: document.getElementById('frName').value,
+          format: document.getElementById('frFormat').value,
+          previewColor: document.getElementById('frColor').value,
+          priceCoins: Number(document.getElementById('frPrice').value || 0),
+          assetUrl: document.getElementById('frUrl').value
+        });
+        toast('DP Frame published live!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveGift() {
+      try {
+        await api('/admin/gifts', 'POST', {
+          name: document.getElementById('gfName').value,
+          coinCost: Number(document.getElementById('gfCost').value || 50),
+          icon: document.getElementById('gfIcon').value,
+          isLucky: document.getElementById('gfLucky').value === 'true'
+        });
+        toast('Gift published live!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function delGift(id) {
+      try { await api(`/admin/gifts/${encodeURIComponent(id)}`, 'DELETE'); toast('Gift removed'); await loadOverview(); }
+      catch (e) { toast(e.message, true); }
+    }
+
+    async function saveRoom() {
+      try {
+        await api('/admin/rooms/update', 'POST', {
+          roomId: document.getElementById('rmSelect').value,
+          title: document.getElementById('rmTitle').value,
+          coverUrl: document.getElementById('rmDp').value
+        });
+        toast('Room Name & DP updated live!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function grantCoins(makeSeller) {
+      try {
+        await api('/admin/coins/grant', 'POST', {
+          targetMastiId: document.getElementById('cnMastiId').value,
+          amount: Number(document.getElementById('cnAmount').value || 0),
+          makeSeller
+        });
+        toast(makeSeller ? 'Promoted Seller & transferred coins!' : 'Coins transferred!');
+        await loadOverview();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function resetPass() {
+      try {
+        await api('/admin/users/reset-password', 'POST', {
+          targetMastiId: document.getElementById('cnMastiId').value,
+          newPassword: document.getElementById('pwNew').value
+        });
+        toast('Password reset successfully!');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    if (ownerPin) loginAdmin();
+  </script>
+</body>
+</html>

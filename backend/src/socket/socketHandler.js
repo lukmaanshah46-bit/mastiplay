@@ -339,16 +339,19 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       }
     });
 
-    socket.on('room:update_settings', ({ roomId, actorId, title, coverUrl, activeSeatCount, stageStyle }, ack) => {
+    socket.on('room:update_settings', ({ roomId, actorId, title, coverUrl, activeSeatCount, stageStyle, isLocked, roomPin }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
         const result = roomManager.updateRoomSettings(targetRoomId, actorId || currentUserId, {
           title,
           coverUrl,
           activeSeatCount,
-          stageStyle
+          stageStyle,
+          isLocked,
+          roomPin
         });
         io.to(targetRoomId).emit('room:settings_updated', result);
+        io.emit('rooms:updated', { reason: 'settings_updated', roomId: targetRoomId });
         if (typeof ack === 'function') ack({ ok: true, ...result });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });

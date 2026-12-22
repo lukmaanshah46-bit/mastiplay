@@ -183,6 +183,151 @@ function createApiRouter({
     res.json(authService.getDeviceDirectorySummary());
   });
 
+  // --- Laptop / Web Admin Control Panel APIs (Owner Master Key Auth) ---
+  const requireAdminPin = (req, res, next) => {
+    const pin = String(
+      req.headers['x-owner-pin'] || req.query.ownerPin || req.body?.ownerPin || ''
+    ).trim();
+    if (pin !== 'MASTI-OWNER-786') {
+      return res.status(403).json({ error: 'Invalid Owner Master Key' });
+    }
+    next();
+  };
+
+  router.post('/admin/login', requireAdminPin, (req, res) => {
+    res.json({ ok: true, role: 'owner', appName: brandingStore.branding.appName });
+  });
+
+  router.get('/admin/overview', requireAdminPin, (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const cfg = brandingStore.getConfig();
+    const users = authService.listAllUsersWithPresence(null);
+    const devices = authService.getDeviceDirectorySummary();
+    const rooms = roomManager.listRooms();
+    res.json({
+      ok: true,
+      serverVersion: '1.0.17',
+      branding: cfg.branding,
+      launchInfo: cfg.launchInfo,
+      themes: cfg.themes,
+      dpFrames: cfg.dpFrames,
+      gifts: monetizationService.getCatalog().gifts,
+      devices,
+      users,
+      rooms,
+      coinLedger: authService.coinLedger.slice(0, 60)
+    });
+  });
+
+  router.put('/admin/branding', requireAdminPin, (req, res) => {
+    const branding = brandingStore.updateBranding(req.body || {});
+    if (io) io.emit('branding:updated', branding);
+    res.json({ ok: true, ...brandingStore.getConfig() });
+  });
+
+  router.put('/admin/launch', requireAdminPin, (req, res) => {
+    const launchInfo = brandingStore.updateLaunchInfo(req.body || {});
+    if (io) io.emit('branding:updated', brandingStore.branding);
+    res.json({ ok: true, launchInfo });
+  });
+
+  router.post('/admin/themes', requireAdminPin, (req, res) => {
+    try {
+      const theme = brandingStore.addOrUpdateTheme(req.body || {});
+      if (io) io.emit('branding:updated', brandingStore.branding);
+      res.status(201).json({ ok: true, theme, themes: brandingStore.themes });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/admin/themes/:id', requireAdminPin, (req, res) => {
+    try {
+      const themes = brandingStore.removeTheme(req.params.id);
+      if (io) io.emit('branding:updated', brandingStore.branding);
+      res.json({ ok: true, themes });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/frames', requireAdminPin, (req, res) => {
+    try {
+      const frame = brandingStore.addOrUpdateFrame(req.body || {});
+      if (io) io.emit('branding:updated', brandingStore.branding);
+      res.status(201).json({ ok: true, frame, dpFrames: brandingStore.dpFrames });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/gifts', requireAdminPin, (req, res) => {
+    try {
+      const gift = monetizationService.addOrUpdateGift(req.body || {});
+      res.status(201).json({ ok: true, gift, gifts: monetizationService.getCatalog().gifts });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/admin/gifts/:id', requireAdminPin, (req, res) => {
+    try {
+      const gifts = monetizationService.removeGift(req.params.id);
+      res.json({ ok: true, gifts });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/rooms/update', requireAdminPin, (req, res) => {
+    try {
+      const { roomId, title, coverUrl, isLocked, roomPin, activeSeatCount } = req.body || {};
+      const room = roomManager.getRoom(roomId);
+      if (!room) return res.status(404).json({ error: 'Room not found' });
+      const updated = roomManager.updateRoomSettings(roomId, room.ownerId, {
+        title,
+        coverUrl,
+        isLocked,
+        roomPin,
+        activeSeatCount
+      });
+      if (io) {
+        io.to(roomId).emit('room:settings_updated', updated);
+        io.emit('rooms:updated', { reason: 'admin_updated', roomId });
+      }
+      res.json({ ok: true, room: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/users/reset-password', requireAdminPin, (req, res) => {
+    try {
+      const { targetMastiId, newPassword } = req.body || {};
+      const owner = Array.from(authService.users.values()).find((u) => u.role === 'owner');
+      if (!owner) return res.status(400).json({ error: 'Owner account not initialized' });
+      res.json(authService.resetPasswordByOwner({ ownerId: owner.id, targetMastiId, newPassword }));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/coins/grant', requireAdminPin, (req, res) => {
+    try {
+      const { targetMastiId, amount, makeSeller = false } = req.body || {};
+      const owner = Array.from(authService.users.values()).find((u) => u.role === 'owner');
+      if (!owner) return res.status(400).json({ error: 'Owner account not initialized' });
+      if (makeSeller) {
+        const result = authService.assignSellerAndCoins({ ownerId: owner.id, targetMastiId, coinsToSeller: amount });
+        return res.json({ ok: true, ...result });
+      }
+      const result = authService.transferSellerToUser({ sellerId: owner.id, targetMastiId, amount });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // --- Social Graph: Following, Followers & Mutual Friends ---
   router.get('/social/:userId', (req, res) => {
     try {
@@ -587,7 +732,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9018 : isArm32 ? 6018 : 7018;
+    let latestVersionCode = isX86 ? 9019 : isArm32 ? 6019 : 7019;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -608,7 +753,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7018;
+        latestVersionCode = 7019;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -628,7 +773,7 @@ function createApiRouter({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.16',
+      latestVersionName: '1.0.17',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -638,7 +783,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.16`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.17`
     });
   });
 
@@ -672,7 +817,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.16.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.17.apk`);
   });
 
   router.get('/apks', (req, res) => {

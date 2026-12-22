@@ -561,6 +561,7 @@ class RoomManager {
     if (typeof roomPin === 'string' && roomPin.trim()) {
       room.roomPin = roomPin.trim().slice(0, 8);
     }
+    this._notifyChange();
     return {
       roomId,
       title: room.title,

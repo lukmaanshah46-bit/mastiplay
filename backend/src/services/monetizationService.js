@@ -58,16 +58,68 @@ const CURRENCY_TO_COINS = {
 };
 
 class MonetizationService {
-  constructor(authService, { rng = null } = {}) {
+  constructor(authService, { rng = null, brandingStore = null } = {}) {
     this.authService = authService;
+    this.brandingStore = brandingStore;
     this.rng = rng || (() => crypto.randomInt(0, 10000) / 10000);
+    this.gifts = GIFT_CATALOG.map((g) => ({ ...g }));
     this.transactions = [];
     this.paymentIntents = new Map();
+    this._onChange = null;
+  }
+
+  setOnChange(cb) {
+    this._onChange = typeof cb === 'function' ? cb : null;
+  }
+
+  _notify() {
+    if (this._onChange) this._onChange();
+  }
+
+  exportState() {
+    return { gifts: this.gifts };
+  }
+
+  importState(saved) {
+    if (saved && Array.isArray(saved.gifts) && saved.gifts.length > 0) {
+      this.gifts = saved.gifts;
+    }
+  }
+
+  addOrUpdateGift(input = {}) {
+    const cleanName = String(input.name || '').trim().slice(0, 36);
+    if (!cleanName) throw new Error('Gift name is required');
+    const cleanId =
+      String(input.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') ||
+      `gift_custom_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 16)}_${Date.now().toString(36).slice(-4)}`;
+    const gift = {
+      id: cleanId,
+      name: cleanName,
+      coinCost: Math.max(1, Math.round(Number(input.coinCost || 25))),
+      isLucky: Boolean(input.isLucky),
+      icon: String(input.icon || 'sparkler').trim()
+    };
+    const idx = this.gifts.findIndex((g) => g.id === cleanId);
+    if (idx >= 0) this.gifts[idx] = gift;
+    else this.gifts.unshift(gift);
+    this._notify();
+    return gift;
+  }
+
+  removeGift(giftId) {
+    if (this.gifts.length <= 1) throw new Error('At least one gift must remain');
+    const before = this.gifts.length;
+    this.gifts = this.gifts.filter((g) => g.id !== giftId);
+    if (this.gifts.length !== before) this._notify();
+    return this.gifts;
   }
 
   getCatalog() {
     return {
-      gifts: GIFT_CATALOG,
+      gifts: this.gifts,
       paymentProviders: PAYMENT_PROVIDERS,
       supportedCurrencies: Object.keys(CURRENCY_TO_COINS)
     };
@@ -87,7 +139,7 @@ class MonetizationService {
     const sender = this.authService.getUserById(senderId);
     if (!sender) throw new Error('Sender not found');
 
-    const gift = GIFT_CATALOG.find((g) => g.id === giftId);
+    const gift = this.gifts.find((g) => g.id === giftId);
     if (!gift) throw new Error('Unknown gift');
 
     if (sender.coins < gift.coinCost) {
@@ -211,7 +263,8 @@ class MonetizationService {
   unlockTheme({ userId, themeId }) {
     const user = this.authService.getUserById(userId);
     if (!user) throw new Error('User not found');
-    const theme = THEMES.find((t) => t.id === themeId);
+    const allThemes = this.brandingStore ? this.brandingStore.themes : THEMES;
+    const theme = allThemes.find((t) => t.id === themeId);
     if (!theme) throw new Error('Theme not found');
 
     if (!user.unlockedThemes.includes(themeId)) {
@@ -230,7 +283,8 @@ class MonetizationService {
   upgradeDpFrame({ userId, frameId }) {
     const user = this.authService.getUserById(userId);
     if (!user) throw new Error('User not found');
-    const frame = DP_FRAMES.find((f) => f.id === frameId);
+    const allFrames = this.brandingStore ? this.brandingStore.dpFrames : DP_FRAMES;
+    const frame = allFrames.find((f) => f.id === frameId);
     if (!frame) throw new Error('DP Frame not found');
 
     const currentLevel = user.frameLevels[frameId] || 0;

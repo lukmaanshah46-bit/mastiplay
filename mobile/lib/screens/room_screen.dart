@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -856,107 +857,151 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       key: _roomCaptureKey,
       child: Scaffold(
       backgroundColor: theme.background,
+      extendBodyBehindAppBar: true,
+      extendBody: true,
       appBar: _isFullscreen
           ? null
           : AppBar(
-              toolbarHeight: 50,
+              toolbarHeight: 48,
               automaticallyImplyLeading: false,
               backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
               elevation: 0,
               flexibleSpace: ClipRect(
                 child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                   child: Container(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         colors: [
-                          Colors.white.withValues(alpha: 0.14),
-                          theme.surface.withValues(alpha: 0.45),
+                          Colors.white.withValues(alpha: 0.08),
+                          Colors.black.withValues(alpha: 0.14),
                         ],
                       ),
-                      border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.18))),
+                      border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.14))),
                     ),
                   ),
                 ),
               ),
-              title: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 15,
-                    backgroundColor: theme.primary,
-                    backgroundImage: _roomDpUrl.isNotEmpty ? NetworkImage(_roomDpUrl) : null,
-                    child: _roomDpUrl.isEmpty ? const Icon(Icons.tv, size: 16, color: Colors.white) : null,
+              title: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () => _openRoomProfileAndEditSheet(app),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _roomTitle,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                    ),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 14,
+                        backgroundColor: Colors.white.withValues(alpha: 0.12),
+                        backgroundImage: _roomCoverProvider(_roomDpUrl),
+                        child: _roomCoverProvider(_roomDpUrl) == null
+                            ? const Icon(Icons.live_tv_rounded, size: 15, color: Colors.white)
+                            : null,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _roomTitle,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.bold),
+                            ),
+                            Text(
+                              _isSuperAdmin(app) ? 'Tap to edit Name / DP & Profile' : 'Tap for Room Profile',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: theme.accent.withValues(alpha: 0.9), fontSize: 9),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isSuperAdmin(app))
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, right: 2),
+                          child: Icon(Icons.edit_rounded, size: 13, color: theme.accent),
+                        ),
+                    ],
                   ),
-                ],
+                ),
               ),
               actions: [
-                IconButton(
+                _transparentTopAction(
                   tooltip: 'Masti AI Co-Host (Search, Music, Tasks, Device)',
-                  icon: Icon(Icons.auto_awesome, color: theme.accent, size: 20),
+                  icon: Icon(Icons.auto_awesome_rounded, color: theme.accent, size: 18),
                   onPressed: () => showMastiAiSheet(
                     context,
                     onPlayTrack: (tr) => _playAudioTrack(app, tr, playlist: [tr], index: 0),
                   ),
                 ),
-                IconButton(
+                _transparentTopAction(
                   tooltip: 'Invite Online Users to This Room',
-                  icon: const Icon(Icons.person_add_alt_1_rounded, color: Colors.greenAccent, size: 20),
+                  icon: const Icon(Icons.person_add_alt_1_rounded, color: Colors.greenAccent, size: 18),
                   onPressed: () => _openInvitePeopleSheet(app),
                 ),
-                IconButton(
+                _transparentTopAction(
                   tooltip: 'Room Visitors (${_visitors.length})',
-                  icon: Badge(label: Text('${_visitors.length}'), child: const Icon(Icons.people_alt)),
+                  icon: Badge(label: Text('${_visitors.length}'), child: const Icon(Icons.people_alt_rounded, color: Colors.white, size: 18)),
                   onPressed: () => _openVisitorsSheet(app),
                 ),
-                IconButton(
+                _transparentTopAction(
                   tooltip: 'Room Settings (Title, Seats, Volume, Theme, Admins)',
-                  icon: const Icon(Icons.settings, size: 21, color: Colors.amber),
+                  icon: const Icon(Icons.tune_rounded, size: 18, color: Colors.amber),
                   onPressed: () => _openRoomSettingsSheet(app),
                 ),
-                PopupMenuButton<String>(
-                  tooltip: 'Minimize or Exit Room',
-                  icon: const Icon(Icons.exit_to_app_rounded, color: Colors.redAccent),
-                  onSelected: (choice) {
-                    if (choice == 'minimize') {
-                      _minimizeRoom();
-                    } else if (choice == 'exit') {
-                      _exitRoom();
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'minimize',
-                      child: Row(
-                        children: [
-                          Icon(Icons.picture_in_picture_alt_rounded, color: Colors.amber),
-                          SizedBox(width: 8),
-                          Text('Minimize Room'),
-                        ],
+                Container(
+                  margin: const EdgeInsets.only(right: 6, left: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                  ),
+                  child: PopupMenuButton<String>(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Minimize or Exit Room',
+                    icon: const Icon(Icons.power_settings_new_rounded, color: Colors.redAccent, size: 18),
+                    onSelected: (choice) {
+                      if (choice == 'minimize') {
+                        _minimizeRoom();
+                      } else if (choice == 'exit') {
+                        _exitRoom();
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'minimize',
+                        child: Row(
+                          children: [
+                            Icon(Icons.picture_in_picture_alt_rounded, color: Colors.amber),
+                            SizedBox(width: 8),
+                            Text('Minimize Room'),
+                          ],
+                        ),
                       ),
-                    ),
-                    PopupMenuItem(
-                      value: 'exit',
-                      child: Row(
-                        children: [
-                          Icon(Icons.exit_to_app_rounded, color: Colors.redAccent),
-                          SizedBox(width: 8),
-                          Text('Exit Room'),
-                        ],
+                      PopupMenuItem(
+                        value: 'exit',
+                        child: Row(
+                          children: [
+                            Icon(Icons.exit_to_app_rounded, color: Colors.redAccent),
+                            SizedBox(width: 8),
+                            Text('Exit Room'),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
       body: Container(
+        width: double.infinity,
+        height: double.infinity,
         decoration: BoxDecoration(
           gradient: LinearGradient(
             colors: fullBgColors,
@@ -969,20 +1014,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
                 )
-              : (_roomDpUrl.isNotEmpty
+              : (_roomCoverProvider(_roomDpUrl) != null
                   ? DecorationImage(
-                      image: NetworkImage(_roomDpUrl),
+                      image: _roomCoverProvider(_roomDpUrl)!,
                       fit: BoxFit.cover,
                       colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
                     )
                   : null),
         ),
-        child: SafeArea(
-          top: !_isFullscreen,
-          bottom: !_isFullscreen,
-          left: !_isFullscreen,
-          right: !_isFullscreen,
-          child: Stack(
+        child: Stack(
             children: [
               // Royal MastiPlay Logo & Filigree Backdrop behind seats and comments
               if (_customBgImagePath == null && !_isFullscreen)
@@ -998,27 +1038,39 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-              Column(
-                children: [
-                  if (_videoModeEnabled)
-                    (_isFullscreen
-                        ? Expanded(child: RepaintBoundary(child: _buildVideoSection(app, theme)))
-                        : RepaintBoundary(child: _buildVideoSection(app, theme))),
-                  if (!_isFullscreen) ...[
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: RepaintBoundary(child: _buildSeatStage(app, theme, user)),
+              Padding(
+                padding: EdgeInsets.only(
+                  top: _isFullscreen ? 0 : (MediaQuery.paddingOf(context).top + 50),
+                  left: _isFullscreen ? 0 : MediaQuery.paddingOf(context).left,
+                  right: _isFullscreen ? 0 : MediaQuery.paddingOf(context).right,
+                ),
+                child: Column(
+                  children: [
+                    if (_videoModeEnabled)
+                      (_isFullscreen
+                          ? Expanded(child: RepaintBoundary(child: _buildVideoSection(app, theme)))
+                          : RepaintBoundary(child: _buildVideoSection(app, theme))),
+                    if (!_isFullscreen) ...[
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (ctx, constraints) => SingleChildScrollView(
+                            padding: EdgeInsets.only(
+                              top: constraints.maxHeight > 420 ? 4 : 0,
+                              bottom: 4,
+                            ),
+                            child: RepaintBoundary(child: _buildSeatStage(app, theme, user)),
+                          ),
+                        ),
                       ),
-                    ),
-                    // Compact Transparent Comment Area at the bottom so all seats & full background stay visible
-                    SizedBox(
-                      height: 118,
-                      child: RepaintBoundary(child: _buildLiveChat(theme)),
-                    ),
-                    _buildBottomControlBar(app, theme, user),
+                      // Compact Transparent Comment Area at the bottom so all seats & full background stay visible
+                      SizedBox(
+                        height: 118,
+                        child: RepaintBoundary(child: _buildLiveChat(theme)),
+                      ),
+                      _buildBottomControlBar(app, theme, user),
+                    ],
                   ],
-                ],
+                ),
               ),
               // Royal Achiever Car Entry Overlay
               if (_entryBannerName != null)
@@ -1081,7 +1133,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           ),
         ),
       ),
-    ),
     ),
     );
   }
@@ -2086,24 +2137,28 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Widget _buildSeatStage(AppState app, MastiTheme theme, MastiUser user) {
     final visibleCount = _activeSeatCount.clamp(2, 20);
     final columns = visibleCount <= 2 ? 2 : 5;
+    final sz = MediaQuery.sizeOf(context);
+    final compactRatio = sz.height < 720 ? 1.04 : (sz.width > 560 ? 1.15 : 0.96);
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
       color: Colors.transparent,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           if (visibleCount == 2)
             _buildCoupleDualSeats(app, theme, user)
           else
             GridView.builder(
               shrinkWrap: true,
+              padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: visibleCount,
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: columns,
-                mainAxisSpacing: 6,
+                mainAxisSpacing: 4,
                 crossAxisSpacing: 6,
-                childAspectRatio: 0.96,
+                childAspectRatio: compactRatio,
               ),
               itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx, large: false),
             ),
@@ -2718,114 +2773,152 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
-  Widget _buildBottomControlBar(AppState app, MastiTheme theme, MastiUser user) {
+  Widget _transparentCtrlIcon({
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onPressed,
+  }) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
-      color: Colors.black.withValues(alpha: 0.42),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_mentionUserName != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4, left: 4),
-              child: Row(
+      margin: const EdgeInsets.symmetric(horizontal: 2),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+      ),
+      child: IconButton(
+        padding: const EdgeInsets.all(6),
+        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        tooltip: tooltip,
+        icon: Icon(icon, color: color, size: 19),
+        onPressed: onPressed,
+      ),
+    );
+  }
+
+  Widget _buildBottomControlBar(AppState app, MastiTheme theme, MastiUser user) {
+    return ClipRRect(
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(6, 6, 6, 6 + MediaQuery.paddingOf(context).bottom),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.white.withValues(alpha: 0.09),
+                Colors.black.withValues(alpha: 0.22),
+              ],
+            ),
+            border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.16))),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_mentionUserName != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4, left: 4),
+                  child: Row(
+                    children: [
+                      Chip(
+                        label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                        onDeleted: () => setState(() => _mentionUserName = null),
+                      ),
+                    ],
+                  ),
+                ),
+              Row(
                 children: [
-                  Chip(
-                    label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
-                    visualDensity: VisualDensity.compact,
-                    onDeleted: () => setState(() => _mentionUserName = null),
+                  Expanded(
+                    child: TextField(
+                      controller: _chatCtrl,
+                      focusNode: _chatFocus,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendComment(app),
+                      decoration: InputDecoration(
+                        hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap name...',
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white.withValues(alpha: 0.08),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+                        ),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.send_rounded, size: 17, color: Colors.white),
+                          onPressed: () => _sendComment(app),
+                        ),
+                      ),
+                    ),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Emoji Reactions',
+                    icon: Icons.emoji_emotions_outlined,
+                    color: Colors.amber,
+                    onPressed: () => _openEmojiPicker(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Mic Mute (Media stays playing)',
+                    icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    color: _micMuted ? Colors.redAccent : theme.accent,
+                    onPressed: () async {
+                      setState(() => _micMuted = !_micMuted);
+                      _rt.setMicMuted(_micMuted);
+                      await app.native.setMicMuted(_micMuted);
+                    },
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Speaker',
+                    icon: _speakerOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                    color: Colors.white,
+                    onPressed: () async {
+                      setState(() => _speakerOn = !_speakerOn);
+                      await app.native.setSpeakerEnabled(_speakerOn);
+                    },
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Installed Apps (Broadcast Screen)',
+                    icon: Icons.apps_rounded,
+                    color: Colors.greenAccent,
+                    onPressed: () => _openInRoomAppsSheet(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Music & Online Songs',
+                    icon: Icons.album_rounded,
+                    color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent,
+                    onPressed: () => _openOnlineMusicSearchSheet(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Watch Video, YouTube & Screen Share',
+                    icon: _isScreenSharing ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+                    color: _isScreenSharing ? Colors.greenAccent : Colors.lightBlueAccent,
+                    onPressed: () => _openShareSheet(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Inbox (Followers & Friends)',
+                    icon: Icons.mail_outline_rounded,
+                    color: Colors.amberAccent,
+                    onPressed: () => showInboxThreadsSheet(context, app, screenCaptureKey: _roomCaptureKey),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Gifts & Lucky Gift',
+                    icon: Icons.card_giftcard_rounded,
+                    color: Colors.pinkAccent,
+                    onPressed: () => _openGiftSheet(app),
                   ),
                 ],
               ),
-            ),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _chatCtrl,
-                  focusNode: _chatFocus,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendComment(app),
-                  decoration: InputDecoration(
-                    hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap name to @mention...',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.send, size: 18),
-                      onPressed: () => _sendComment(app),
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Emoji Reactions',
-                icon: const Icon(Icons.emoji_emotions_outlined, color: Colors.amber, size: 22),
-                onPressed: () => _openEmojiPicker(app),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Mic Mute (Media stays playing)',
-                icon: Icon(_micMuted ? Icons.mic_off : Icons.mic, color: _micMuted ? Colors.redAccent : theme.accent, size: 22),
-                onPressed: () async {
-                  setState(() => _micMuted = !_micMuted);
-                  _rt.setMicMuted(_micMuted);
-                  await app.native.setMicMuted(_micMuted);
-                },
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Speaker',
-                icon: Icon(_speakerOn ? Icons.volume_up : Icons.volume_off, color: Colors.white, size: 22),
-                onPressed: () async {
-                  setState(() => _speakerOn = !_speakerOn);
-                  await app.native.setSpeakerEnabled(_speakerOn);
-                },
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Installed Apps (Broadcast Screen)',
-                icon: const Icon(Icons.apps, color: Colors.greenAccent, size: 22),
-                onPressed: () => _openInRoomAppsSheet(app),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Music & Online Songs',
-                icon: Icon(Icons.album_rounded,
-                    color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent, size: 22),
-                onPressed: () => _openOnlineMusicSearchSheet(app),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Watch Video, YouTube & Screen Share',
-                icon: Icon(_isScreenSharing ? Icons.stop_screen_share : Icons.screen_share,
-                    color: _isScreenSharing ? Colors.greenAccent : Colors.lightBlueAccent, size: 22),
-                onPressed: () => _openShareSheet(app),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Inbox (Followers & Friends)',
-                icon: const Icon(Icons.mail_outline_rounded, color: Colors.amberAccent, size: 22),
-                onPressed: () => showInboxThreadsSheet(context, app, screenCaptureKey: _roomCaptureKey),
-              ),
-              IconButton(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
-                tooltip: 'Gifts & Lucky Gift',
-                icon: const Icon(Icons.card_giftcard, color: Colors.pinkAccent, size: 22),
-                onPressed: () => _openGiftSheet(app),
-              ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -4421,6 +4514,201 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     (seat.displayName ?? 'U').characters.first.toUpperCase(),
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: large ? 22 : 13),
                   )),
+      ),
+    );
+  }
+
+  ImageProvider? _roomCoverProvider(String url) {
+    final clean = url.trim();
+    if (clean.isEmpty) return null;
+    if (clean.startsWith('data:image')) {
+      try {
+        final idx = clean.indexOf('base64,');
+        if (idx != -1) {
+          return MemoryImage(base64Decode(clean.substring(idx + 7)));
+        }
+      } catch (_) {}
+      return null;
+    }
+    return NetworkImage(clean);
+  }
+
+  Widget _transparentTopAction({
+    required String tooltip,
+    required Widget icon,
+    required VoidCallback onPressed,
+  }) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: IconButton(
+        padding: const EdgeInsets.all(6),
+        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        tooltip: tooltip,
+        icon: icon,
+        onPressed: onPressed,
+      ),
+    );
+  }
+
+  void _openRoomProfileAndEditSheet(AppState app) {
+    final canEdit = _isSuperAdmin(app);
+    final nameCtrl = TextEditingController(text: _roomTitle);
+    final dpCtrl = TextEditingController(text: _roomDpUrl.startsWith('data:') ? '' : _roomDpUrl);
+    String previewDp = _roomDpUrl;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: app.activeTheme.surface.withValues(alpha: 0.94),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final prov = _roomCoverProvider(previewDp);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 18 + MediaQuery.of(ctx).viewInsets.bottom),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 28,
+                        backgroundColor: app.activeTheme.primary.withValues(alpha: 0.25),
+                        backgroundImage: prov,
+                        child: prov == null ? const Icon(Icons.live_tv_rounded, color: Colors.white, size: 28) : null,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(_roomTitle, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                            Text(
+                              'Host: ${widget.roomSummary.ownerName} (${widget.roomSummary.ownerMastiId})',
+                              style: TextStyle(color: app.activeTheme.accent, fontSize: 12),
+                            ),
+                            Text(
+                              'ID: ${widget.roomSummary.id} • ${widget.roomSummary.category}',
+                              style: const TextStyle(color: Colors.white60, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy Room ID',
+                        icon: const Icon(Icons.copy_rounded, color: Colors.white70),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: widget.roomSummary.id));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Copied Room ID: ${widget.roomSummary.id}')),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Chip(label: Text('${_seats.where((s) => s.userId != null).length}/$_activeSeatCount Seats')),
+                      const SizedBox(width: 8),
+                      Chip(label: Text('${_visitors.length} Visitors')),
+                    ],
+                  ),
+                  if (canEdit) ...[
+                    const Divider(height: 22),
+                    const Text('Quick Room Name & Room DP Editor', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: nameCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: const InputDecoration(
+                        labelText: 'Room Name',
+                        prefixIcon: Icon(Icons.edit_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: dpCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      onChanged: (v) => setSheetState(() => previewDp = v.trim()),
+                      decoration: const InputDecoration(
+                        labelText: 'Room DP Image URL (optional)',
+                        prefixIcon: Icon(Icons.image_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.photo_library_rounded, size: 17),
+                          label: const Text('Pick Phone Photo as DP'),
+                          onPressed: () async {
+                            final picked = await app.native.pickLocalImagePath();
+                            if (picked == null || picked.isEmpty) return;
+                            final enc = await app.native.encodeSafeImageBase64(picked);
+                            if (enc['safe'] == false) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(enc['reason']?.toString() ?? 'Blocked by Safety Filter')),
+                                );
+                              }
+                              return;
+                            }
+                            final b64 = enc['base64']?.toString() ?? '';
+                            if (b64.isNotEmpty) {
+                              setSheetState(() {
+                                previewDp = 'data:image/jpeg;base64,$b64';
+                                dpCtrl.clear();
+                              });
+                            }
+                          },
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.celebration_rounded, size: 17, color: Colors.amber),
+                          label: const Text('2027 Gala DP'),
+                          onPressed: () {
+                            const preset = 'https://picsum.photos/seed/masti_ny2027/640/360';
+                            dpCtrl.text = preset;
+                            setSheetState(() => previewDp = preset);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.check_circle_rounded),
+                      label: const Text('Save Room Name & DP'),
+                      onPressed: () async {
+                        final newTitle = nameCtrl.text.trim().isEmpty ? _roomTitle : nameCtrl.text.trim();
+                        final newDp = previewDp.trim();
+                        setState(() {
+                          _roomTitle = newTitle;
+                          _roomDpUrl = newDp;
+                        });
+                        Navigator.pop(ctx);
+                        await _rt.emitWithAck('room:update_settings', {
+                          'roomId': widget.roomSummary.id,
+                          'actorId': app.user!.id,
+                          'title': _roomTitle,
+                          if (newDp.isNotEmpty) 'coverUrl': newDp,
+                        });
+                        await app.refreshRooms();
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

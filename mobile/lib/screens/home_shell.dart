@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -1070,38 +1071,160 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  ImageProvider? _coverProvider(String url) {
+    final clean = url.trim();
+    if (clean.isEmpty) return null;
+    if (clean.startsWith('data:image')) {
+      try {
+        final idx = clean.indexOf('base64,');
+        if (idx != -1) {
+          return MemoryImage(base64Decode(clean.substring(idx + 7)));
+        }
+      } catch (_) {}
+      return null;
+    }
+    return NetworkImage(clean);
+  }
+
+  void _openExternalRoomProfileSheet(AppState app, RoomSummary room) {
+    final theme = app.activeTheme;
+    final cov = _coverProvider(room.coverUrl);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: theme.surface.withValues(alpha: 0.94),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: theme.accent.withValues(alpha: 0.65), width: 1.5),
+                    image: cov != null ? DecorationImage(image: cov, fit: BoxFit.cover) : null,
+                  ),
+                  child: cov == null ? const Icon(Icons.live_tv_rounded, color: Colors.white, size: 32) : null,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(room.title, style: const TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 3),
+                      Text('Host: ${room.ownerName} (${room.ownerMastiId})', style: TextStyle(color: theme.accent, fontSize: 12.5)),
+                      Text('Room ID: ${room.id} • ${room.category}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Chip(label: Text('Seats: ${room.occupiedSeats}/${room.maxSeats}')),
+                Chip(label: Text('${room.viewerCount} Watching')),
+                Chip(label: Text('${room.minQuality}-${room.maxQuality}')),
+                if (room.isLocked) const Chip(label: Text('🔒 PIN Locked')),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.meeting_room_rounded, size: 18),
+                    label: const Text('Join Room'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      if (room.isLocked && room.ownerId != app.user?.id) {
+                        _promptLockedRoomPin(room);
+                        return;
+                      }
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 17, color: Colors.amber),
+                  label: const Text('DM Host'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    showDirectChatSheet(context, app, {
+                      'id': room.ownerId,
+                      'mastiId': room.ownerMastiId,
+                      'displayName': room.ownerName,
+                      'avatarUrl': room.coverUrl,
+                    });
+                  },
+                ),
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  tooltip: 'Copy Room ID',
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: room.id));
+                    _showSnack('Copied Room ID: ${room.id}');
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildRoomCard(RoomSummary room, MastiTheme theme, {bool showLiveBadge = false}) {
+    final cov = _coverProvider(room.coverUrl);
     return _glassPanel(
       margin: const EdgeInsets.only(bottom: 10),
       radius: 18,
       borderColor: showLiveBadge ? theme.accent.withValues(alpha: 0.34) : Colors.white.withValues(alpha: 0.2),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        leading: Stack(
-          children: [
-            Container(
-              width: 54,
-              height: 54,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [theme.primary.withValues(alpha: 0.85), theme.secondary.withValues(alpha: 0.85)],
+        onTap: () => _openExternalRoomProfileSheet(context.read<AppState>(), room),
+        leading: GestureDetector(
+          onTap: () => _openExternalRoomProfileSheet(context.read<AppState>(), room),
+          child: Stack(
+            children: [
+              Container(
+                width: 54,
+                height: 54,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [theme.primary.withValues(alpha: 0.65), theme.secondary.withValues(alpha: 0.65)],
+                  ),
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.26)),
+                  image: cov != null ? DecorationImage(image: cov, fit: BoxFit.cover) : null,
                 ),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+                child: cov == null ? const Icon(Icons.live_tv_rounded, color: Colors.white, size: 28) : null,
               ),
-              child: const Icon(Icons.live_tv_rounded, color: Colors.white, size: 28),
-            ),
-            if (showLiveBadge)
-              Positioned(
-                top: 2,
-                left: 2,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                  decoration: BoxDecoration(color: Colors.redAccent, borderRadius: BorderRadius.circular(6)),
-                  child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+              if (showLiveBadge)
+                Positioned(
+                  top: 2,
+                  left: 2,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(color: Colors.redAccent.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(6)),
+                    child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
         title: Text(room.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         subtitle: Padding(
@@ -1119,7 +1242,29 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
         ),
-            trailing: FilledButton(
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+              ),
+              child: IconButton(
+                tooltip: 'Room Profile & Details',
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                padding: EdgeInsets.zero,
+                icon: Icon(Icons.account_circle_outlined, color: theme.accent, size: 19),
+                onPressed: () => _openExternalRoomProfileSheet(context.read<AppState>(), room),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: theme.primary.withValues(alpha: 0.72),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
               onPressed: () {
                 if (room.isLocked && room.ownerId != context.read<AppState>().user?.id) {
                   _promptLockedRoomPin(room);
@@ -1131,6 +1276,8 @@ class _HomeShellState extends State<HomeShell> {
               },
               child: const Text('Join'),
             ),
+          ],
+        ),
       ),
     );
   }

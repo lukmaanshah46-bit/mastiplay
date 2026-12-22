@@ -42,7 +42,7 @@ function createMastiPlayApp(options = {}) {
   const authService = new AuthService();
   const syncEngine = new SyncEngine({ driftToleranceMs: options.driftToleranceMs || 650 });
   const roomManager = new RoomManager(syncEngine, authService);
-  const monetizationService = new MonetizationService(authService, { rng: options.rng });
+  const monetizationService = new MonetizationService(authService, { rng: options.rng, brandingStore });
   const miniGamesService = new MiniGamesService(authService, { rng: options.rng });
   const apkCatalogService = new ApkCatalogService();
   const inboxService = new InboxService();
@@ -54,16 +54,31 @@ function createMastiPlayApp(options = {}) {
     authService.importState(saved.auth);
     roomManager.importState(saved.rooms);
     inboxService.importState(saved.inbox);
+    brandingStore.importState(saved.branding);
+    monetizationService.importState(saved.monetization);
   }
   const persistAll = () =>
     persistence.scheduleSave(() => ({
       auth: authService.exportState(),
       rooms: roomManager.exportState(),
-      inbox: inboxService.exportState()
+      inbox: inboxService.exportState(),
+      branding: brandingStore.exportState(),
+      monetization: monetizationService.exportState()
     }));
   authService.setOnChange(persistAll);
   roomManager.setOnChange(persistAll);
   inboxService.setOnChange(persistAll);
+  brandingStore.setOnChange(persistAll);
+  monetizationService.setOnChange(persistAll);
+
+  // Serve Laptop/Web Admin Control Panel at /admin (and / redirect)
+  const adminHtmlPath = path.resolve(__dirname, 'public/admin.html');
+  app.get('/admin', (req, res) => {
+    res.sendFile(adminHtmlPath);
+  });
+  app.get('/', (req, res) => {
+    res.redirect('/admin');
+  });
 
   app.use(
     '/api',
