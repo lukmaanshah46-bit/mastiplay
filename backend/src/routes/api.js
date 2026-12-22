@@ -206,7 +206,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.18',
+      serverVersion: '1.0.19',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -590,6 +590,36 @@ function createApiRouter({
     }
   });
 
+  router.post('/games/teenpatti/play', (req, res) => {
+    try {
+      const result = miniGamesService.playTeenPattiRound(req.body);
+      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/games/dragon-tiger/play', (req, res) => {
+    try {
+      const result = miniGamesService.playDragonTigerRound(req.body);
+      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/games/lucky777/play', (req, res) => {
+    try {
+      const result = miniGamesService.playLucky777Spin(req.body);
+      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // --- Multi-Platform Global & Regional MP3 Search (Deezer + iTunes IN + Audius + Archive) ---
   const musicCache = new Map();
   async function searchMusicTracks(rawQuery) {
@@ -732,7 +762,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9020 : isArm32 ? 6020 : 7020;
+    let latestVersionCode = isX86 ? 9021 : isArm32 ? 6021 : 7021;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -753,7 +783,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7020;
+        latestVersionCode = 7021;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -763,17 +793,17 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Real-Time User Portal: New users appear LIVE instantly, share/copy IDs, 1-tap Room Invite & Join the exact same room',
-      'Persistent Cloud Accounts & Canonical Rooms: Zero lost users or mismatched room IDs across reconnects',
-      'All-Android Compatibility & Auto-Config: Full support for Realme/ColorOS Android 9 (armeabi-v7a + arm64-v8a) through Android 16+',
-      'Anti-Cache OTA Updater: Fresh APK version verification, ColorOS/OEM installer cascade & no stale cached builds',
-      'Clean Video Player: 3s auto-hide controls, Screen Size Fit/Fill, Watch History Resume & Dual-Audio Switcher'
+      'Royal Host Throne & Top 3 Gifters Leaderboard Podium + Live Gift Marquee Ticker',
+      'VIP Entry Animation Queue (Royal Supercar, Imperial Dragon, Phoenix Wings & 2027 Chariot) + Animated Speaking Mic Wave Rings',
+      'Pro Categorized Gift Pack (Popular, Lucky 50x, Couple CP, Luxury Cars/Planes/Yacht/Galaxy) with Multipliers (x1-x520) & Send-to-All-on-Mic',
+      'Full Hello Yo Mic Seat Emojis + Randomizer Dice/RPS + 3D Stage Animations + Tap-to-Like Floating Hearts',
+      'All-Android Compatibility & Clean Vivo V50 Glass UI'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.18',
+      latestVersionName: '1.0.19',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -783,7 +813,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.18`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.19`
     });
   });
 
@@ -817,7 +847,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.18.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.19.apk`);
   });
 
   router.get('/apks', (req, res) => {

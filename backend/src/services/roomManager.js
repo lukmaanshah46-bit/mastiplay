@@ -201,6 +201,7 @@ class RoomManager {
       seats,
       viewers: new Map(), // userId -> { joinedAtMs, unlocked, blocked, unlockReason, approvalRequested }
       visitorHistory: [], // [{ userId, mastiId, displayName, avatarUrl, joinedAtMs }]
+      roomContributors: new Map(), // userId -> { userId, mastiId, displayName, avatarUrl, totalCoins }
       superAdmins: new Set(), // Max 4 Super Admins (title, DP, seats, media + moderation)
       admins: new Set(), // Max 30 Normal Admins (kick, boot, block, mute)
       kickedViewers: new Map(), // userId -> kickedUntilMs
@@ -552,7 +553,7 @@ class RoomManager {
     if ([2, 5, 10, 15, 20].includes(Number(activeSeatCount))) {
       room.activeSeatCount = Number(activeSeatCount);
     }
-    if (['couple', 'mehfil', 'party'].includes(stageStyle)) {
+    if (['couple', 'mehfil', 'party', 'throne'].includes(stageStyle)) {
       room.stageStyle = stageStyle;
     }
     if (typeof isLocked === 'boolean') {
@@ -719,6 +720,34 @@ class RoomManager {
     return { roomId, activeSeatCount: clamped, seats: room.seats };
   }
 
+  recordGiftContribution(roomId, senderId, coins) {
+    const room = this.rooms.get(roomId);
+    if (!room || !senderId) return [];
+    if (!room.roomContributors) room.roomContributors = new Map();
+    const user = this.authService.getUserById(senderId);
+    const prev = room.roomContributors.get(senderId) || {
+      userId: senderId,
+      mastiId: user?.mastiId || 'MP-GUEST',
+      displayName: user?.displayName || 'Guest',
+      avatarUrl: user?.avatarUrl || '',
+      totalCoins: 0
+    };
+    prev.displayName = user?.displayName || prev.displayName;
+    prev.avatarUrl = user?.avatarUrl || prev.avatarUrl;
+    prev.totalCoins += Math.max(0, Number(coins || 0));
+    room.roomContributors.set(senderId, prev);
+    return this.getTopContributors(roomId);
+  }
+
+  getTopContributors(roomId) {
+    const room = this.rooms.get(roomId);
+    if (!room || !room.roomContributors) return [];
+    return Array.from(room.roomContributors.values())
+      .sort((a, b) => b.totalCoins - a.totalCoins)
+      .slice(0, 10)
+      .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+  }
+
   getRoomSnapshot(roomId, viewerUserId = null, nowMs = Date.now()) {
     const room = this.rooms.get(roomId);
     if (!room) return null;
@@ -742,6 +771,7 @@ class RoomManager {
       admins: Array.from(room.admins),
       blockedViewers: Array.from(room.blockedViewers),
       visitorHistory: room.visitorHistory.slice(0, 30),
+      topContributors: this.getTopContributors(roomId),
       pendingApprovals: Array.from(room.pendingApprovals),
       chatMessages: room.chatMessages.slice(-40),
       media: this.syncEngine.snapshot(room.media, nowMs),

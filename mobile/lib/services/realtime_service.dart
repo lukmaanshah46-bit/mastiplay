@@ -11,6 +11,7 @@ typedef UnlockCallback = void Function(String reason);
 typedef ApprovalRequestCallback = void Function(List<String> pendingUsers);
 typedef AccessUpdateCallback = void Function(Map<String, dynamic> accessData);
 typedef RemoteScreenCallback = void Function(bool active, String? label);
+typedef MapEventCallback = void Function(Map<String, dynamic> data);
 
 class RealtimeService {
   io.Socket? _socket;
@@ -42,6 +43,9 @@ class RealtimeService {
     required ApprovalRequestCallback onApprovalRequested,
     AccessUpdateCallback? onAccessUpdated,
     RemoteScreenCallback? onRemoteScreenChanged,
+    MapEventCallback? onViewerJoined,
+    MapEventCallback? onLikeHeartBurst,
+    MapEventCallback? onSeatEmojiBurst,
   }) async {
     disconnect();
 
@@ -102,8 +106,22 @@ class RealtimeService {
 
     _socket!.on('room:viewer_joined', (data) {
       if (data is Map && data['userId'] != null) {
-        final peerId = data['userId'].toString();
+        final map = Map<String, dynamic>.from(data);
+        final peerId = map['userId'].toString();
         _roomPeers.add(peerId);
+        if (onViewerJoined != null) onViewerJoined(map);
+      }
+    });
+
+    _socket!.on('room:like_heart_burst', (data) {
+      if (data is Map && onLikeHeartBurst != null) {
+        onLikeHeartBurst(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:seat_emoji_burst', (data) {
+      if (data is Map && onSeatEmojiBurst != null) {
+        onSeatEmojiBurst(Map<String, dynamic>.from(data));
       }
     });
 

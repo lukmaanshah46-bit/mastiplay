@@ -25,6 +25,11 @@ class AppState extends ChangeNotifier {
 
   List<MastiTheme> themes = _fallbackThemes;
   List<DpFrame> dpFrames = _fallbackFrames;
+  List<EntryEffectItem> entryEffects = _fallbackEntries;
+  List<MicRingItem> micRings = _fallbackMicRings;
+  String activeEntryId = 'entry_royal_car';
+  String activeMicRingId = 'ring_neon_pulse';
+  bool reduceRoomAnimations = false;
   List<RoomSummary> rooms = _fallbackRooms;
   List<GiftItem> gifts = _fallbackGifts;
   List<ApkPluginItem> apkPlugins = _fallbackApks;
@@ -196,6 +201,13 @@ class AppState extends ChangeNotifier {
         if (decoded is List) {
           aiHistory = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
         }
+      }
+      final rawFx = await native.loadPref('room_fx_prefs_v1');
+      if (rawFx != null && rawFx.isNotEmpty) {
+        final fx = Map<String, dynamic>.from(jsonDecode(rawFx) as Map);
+        activeEntryId = fx['activeEntryId']?.toString() ?? activeEntryId;
+        activeMicRingId = fx['activeMicRingId']?.toString() ?? activeMicRingId;
+        reduceRoomAnimations = fx['reduceRoomAnimations'] == true;
       }
     } catch (_) {}
     notifyListeners();
@@ -729,6 +741,29 @@ class AppState extends ChangeNotifier {
     return dpFrames.firstWhere((f) => f.id == targetId, orElse: () => dpFrames.first);
   }
 
+  EntryEffectItem get activeEntryEffect =>
+      entryEffects.firstWhere((e) => e.id == activeEntryId, orElse: () => entryEffects.first);
+
+  MicRingItem get activeMicRing =>
+      micRings.firstWhere((r) => r.id == activeMicRingId, orElse: () => micRings.first);
+
+  Future<void> setRoomFxPreferences({String? entryId, String? micRingId, bool? reduceMotion}) async {
+    if (entryId != null) activeEntryId = entryId;
+    if (micRingId != null) activeMicRingId = micRingId;
+    if (reduceMotion != null) reduceRoomAnimations = reduceMotion;
+    try {
+      await native.savePref(
+        'room_fx_prefs_v1',
+        jsonEncode({
+          'activeEntryId': activeEntryId,
+          'activeMicRingId': activeMicRingId,
+          'reduceRoomAnimations': reduceRoomAnimations,
+        }),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
   Future<void> refreshDeviceApks({bool force = false}) async {
     if (_apksLoaded && !force && installedUserApps.isNotEmpty) return;
     try {
@@ -811,6 +846,16 @@ class AppState extends ChangeNotifier {
       if (cfg['dpFrames'] is List) {
         dpFrames = (cfg['dpFrames'] as List)
             .map((e) => DpFrame.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (cfg['entryEffects'] is List) {
+        entryEffects = (cfg['entryEffects'] as List)
+            .map((e) => EntryEffectItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (cfg['micRings'] is List) {
+        micRings = (cfg['micRings'] as List)
+            .map((e) => MicRingItem.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
       }
 
@@ -1961,21 +2006,52 @@ class AppState extends ChangeNotifier {
     ),
   ];
 
+  static final List<EntryEffectItem> _fallbackEntries = [
+    const EntryEffectItem(id: 'entry_royal_car', name: 'Royal Supercar', badge: 'VIP Ride', emoji: '🏎️', primaryColor: Color(0xFFFF9800), secondaryColor: Color(0xFFFF2E93)),
+    const EntryEffectItem(id: 'entry_new_year_2027', name: '2027 Fireworks Chariot', badge: '2027 Gala', emoji: '🎆', primaryColor: Color(0xFFFFD54F), secondaryColor: Color(0xFFFF2E93)),
+    const EntryEffectItem(id: 'entry_dragon_gold', name: 'Golden Imperial Dragon', badge: 'Mythic', emoji: '🐉', primaryColor: Color(0xFFFFC107), secondaryColor: Color(0xFFFF5722), priceCoins: 800),
+    const EntryEffectItem(id: 'entry_phoenix_wings', name: 'Cyber Phoenix Wings', badge: 'Phoenix', emoji: '🦅', primaryColor: Color(0xFFE040FB), secondaryColor: Color(0xFF00E5FF), priceCoins: 600),
+    const EntryEffectItem(id: 'entry_yacht_vip', name: 'Billionaire Yacht', badge: 'King', emoji: '🛳️', primaryColor: Color(0xFF00E5FF), secondaryColor: Color(0xFF3A86FF), priceCoins: 1500),
+  ];
+
+  static final List<MicRingItem> _fallbackMicRings = [
+    const MicRingItem(id: 'ring_neon_pulse', name: 'Neon Pulse Wave', color: Color(0xFF00E5FF), style: 'double_wave'),
+    const MicRingItem(id: 'ring_golden_throne', name: 'Royal Gold Halo', color: Color(0xFFFFD54F), style: 'crown_halo'),
+    const MicRingItem(id: 'ring_fire_flame', name: 'Blazing Spectrum', color: Color(0xFFFF5722), style: 'flame_burst'),
+    const MicRingItem(id: 'ring_pink_couple', name: 'Love Heart Wave', color: Color(0xFFFF4081), style: 'love_pulse'),
+    const MicRingItem(id: 'ring_ny_2027', name: '2027 Starlight Ring', color: Color(0xFFB388FF), style: 'starlight'),
+  ];
+
   static final List<GiftItem> _fallbackGifts = [
-    const GiftItem(id: 'gift_ny_sparkler', name: '2027 Gold Sparkler', coinCost: 30, isLucky: false, icon: 'sparkler'),
-    const GiftItem(id: 'gift_ny_popper', name: 'New Year Party Popper', coinCost: 75, isLucky: true, icon: 'popper'),
-    const GiftItem(id: 'gift_ny_champagne', name: 'Midnight Celebration', coinCost: 150, isLucky: true, icon: 'champagne'),
-    const GiftItem(id: 'gift_ny_fireworks', name: '2027 Grand Fireworks', coinCost: 500, isLucky: true, icon: 'fireworks'),
-    const GiftItem(id: 'gift_ny_launch_trophy', name: 'Jan 1 Launch Crown', coinCost: 1200, isLucky: true, icon: 'crown'),
-    const GiftItem(id: 'gift_heart', name: 'Glowing Heart', coinCost: 10, isLucky: false, icon: 'heart'),
-    const GiftItem(id: 'gift_flower', name: 'Rose Bouquet', coinCost: 25, isLucky: false, icon: 'flower'),
-    const GiftItem(id: 'gift_couple', name: 'Couple Love', coinCost: 99, isLucky: false, icon: 'couple'),
-    const GiftItem(id: 'gift_ring', name: 'Diamond Ring', coinCost: 199, isLucky: false, icon: 'ring'),
-    const GiftItem(id: 'gift_mic_gold', name: 'Golden Mic', coinCost: 50, isLucky: false, icon: 'mic'),
-    const GiftItem(id: 'gift_lucky_dice', name: 'Lucky Dice', coinCost: 100, isLucky: true, icon: 'dice'),
-    const GiftItem(id: 'gift_lucky_rocket', name: 'Lucky Rocket', coinCost: 250, isLucky: true, icon: 'rocket'),
-    const GiftItem(id: 'gift_castle', name: 'Mehfil Castle', coinCost: 500, isLucky: true, icon: 'castle'),
-    const GiftItem(id: 'gift_royal_crown', name: 'Masti Crown', coinCost: 1000, isLucky: true, icon: 'crown'),
+    const GiftItem(id: 'gift_ny_sparkler', name: '2027 Gold Sparkler', coinCost: 30, isLucky: false, icon: 'sparkler', emoji: '✨', category: 'newyear', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_ny_popper', name: 'New Year Party Popper', coinCost: 75, isLucky: true, icon: 'popper', emoji: '🎉', category: 'newyear', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_ny_champagne', name: 'Midnight Celebration', coinCost: 150, isLucky: true, icon: 'champagne', emoji: '🥂', category: 'newyear', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_ny_fireworks', name: '2027 Grand Fireworks', coinCost: 500, isLucky: true, icon: 'fireworks', emoji: '🎆', category: 'newyear', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_ny_launch_trophy', name: 'Jan 1 Launch Crown', coinCost: 1200, isLucky: true, icon: 'crown', emoji: '👑', category: 'newyear', effectType: 'universe'),
+    const GiftItem(id: 'gift_chai', name: 'Masala Chai', coinCost: 5, isLucky: false, icon: 'chai', emoji: '☕', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_heart', name: 'Glowing Heart', coinCost: 10, isLucky: false, icon: 'heart', emoji: '💖', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_lollipop', name: 'Sweet Lollipop', coinCost: 15, isLucky: false, icon: 'lollipop', emoji: '🍭', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_kiss', name: 'Flying Kiss', coinCost: 20, isLucky: false, icon: 'kiss', emoji: '💋', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_flower', name: 'Rose Bouquet', coinCost: 25, isLucky: false, icon: 'flower', emoji: '🌹', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_mic_gold', name: 'Golden Mic', coinCost: 50, isLucky: false, icon: 'mic', emoji: '🎙️', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_teddy', name: 'Cuddle Bear', coinCost: 66, isLucky: false, icon: 'teddy', emoji: '🧸', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_rose_99', name: '99 Roses', coinCost: 99, isLucky: false, icon: 'flower', emoji: '💐', category: 'popular', effectType: 'burst'),
+    const GiftItem(id: 'gift_lucky_clover', name: 'Lucky Clover', coinCost: 20, isLucky: true, icon: 'clover', emoji: '🍀', category: 'lucky', effectType: 'burst'),
+    const GiftItem(id: 'gift_lucky_wheel', name: 'Spinning Wheel', coinCost: 88, isLucky: true, icon: 'wheel', emoji: '🎡', category: 'lucky', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_lucky_dice', name: 'Lucky Dice', coinCost: 100, isLucky: true, icon: 'dice', emoji: '🎲', category: 'lucky', effectType: 'burst'),
+    const GiftItem(id: 'gift_lucky_dragon', name: 'Dragon Egg', coinCost: 188, isLucky: true, icon: 'dragon', emoji: '🐉', category: 'lucky', effectType: 'dragon'),
+    const GiftItem(id: 'gift_lucky_rocket', name: 'Lucky Rocket', coinCost: 250, isLucky: true, icon: 'rocket', emoji: '🚀', category: 'lucky', effectType: 'plane'),
+    const GiftItem(id: 'gift_treasure_box', name: 'Gold Treasure Box', coinCost: 300, isLucky: true, icon: 'treasure', emoji: '🧰', category: 'lucky', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_couple', name: 'Couple Love', coinCost: 99, isLucky: false, icon: 'couple', emoji: '💑', category: 'couple', effectType: 'burst'),
+    const GiftItem(id: 'gift_ring', name: 'Diamond Ring', coinCost: 199, isLucky: false, icon: 'ring', emoji: '💍', category: 'couple', effectType: 'burst'),
+    const GiftItem(id: 'gift_love_lock', name: 'CP Love Lock', coinCost: 299, isLucky: false, icon: 'lock', emoji: '🔐', category: 'couple', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_wedding_carriage', name: 'Royal Baraat', coinCost: 1314, isLucky: true, icon: 'carriage', emoji: '🎠', category: 'couple', effectType: 'castle'),
+    const GiftItem(id: 'gift_castle', name: 'Mehfil Castle', coinCost: 500, isLucky: true, icon: 'castle', emoji: '🏰', category: 'luxury', effectType: 'castle'),
+    const GiftItem(id: 'gift_sports_car', name: 'Ferrari Supercar', coinCost: 999, isLucky: true, icon: 'car', emoji: '🏎️', category: 'luxury', effectType: 'car'),
+    const GiftItem(id: 'gift_royal_crown', name: 'Masti Crown', coinCost: 1000, isLucky: true, icon: 'crown', emoji: '👑', category: 'luxury', effectType: 'fireworks'),
+    const GiftItem(id: 'gift_private_jet', name: 'Private Jet', coinCost: 1888, isLucky: true, icon: 'plane', emoji: '🛩️', category: 'luxury', effectType: 'plane'),
+    const GiftItem(id: 'gift_luxury_yacht', name: 'Dubai Yacht', coinCost: 2500, isLucky: true, icon: 'yacht', emoji: '🛳️', category: 'luxury', effectType: 'yacht'),
+    const GiftItem(id: 'gift_universe_castle', name: 'Galaxy Kingdom', coinCost: 5000, isLucky: true, icon: 'universe', emoji: '🌌', category: 'luxury', effectType: 'universe'),
   ];
 
   static final List<ApkPluginItem> _fallbackApks = [

@@ -1,5 +1,12 @@
 import 'package:flutter/material.dart';
 
+Color parseColorHex(String? hex, Color fallback) {
+  if (hex == null || hex.isEmpty) return fallback;
+  final clean = hex.replaceFirst('#', '').trim();
+  if (clean.length != 6 && clean.length != 8) return fallback;
+  return Color(int.parse(clean.length == 6 ? 'FF$clean' : clean, radix: 16));
+}
+
 class MastiTheme {
   final String id;
   final String name;
@@ -28,22 +35,16 @@ class MastiTheme {
   });
 
   factory MastiTheme.fromJson(Map<String, dynamic> json) {
-    Color parseHex(String? hex, Color fallback) {
-      if (hex == null || hex.isEmpty) return fallback;
-      final clean = hex.replaceFirst('#', '');
-      return Color(int.parse('FF$clean', radix: 16));
-    }
-
     return MastiTheme(
       id: json['id'] ?? 'neon_pulse',
       name: json['name'] ?? 'Neon Pulse',
       isPaid: json['isPaid'] == true,
       priceCoins: (json['priceCoins'] ?? 0) as int,
-      primary: parseHex(json['primaryHex'], const Color(0xFFFF2E93)),
-      secondary: parseHex(json['secondaryHex'], const Color(0xFF6C5CE7)),
-      background: parseHex(json['backgroundHex'], const Color(0xFF0D0B1A)),
-      surface: parseHex(json['surfaceHex'], const Color(0xFF18142E)),
-      accent: parseHex(json['accentHex'], const Color(0xFF00E5FF)),
+      primary: parseColorHex(json['primaryHex'], const Color(0xFFFF2E93)),
+      secondary: parseColorHex(json['secondaryHex'], const Color(0xFF6C5CE7)),
+      background: parseColorHex(json['backgroundHex'], const Color(0xFF0D0B1A)),
+      surface: parseColorHex(json['surfaceHex'], const Color(0xFF18142E)),
+      accent: parseColorHex(json['accentHex'], const Color(0xFF00E5FF)),
       wallpaperUrl: json['wallpaperUrl']?.toString() ?? '',
       isDark: json['isDark'] != false,
     );
@@ -314,6 +315,9 @@ class GiftItem {
   final int coinCost;
   final bool isLucky;
   final String icon;
+  final String emoji;
+  final String category;
+  final String effectType;
 
   const GiftItem({
     required this.id,
@@ -321,14 +325,71 @@ class GiftItem {
     required this.coinCost,
     required this.isLucky,
     required this.icon,
+    this.emoji = '🎁',
+    this.category = 'popular',
+    this.effectType = 'burst',
   });
 
   factory GiftItem.fromJson(Map<String, dynamic> json) => GiftItem(
-        id: json['id'] ?? '',
-        name: json['name'] ?? 'Gift',
-        coinCost: (json['coinCost'] ?? 10) as int,
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? 'Gift',
+        coinCost: (json['coinCost'] as num?)?.toInt() ?? 10,
         isLucky: json['isLucky'] == true,
-        icon: json['icon'] ?? 'rose',
+        icon: json['icon']?.toString() ?? 'rose',
+        emoji: json['emoji']?.toString() ?? '🎁',
+        category: json['category']?.toString() ?? 'popular',
+        effectType: json['effectType']?.toString() ?? 'burst',
+      );
+}
+
+class EntryEffectItem {
+  final String id;
+  final String name;
+  final String badge;
+  final String emoji;
+  final Color primaryColor;
+  final Color secondaryColor;
+  final int priceCoins;
+
+  const EntryEffectItem({
+    required this.id,
+    required this.name,
+    required this.badge,
+    required this.emoji,
+    required this.primaryColor,
+    required this.secondaryColor,
+    this.priceCoins = 0,
+  });
+
+  factory EntryEffectItem.fromJson(Map<String, dynamic> json) => EntryEffectItem(
+        id: json['id']?.toString() ?? 'entry_royal_car',
+        name: json['name']?.toString() ?? 'Royal Supercar',
+        badge: json['badge']?.toString() ?? 'VIP',
+        emoji: json['emoji']?.toString() ?? '🏎️',
+        primaryColor: parseColorHex(json['primaryHex']?.toString(), const Color(0xFFFF9800)),
+        secondaryColor: parseColorHex(json['secondaryHex']?.toString(), const Color(0xFFFF2E93)),
+        priceCoins: (json['priceCoins'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class MicRingItem {
+  final String id;
+  final String name;
+  final Color color;
+  final String style;
+
+  const MicRingItem({
+    required this.id,
+    required this.name,
+    required this.color,
+    required this.style,
+  });
+
+  factory MicRingItem.fromJson(Map<String, dynamic> json) => MicRingItem(
+        id: json['id']?.toString() ?? 'ring_neon_pulse',
+        name: json['name']?.toString() ?? 'Neon Pulse',
+        color: parseColorHex(json['colorHex']?.toString(), const Color(0xFF00E5FF)),
+        style: json['style']?.toString() ?? 'double_wave',
       );
 }
 

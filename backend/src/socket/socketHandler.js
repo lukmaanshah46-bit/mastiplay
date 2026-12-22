@@ -92,12 +92,15 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         }
 
         const latestVisitor = snapshot.visitorHistory && snapshot.visitorHistory[0];
+        const joinedUser = authService ? authService.getUserById(userId) : null;
         socket.to(roomId).emit('room:viewer_joined', {
           userId,
           mastiId: latestVisitor?.mastiId || 'MP-GUEST',
           displayName: latestVisitor?.displayName || 'Guest',
           avatarUrl: latestVisitor?.avatarUrl || '',
           activeFrameId: latestVisitor?.activeFrameId || 'frame_starter_glow',
+          activeEntryId: joinedUser?.activeEntryId || 'entry_royal_car',
+          rechargeLevel: joinedUser?.rechargeLevel || 1,
           viewerCount: snapshot.viewerCount
         });
         if (typeof ack === 'function') ack({ ok: true, room: snapshot });
@@ -426,16 +429,20 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       if (typeof ack === 'function') ack({ ok: true, dm });
     });
 
-    // Gifting & Lucky Gift in real-time
-    socket.on('room:send_gift', ({ roomId, senderId, recipientId, giftId }, ack) => {
+    // Gifting & Lucky Gift in real-time (supports bulk quantity + Send-to-All-on-Mic)
+    socket.on('room:send_gift', ({ roomId, senderId, recipientId, recipientIds, giftId, quantity }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
         const tx = monetizationService.sendGift({
           senderId: senderId || currentUserId,
           recipientId,
-          giftId
+          recipientIds,
+          giftId,
+          quantity
         });
         roomManager.unlockViewerByGift(targetRoomId, tx.senderId);
+        tx.roomId = targetRoomId;
+        tx.topContributors = roomManager.recordGiftContribution(targetRoomId, tx.senderId, tx.spentCoins);
         io.to(targetRoomId).emit('room:gift', tx);
         io.to(`user:${tx.senderId}`).emit('room:preview_unlocked', {
           roomId: targetRoomId,
@@ -446,6 +453,33 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
+    });
+
+    // Tap-to-Like Floating Hearts & Hello Yo Live Mic Seat Emoji Reactions
+    socket.on('room:like_heart', ({ roomId, userId, count }, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (targetRoomId) {
+        io.to(targetRoomId).emit('room:like_heart_burst', {
+          roomId: targetRoomId,
+          userId: userId || currentUserId,
+          count: Math.max(1, Math.min(10, Number(count || 1)))
+        });
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('room:seat_emoji', ({ roomId, userId, seatIndex, emoji, label }, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (targetRoomId && emoji) {
+        io.to(targetRoomId).emit('room:seat_emoji_burst', {
+          roomId: targetRoomId,
+          userId: userId || currentUserId,
+          seatIndex: typeof seatIndex === 'number' ? seatIndex : -1,
+          emoji: String(emoji).slice(0, 12),
+          label: String(label || '').slice(0, 28)
+        });
+      }
+      if (typeof ack === 'function') ack({ ok: true });
     });
 
     socket.on('disconnect', () => {

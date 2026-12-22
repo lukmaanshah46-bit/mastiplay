@@ -26,9 +26,11 @@ class _HomeShellState extends State<HomeShell> {
   String _discoverCategory = 'All';
   String _portalPeopleFilter = 'all'; // all | online | real
   String _appSearchQuery = '';
-  String _gameResultText = 'Pick Greedy Gaming or Cricket to play and earn coins!';
+  String _gameResultText = 'Pick any live game below to play and win coins!';
   String _selectedGreedyItem = 'tomato';
-  final int _greedyBet = 20;
+  int _greedyBet = 20;
+  String _dragonSide = 'dragon';
+  final List<String> _gameStreaks = [];
   final _brandNameCtrl = TextEditingController();
   bool _openingMyRoom = false;
   String? _promptedUpdateVersion;
@@ -1291,12 +1293,12 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _buildGamingTab(AppState app, MastiTheme theme) {
     final greedyItems = const [
-      {'id': 'tomato', 'label': 'Tomato 5x'},
-      {'id': 'corn', 'label': 'Corn 5x'},
-      {'id': 'burger', 'label': 'Burger 10x'},
-      {'id': 'pizza', 'label': 'Pizza 15x'},
-      {'id': 'chicken', 'label': 'Roast 25x'},
-      {'id': 'steak', 'label': 'Steak 45x'},
+      {'id': 'tomato', 'label': '🍅 5x'},
+      {'id': 'corn', 'label': '🌽 5x'},
+      {'id': 'burger', 'label': '🍔 10x'},
+      {'id': 'pizza', 'label': '🍕 15x'},
+      {'id': 'chicken', 'label': '🍗 25x'},
+      {'id': 'steak', 'label': '🥩 45x'},
     ];
 
     return ListView(
@@ -1308,32 +1310,28 @@ class _HomeShellState extends State<HomeShell> {
             gradient: LinearGradient(colors: [theme.secondary, theme.primary]),
             borderRadius: BorderRadius.circular(18),
           ),
-          child: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Text('MastiPlay Gaming Zone', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-              SizedBox(height: 4),
-              Text('Greedy Gaming, Cricket Sixer, Lucky Spin & Installed Game APKs', style: TextStyle(color: Colors.white70, fontSize: 12)),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('MastiPlay Live Gaming', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 4),
+                    Text('Greedy Wheel • Teen Patti • Dragon vs Tiger • Lucky 777 • Cricket', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(14)),
+                child: Text('🪙 ${app.formatCoins(app.user?.coins ?? 0)}', style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12)),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Card(
-          color: theme.surface,
-          margin: const EdgeInsets.only(bottom: 12),
-          child: ListTile(
-            leading: Icon(Icons.auto_awesome, color: theme.accent),
-            title: const Text('AI Strategy & Coin Odds Transparency', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-            subtitle: const Text(
-              'Greedy slots multiply 5x–45x per round. Play responsibly & track coin goals in Masti AI Tasks.',
-              style: TextStyle(color: Colors.white70, fontSize: 11),
-            ),
-            trailing: TextButton(
-              onPressed: () => showMastiAiSheet(context, initialTab: 1),
-              child: const Text('Track Goal'),
-            ),
-          ),
-        ),
+        const SizedBox(height: 12),
+        // Stake & Result Bar
         Card(
           color: theme.surface,
           child: Padding(
@@ -1341,40 +1339,127 @@ class _HomeShellState extends State<HomeShell> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_gameResultText, style: TextStyle(color: theme.accent, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 12),
-                const Text('Greedy Gaming — Pick Food Slot:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
+                Text(_gameResultText, style: TextStyle(color: theme.accent, fontWeight: FontWeight.w700, fontSize: 13)),
+                if (_gameStreaks.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _gameStreaks.take(8).map((s) => Container(
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(s, style: const TextStyle(color: Colors.white70, fontSize: 10.5)),
+                      )).toList(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Text('Stake: ', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+                    for (final amt in [20, 100, 500])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text('$amt', style: const TextStyle(fontSize: 11)),
+                          selected: _greedyBet == amt,
+                          onSelected: (_) => setState(() => _greedyBet = amt),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text('1. Greedy Wheel (5x–45x Weighted Algorithm)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: greedyItems.map((item) {
                     return ChoiceChip(
-                      label: Text(item['label']!, style: const TextStyle(fontSize: 12)),
+                      label: Text(item['label']!, style: const TextStyle(fontSize: 11.5)),
                       selected: _selectedGreedyItem == item['id'],
                       onSelected: (_) => setState(() => _selectedGreedyItem = item['id']!),
                     );
                   }).toList(),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton.icon(
-                        icon: const Icon(Icons.fastfood),
+                        icon: const Icon(Icons.fastfood, size: 17),
                         label: Text('Spin Greedy ($_greedyBet)'),
                         onPressed: () => _playGreedy(app),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: FilledButton.tonalIcon(
-                        icon: const Icon(Icons.sports_cricket),
-                        label: const Text('Cricket Sixer (20)'),
+                        icon: const Icon(Icons.sports_cricket, size: 17),
+                        label: Text('Cricket ($_greedyBet)'),
                         onPressed: () => _playCricket(app),
                       ),
                     ),
                   ],
+                ),
+                const Divider(height: 22),
+                const Text('2. Teen Patti (52-Card Shuffle) & Lucky 777 (Up to 50x)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.deepPurple),
+                        icon: const Icon(Icons.style_rounded, size: 17),
+                        label: Text('Teen Patti ($_greedyBet)'),
+                        onPressed: () => _playTeenPatti(app),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.amber.shade800),
+                        icon: const Icon(Icons.casino_rounded, size: 17),
+                        label: Text('Lucky 777 ($_greedyBet)'),
+                        onPressed: () => _playLucky777(app),
+                      ),
+                    ),
+                  ],
+                ),
+                const Divider(height: 22),
+                const Text('3. Dragon vs Tiger vs Tie (1.95x / 8x)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    for (final entry in [
+                      {'id': 'dragon', 'label': '🐉 Dragon'},
+                      {'id': 'tie', 'label': '⚡ Tie 8x'},
+                      {'id': 'tiger', 'label': '🐅 Tiger'},
+                    ])
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: ChoiceChip(
+                            label: Text(entry['label']!, style: const TextStyle(fontSize: 11)),
+                            selected: _dragonSide == entry['id'],
+                            onSelected: (_) => setState(() => _dragonSide = entry['id']!),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.bolt_rounded, color: Colors.amberAccent),
+                    label: Text('Play ${_dragonSide.toUpperCase()} ($_greedyBet)'),
+                    onPressed: () => _playDragonTiger(app),
+                  ),
                 ),
               ],
             ),
@@ -2671,11 +2756,13 @@ class _HomeShellState extends State<HomeShell> {
         ],
       });
       app.user!.coins = (res['balance'] as num).toInt();
+      final winName = (res['winningItem'] as Map)['name'];
       setState(() {
-        _gameResultText = 'Greedy Round #${res['roundNumber']}: Winner ${(res['winningItem'] as Map)['name']} | Payout: ${res['payout']} coins';
+        _gameStreaks.insert(0, '$winName ${(res['winningItem'] as Map)['multiplier']}x');
+        _gameResultText = 'Greedy #${res['roundNumber']}: $winName | Won ${res['payout']} coins!';
       });
-    } catch (_) {
-      setState(() => _gameResultText = 'Greedy Demo: Landed on Pizza (15x) — connect backend for live payouts!');
+    } catch (e) {
+      setState(() => _gameResultText = 'Greedy check connection: $e');
     }
   }
 
@@ -2683,15 +2770,72 @@ class _HomeShellState extends State<HomeShell> {
     try {
       final res = await app.api.postJson('/games/cricket/play', {
         'userId': app.user!.id,
-        'stakeCoins': 20,
+        'stakeCoins': _greedyBet,
         'prediction': 'boundary',
       });
       app.user!.coins = (res['balance'] as num).toInt();
+      final lbl = (res['outcome'] as Map)['label'];
       setState(() {
-        _gameResultText = 'Cricket Ball: ${(res['outcome'] as Map)['label']} | Payout: ${res['payout']} coins';
+        _gameStreaks.insert(0, '🏏 $lbl');
+        _gameResultText = 'Cricket: $lbl | Won ${res['payout']} coins!';
       });
-    } catch (_) {
-      setState(() => _gameResultText = 'Cricket Demo: Hit a Boundary 4! — connect backend for live payouts!');
+    } catch (e) {
+      setState(() => _gameResultText = 'Cricket check connection: $e');
+    }
+  }
+
+  Future<void> _playTeenPatti(AppState app) async {
+    try {
+      final res = await app.api.postJson('/games/teenpatti/play', {
+        'userId': app.user!.id,
+        'stakeCoins': _greedyBet,
+      });
+      app.user!.coins = (res['balance'] as num).toInt();
+      final cards = (res['cards'] as List).map((c) => c['label']).join(' ');
+      final rank = res['handRank']?.toString() ?? 'High Card';
+      setState(() {
+        _gameStreaks.insert(0, '🃏 $rank');
+        _gameResultText = 'Teen Patti [$cards] • $rank (${res['multiplier']}x) • Won ${res['payout']} coins!';
+      });
+    } catch (e) {
+      setState(() => _gameResultText = 'Teen Patti check connection: $e');
+    }
+  }
+
+  Future<void> _playDragonTiger(AppState app) async {
+    try {
+      final res = await app.api.postJson('/games/dragon-tiger/play', {
+        'userId': app.user!.id,
+        'stakeCoins': _greedyBet,
+        'side': _dragonSide,
+      });
+      app.user!.coins = (res['balance'] as num).toInt();
+      final d = (res['dragonCard'] as Map)['label'];
+      final t = (res['tigerCard'] as Map)['label'];
+      final w = res['winner']?.toString().toUpperCase();
+      setState(() {
+        _gameStreaks.insert(0, '$w ($d vs $t)');
+        _gameResultText = 'Dragon $d vs Tiger $t → $w WON! Payout: ${res['payout']} coins';
+      });
+    } catch (e) {
+      setState(() => _gameResultText = 'Dragon Tiger check connection: $e');
+    }
+  }
+
+  Future<void> _playLucky777(AppState app) async {
+    try {
+      final res = await app.api.postJson('/games/lucky777/play', {
+        'userId': app.user!.id,
+        'stakeCoins': _greedyBet,
+      });
+      app.user!.coins = (res['balance'] as num).toInt();
+      final reels = (res['reels'] as List).join(' | ');
+      setState(() {
+        _gameStreaks.insert(0, reels);
+        _gameResultText = '[ $reels ] ${res['label']} • Won ${res['payout']} coins!';
+      });
+    } catch (e) {
+      setState(() => _gameResultText = 'Lucky 777 check connection: $e');
     }
   }
 

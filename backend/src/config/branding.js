@@ -175,6 +175,62 @@ const DP_FRAMES = [
   }
 ];
 
+const ENTRY_EFFECTS = [
+  {
+    id: 'entry_royal_car',
+    name: 'Royal Supercar',
+    badge: 'VIP Ride',
+    emoji: '🏎️',
+    primaryHex: '#FF9800',
+    secondaryHex: '#FF2E93',
+    priceCoins: 0
+  },
+  {
+    id: 'entry_new_year_2027',
+    name: '2027 Fireworks Chariot',
+    badge: '2027 Gala',
+    emoji: '🎆',
+    primaryHex: '#FFD54F',
+    secondaryHex: '#FF2E93',
+    priceCoins: 0
+  },
+  {
+    id: 'entry_dragon_gold',
+    name: 'Golden Imperial Dragon',
+    badge: 'Mythic',
+    emoji: '🐉',
+    primaryHex: '#FFC107',
+    secondaryHex: '#FF5722',
+    priceCoins: 800
+  },
+  {
+    id: 'entry_phoenix_wings',
+    name: 'Cyber Phoenix Wings',
+    badge: 'Phoenix',
+    emoji: '🦅',
+    primaryHex: '#E040FB',
+    secondaryHex: '#00E5FF',
+    priceCoins: 600
+  },
+  {
+    id: 'entry_yacht_vip',
+    name: 'Billionaire Yacht',
+    badge: 'King',
+    emoji: '🛳️',
+    primaryHex: '#00E5FF',
+    secondaryHex: '#3A86FF',
+    priceCoins: 1500
+  }
+];
+
+const MIC_RINGS = [
+  { id: 'ring_neon_pulse', name: 'Neon Pulse Wave', colorHex: '#00E5FF', style: 'double_wave' },
+  { id: 'ring_golden_throne', name: 'Royal Gold Halo', colorHex: '#FFD54F', style: 'crown_halo' },
+  { id: 'ring_fire_flame', name: 'Blazing Spectrum', colorHex: '#FF5722', style: 'flame_burst' },
+  { id: 'ring_pink_couple', name: 'Love Heart Wave', colorHex: '#FF4081', style: 'love_pulse' },
+  { id: 'ring_ny_2027', name: '2027 Starlight Ring', colorHex: '#B388FF', style: 'starlight' }
+];
+
 class BrandingStore {
   constructor() {
     this.branding = {
@@ -198,6 +254,8 @@ class BrandingStore {
     };
     this.themes = THEMES.map((t) => ({ ...t }));
     this.dpFrames = DP_FRAMES.map((f) => ({ ...f }));
+    this.entryEffects = ENTRY_EFFECTS.map((e) => ({ ...e }));
+    this.micRings = MIC_RINGS.map((r) => ({ ...r }));
     this._onChange = null;
   }
 
@@ -215,6 +273,8 @@ class BrandingStore {
       launchInfo: { ...this.launchInfo },
       themes: this.themes,
       dpFrames: this.dpFrames,
+      entryEffects: this.entryEffects,
+      micRings: this.micRings,
       abrProfiles: ABR_PROFILES,
       voiceChangers: VOICE_CHANGERS
     };

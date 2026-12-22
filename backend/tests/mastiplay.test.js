@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.18');
+    assert.equal(updJson.latestVersionName, '1.0.19');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.18'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.19'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -490,5 +490,74 @@ test('PersistenceStore retains registered users & rooms across server restarts a
   } finally {
     await new Promise((res) => app2.server.close(res));
     try { fs.unlinkSync(tmpFile); } catch (_) {}
+  }
+});
+
+test('Pro Gifting supports multipliers, Send-to-All-on-Mic, Top Contributors leaderboard & Entry/MicRing config', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const s1 = Client(baseUrl);
+  try {
+    const cfg = await fetch(`${baseUrl}/api/config`).then((r) => r.json());
+    assert.equal(Array.isArray(cfg.entryEffects), true);
+    assert.equal(cfg.entryEffects.some((e) => e.id === 'entry_dragon_gold'), true);
+    assert.equal(Array.isArray(cfg.micRings), true);
+    assert.equal(cfg.micRings.some((r) => r.id === 'ring_golden_throne'), true);
+
+    const sender = services.authService.loginOAuth('gmail', { token: 'tk_gift_sender', email: 'sender@test.com', displayName: 'BossGift' }).user;
+    sender.coins = 50000;
+    const hostA = services.authService.loginOAuth('gmail', { token: 'tk_host_a', email: 'hosta@test.com', displayName: 'HostA' }).user;
+    const guestB = services.authService.loginOAuth('gmail', { token: 'tk_guest_b', email: 'guestb@test.com', displayName: 'GuestB' }).user;
+
+    await new Promise((res) => s1.on('connect', res));
+    await new Promise((res) => s1.emit('room:join', { roomId: 'room_cricket_lounge', userId: sender.id }, res));
+
+    const giftAck = await new Promise((res) =>
+      s1.emit(
+        'room:send_gift',
+        {
+          roomId: 'room_cricket_lounge',
+          senderId: sender.id,
+          recipientIds: [hostA.id, guestB.id],
+          giftId: 'gift_chai',
+          quantity: 10
+        },
+        res
+      )
+    );
+    assert.equal(giftAck.ok, true, giftAck.error || 'giftAck failed');
+    assert.equal(giftAck.transaction.quantity, 10);
+    assert.equal(giftAck.transaction.spentCoins, 100); // 5 * 10 * 2 recipients
+    assert.equal(hostA.earnedCoins, 30); // 60% of 50 per target
+    assert.equal(guestB.earnedCoins, 30);
+    assert.equal(giftAck.transaction.topContributors[0].userId, sender.id);
+    assert.equal(giftAck.transaction.topContributors[0].totalCoins, 100);
+
+    // Verify new Gaming Algorithms (Teen Patti, Dragon Tiger, Lucky 777)
+    const tp = await fetch(`${baseUrl}/api/games/teenpatti/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: sender.id, stakeCoins: 20 })
+    }).then((r) => r.json());
+    assert.equal(tp.game, 'teen_patti');
+    assert.equal(tp.cards.length, 3);
+
+    const dt = await fetch(`${baseUrl}/api/games/dragon-tiger/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: sender.id, stakeCoins: 20, side: 'dragon' })
+    }).then((r) => r.json());
+    assert.equal(dt.game, 'dragon_tiger');
+    assert.equal(['dragon', 'tiger', 'tie'].includes(dt.winner), true);
+
+    const l7 = await fetch(`${baseUrl}/api/games/lucky777/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: sender.id, stakeCoins: 20 })
+    }).then((r) => r.json());
+    assert.equal(l7.game, 'lucky_777');
+    assert.equal(l7.reels.length, 3);
+  } finally {
+    s1.disconnect();
+    await new Promise((res) => server.close(res));
   }
 });

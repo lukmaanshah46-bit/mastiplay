@@ -100,11 +100,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isBlockedByOwner = false;
   String _accessMode = 'preview_3m';
   int _activeSeatCount = 10; // Presets: 2, 5, 10, 15, 20
-  String _stageStyle = 'mehfil'; // couple | female | mehfil | party
+  String _stageStyle = 'throne'; // throne | couple | female | mehfil | party
 
   String? _mentionUserName;
-  String? _entryBannerName;
+  late final AnimationController _giftAnimCtrl;
+  final List<Map<String, dynamic>> _entryQueue = [];
+  Map<String, dynamic>? _activeEntryItem;
   String? _seatReactionEmoji;
+  final Map<int, String> _seatEmojis = {};
+  List<Map<String, dynamic>> _topContributors = [];
+  String _tickerText = '🎆 Welcome to MastiPlay! Tap ❤️ to Like or 🎁 to climb Top 3 Gifters!';
+  Map<String, dynamic>? _activeGiftOverlay;
+  final List<Map<String, dynamic>> _floatingHearts = [];
+  GiftItem? _comboGift;
+  String? _comboRecipientId;
+  int _comboQuantity = 1;
+  int _comboCount = 0;
+  Timer? _comboResetTimer;
   final Set<String> _superAdmins = {};
   final Set<String> _normalAdmins = {};
   final Set<String> _blockedUsers = {};
@@ -115,9 +127,35 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   List<Map<String, dynamic>> _visitors = [];
   List<String> _pendingApprovals = [];
 
+  static const List<Map<String, String>> _helloYoSeatEmojis = [
+    {'emoji': '🤣', 'label': 'Haha'},
+    {'emoji': '😍', 'label': 'Love'},
+    {'emoji': '🔥', 'label': 'Fire'},
+    {'emoji': '👏', 'label': 'Clap'},
+    {'emoji': '🥳', 'label': 'Party'},
+    {'emoji': '😎', 'label': 'Swag'},
+    {'emoji': '💋', 'label': 'Kiss'},
+    {'emoji': '😜', 'label': 'Cheeky'},
+    {'emoji': '😭', 'label': 'Cry'},
+    {'emoji': '🥺', 'label': 'Shy'},
+    {'emoji': '😱', 'label': 'OMG'},
+    {'emoji': '🤑', 'label': 'Rich'},
+    {'emoji': '👑', 'label': 'King'},
+    {'emoji': '👸', 'label': 'Queen'},
+    {'emoji': '💃', 'label': 'Dance'},
+    {'emoji': '🎤', 'label': 'Singer'},
+    {'emoji': '🌹', 'label': 'Rose'},
+    {'emoji': '🏆', 'label': 'Winner'},
+    {'emoji': '🫡', 'label': 'Salute'},
+    {'emoji': '😉', 'label': 'Wink'},
+    {'emoji': '😴', 'label': 'Sleepy'},
+    {'emoji': '💔', 'label': 'Heartbreak'},
+    {'emoji': '🏏', 'label': 'Sixer'},
+    {'emoji': '🎉', 'label': 'Congrats'},
+  ];
+
   static const List<String> _abrQualities = ['auto', '720p', '480p', '360p', '240p', '144p'];
   static const List<int> _seatPresets = [2, 5, 10, 15, 20];
-  static const List<String> _quickEmojis = ['❤️', '😂', '🔥', '👏', '🥳', '😍', '🏏', '👑'];
   static const List<Map<String, String>> _live3dEmojis = [
     {'id': 'new_year_2027', 'icon': '🎆', 'label': 'Happy 2027', 'desc': '3D Fireworks'},
     {'id': 'left_right_kiss', 'icon': '💑', 'label': 'Couple Kiss', 'desc': 'Left ↔ Right'},
@@ -169,6 +207,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _entryCarCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
     _micWaveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 550))..repeat(reverse: true);
     _liveEmojiCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
+    _giftAnimCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
     _audioDiscCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 4));
     if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) {
       _audioDiscCtrl.repeat();
@@ -205,8 +244,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       app.recordDiagnostic('Native audio start error: $e');
     }
 
-    // Trigger Royal Achiever Car entry banner on join
-    _triggerRoyalEntryBanner(user.displayName);
+    // Trigger FIFO VIP Entry Animation Banner on join
+    _enqueueEntryBanner(user.displayName, entryId: app.activeEntryId, level: user.rechargeLevel);
 
     _micLevelTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
       if (!mounted) return;
@@ -256,10 +295,50 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       onGift: (tx) {
         if (!mounted) return;
         final luckyWin = (tx['luckyWinCoins'] as num?)?.toInt() ?? 0;
-        final msg = luckyWin > 0
-            ? 'LUCKY GIFT! ${tx['giftName']} hit ${tx['luckyMultiplier']}x (+$luckyWin coins)!'
-            : 'Sent ${tx['giftName']} (${tx['spentCoins']} coins)';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        final senderName = tx['senderName']?.toString() ?? 'Someone';
+        final giftName = tx['giftName']?.toString() ?? 'Gift';
+        final emoji = tx['giftEmoji']?.toString() ?? '🎁';
+        final qty = (tx['quantity'] as num?)?.toInt() ?? 1;
+        final effectType = tx['effectType']?.toString() ?? 'burst';
+        if (tx['topContributors'] is List) {
+          setState(() {
+            _topContributors = (tx['topContributors'] as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          });
+        }
+        setState(() {
+          _tickerText = luckyWin > 0
+              ? '🎰 JACKPOT! $senderName won +$luckyWin coins on $giftName!'
+              : '$emoji $senderName sent ${qty > 1 ? "${qty}x " : ""}$giftName to ${tx['recipientName'] ?? 'Host'}!';
+        });
+        if (effectType != 'burst' || luckyWin > 0 || qty >= 10) {
+          _triggerLuxuryGiftOverlay(tx);
+        } else {
+          _spawnFloatingHearts(count: 4);
+        }
+      },
+      onViewerJoined: (viewer) {
+        if (!mounted) return;
+        final vName = viewer['displayName']?.toString() ?? 'Guest';
+        final eId = viewer['activeEntryId']?.toString() ?? 'entry_royal_car';
+        final lvl = (viewer['rechargeLevel'] as num?)?.toInt() ?? 1;
+        _enqueueEntryBanner(vName, entryId: eId, level: lvl);
+      },
+      onLikeHeartBurst: (data) {
+        if (!mounted) return;
+        final c = (data['count'] as num?)?.toInt() ?? 2;
+        _spawnFloatingHearts(count: c);
+      },
+      onSeatEmojiBurst: (data) {
+        if (!mounted) return;
+        final uid = data['userId']?.toString() ?? '';
+        final em = data['emoji']?.toString() ?? '🔥';
+        final sIdx = (data['seatIndex'] as num?)?.toInt() ?? -1;
+        int resolved = sIdx >= 0 ? sIdx : _seats.indexWhere((s) => s.userId == uid);
+        if (resolved >= 0) {
+          _flashSeatEmoji(resolved, em);
+        }
       },
       onPreviewUnlocked: (reason) {
         if (!mounted) return;
@@ -361,6 +440,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   .map((e) => Map<String, dynamic>.from(e as Map))
                   .toList();
             }
+            if (roomMap['topContributors'] is List) {
+              _topContributors = (roomMap['topContributors'] as List)
+                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .toList();
+            }
             if (roomMap['seats'] is List) {
               final parsed = (roomMap['seats'] as List)
                   .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -404,14 +488,69 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     });
   }
 
-  void _triggerRoyalEntryBanner(String name) {
-    setState(() => _entryBannerName = name);
+  void _enqueueEntryBanner(String name, {String entryId = 'entry_royal_car', int level = 1}) {
+    if (_app.reduceRoomAnimations) return;
+    _entryQueue.add({'name': name, 'entryId': entryId, 'level': level});
+    if (_activeEntryItem == null) {
+      _playNextEntryFromQueue();
+    }
+  }
+
+  void _playNextEntryFromQueue() {
+    if (!mounted || _entryQueue.isEmpty) {
+      if (mounted) setState(() => _activeEntryItem = null);
+      return;
+    }
+    final next = _entryQueue.removeAt(0);
+    setState(() => _activeEntryItem = next);
     _entryCarCtrl.forward(from: 0);
-    Future.delayed(const Duration(seconds: 4), () {
-      if (mounted && _entryBannerName == name) {
-        setState(() => _entryBannerName = null);
+    Future.delayed(const Duration(milliseconds: 3200), () {
+      if (!mounted) return;
+      setState(() => _activeEntryItem = null);
+      if (_entryQueue.isNotEmpty) {
+        Future.delayed(const Duration(milliseconds: 220), _playNextEntryFromQueue);
       }
     });
+  }
+
+  void _triggerLuxuryGiftOverlay(Map<String, dynamic> tx) {
+    if (!mounted) return;
+    setState(() => _activeGiftOverlay = tx);
+    _giftAnimCtrl.forward(from: 0.0).whenComplete(() {
+      if (mounted) setState(() => _activeGiftOverlay = null);
+    });
+  }
+
+  void _flashSeatEmoji(int seatIdx, String emoji) {
+    if (!mounted) return;
+    setState(() => _seatEmojis[seatIdx] = emoji);
+    Future.delayed(const Duration(milliseconds: 3200), () {
+      if (mounted && _seatEmojis[seatIdx] == emoji) {
+        setState(() => _seatEmojis.remove(seatIdx));
+      }
+    });
+  }
+
+  void _spawnFloatingHearts({int count = 2}) {
+    if (!mounted || _app.reduceRoomAnimations) return;
+    const heartGlyphs = ['❤️', '💖', '💛', '💜', '🩵', '🧡'];
+    for (var i = 0; i < count.clamp(1, 8); i++) {
+      final id = 'h_${DateTime.now().microsecondsSinceEpoch}_$i';
+      final item = {
+        'id': id,
+        'emoji': heartGlyphs[(DateTime.now().millisecond + i) % heartGlyphs.length],
+        'offsetX': ((i % 4) * 14.0) - 20.0,
+      };
+      setState(() {
+        _floatingHearts.add(item);
+        if (_floatingHearts.length > 24) _floatingHearts.removeAt(0);
+      });
+      Future.delayed(const Duration(milliseconds: 1600), () {
+        if (mounted) {
+          setState(() => _floatingHearts.removeWhere((h) => h['id'] == id));
+        }
+      });
+    }
   }
 
   void _scrollChatToBottom() {
@@ -809,10 +948,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _progressSaveTimer?.cancel();
     _previewTimer?.cancel();
     _micLevelTimer?.cancel();
+    _comboResetTimer?.cancel();
     _micLevelNotifier.dispose();
     _entryCarCtrl.dispose();
     _micWaveCtrl.dispose();
     _liveEmojiCtrl.dispose();
+    _giftAnimCtrl.dispose();
     _audioDiscCtrl.dispose();
     _chatCtrl.dispose();
     _chatFocus.dispose();
@@ -1057,6 +1198,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           ? Expanded(child: RepaintBoundary(child: _buildVideoSection(app, theme)))
                           : RepaintBoundary(child: _buildVideoSection(app, theme))),
                     if (!_isFullscreen) ...[
+                      _buildRoomHudStrip(app, theme),
                       Expanded(
                         child: LayoutBuilder(
                           builder: (ctx, constraints) => SingleChildScrollView(
@@ -1070,7 +1212,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       ),
                       // Compact Transparent Comment Area at the bottom so all seats & full background stay visible
                       SizedBox(
-                        height: 118,
+                        height: 112,
                         child: RepaintBoundary(child: _buildLiveChat(theme)),
                       ),
                       _buildBottomControlBar(app, theme, user),
@@ -1078,40 +1220,90 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   ],
                 ),
               ),
-              // Royal Achiever Car Entry Overlay
-              if (_entryBannerName != null)
-                Positioned(
-                  top: 8,
-                  left: 12,
-                  right: 12,
-                  child: SlideTransition(
-                    position: Tween<Offset>(begin: const Offset(-1.1, 0), end: Offset.zero).animate(
-                      CurvedAnimation(parent: _entryCarCtrl, curve: Curves.elasticOut),
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(colors: [Color(0xFFF7971E), Color(0xFFFFD200), Color(0xFFFF2E93)]),
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 4))],
+              // FIFO VIP Entry Vehicle / Chariot / Dragon Overlay
+              if (_activeEntryItem != null)
+                _buildVipEntryOverlay(app, theme),
+              // Luxury / Jackpot Gift Showstopper Overlay
+              if (_activeGiftOverlay != null)
+                _buildLuxuryGiftOverlay(),
+              // Tap-to-Like Floating Hearts + Quick Arcade Combo Badge
+              if (!_isFullscreen) ...[
+                ..._floatingHearts.map((h) => Positioned(
+                      right: 22.0 + ((h['offsetX'] as num?)?.toDouble() ?? 0.0),
+                      bottom: 132,
+                      child: IgnorePointer(
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey(h['id']),
+                          tween: Tween(begin: 0.0, end: 1.0),
+                          duration: const Duration(milliseconds: 1500),
+                          curve: Curves.easeOut,
+                          builder: (_, t, child) => Transform.translate(
+                            offset: Offset(math.sin(t * 7) * 14, -t * 170),
+                            child: Opacity(opacity: (1.0 - t).clamp(0.0, 1.0), child: child),
+                          ),
+                          child: Text(h['emoji']?.toString() ?? '❤️', style: const TextStyle(fontSize: 22)),
+                        ),
                       ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.directions_car_filled, color: Colors.black, size: 26),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '✨ $_entryBannerName arrived in Royal Achiever Car!',
-                              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
-                              overflow: TextOverflow.ellipsis,
+                    )),
+                Positioned(
+                  right: 10,
+                  bottom: 122,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (_comboGift != null && _comboCount > 0)
+                        GestureDetector(
+                          onTap: () => _executeGiftSend(
+                            app,
+                            _comboGift!,
+                            recipientId: _comboRecipientId,
+                            quantity: _comboQuantity,
+                          ),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(colors: [Color(0xFFFF2E93), Color(0xFFFF9800)]),
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(_comboGift!.emoji, style: const TextStyle(fontSize: 16)),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'COMBO x$_comboCount',
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 11),
+                                ),
+                              ],
                             ),
                           ),
-                          const Icon(Icons.auto_awesome, color: Colors.black, size: 18),
-                        ],
+                        ),
+                      GestureDetector(
+                        onTap: () {
+                          _spawnFloatingHearts(count: 3);
+                          _rt.emitWithAck('room:like_heart', {
+                            'roomId': widget.roomSummary.id,
+                            'userId': user.id,
+                            'count': 3,
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.pinkAccent.withValues(alpha: 0.25),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.6)),
+                          ),
+                          child: const Icon(Icons.favorite_rounded, color: Colors.pinkAccent, size: 18),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
+              ],
               // Hidden audio playback surface when MP3 Disc runs with Video Mode OFF
               if (_audioPlayerMode && !_videoModeEnabled && _videoCtrl != null && _videoCtrl!.value.isInitialized)
                 Positioned(
@@ -2142,9 +2334,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Widget _buildSeatStage(AppState app, MastiTheme theme, MastiUser user) {
     final visibleCount = _activeSeatCount.clamp(2, 20);
-    final columns = visibleCount <= 2 ? 2 : 5;
     final sz = MediaQuery.sizeOf(context);
-    final compactRatio = sz.height < 720 ? 1.04 : (sz.width > 560 ? 1.15 : 0.96);
+    final compactRatio = sz.height < 720 ? 1.06 : (sz.width > 560 ? 1.18 : 0.98);
+    final useHostThrone = visibleCount > 2 && (_stageStyle == 'throne' || _stageStyle == 'mehfil');
 
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
@@ -2154,14 +2346,45 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         children: [
           if (visibleCount == 2)
             _buildCoupleDualSeats(app, theme, user)
-          else
+          else if (useHostThrone) ...[
+            // Elevated Royal Host Throne (Seat 0) inspired by Yalla & Poppo VIP Rooms
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.amber.withValues(alpha: 0.22),
+                    theme.primary.withValues(alpha: 0.16),
+                    Colors.amber.withValues(alpha: 0.22),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+              ),
+              child: _buildSingleSeatTile(app, theme, user, 0, large: true),
+            ),
+            GridView.builder(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: visibleCount - 1,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: (visibleCount - 1) <= 4 ? 4 : 5,
+                mainAxisSpacing: 4,
+                crossAxisSpacing: 6,
+                childAspectRatio: compactRatio,
+              ),
+              itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx + 1, large: false),
+            ),
+          ] else
             GridView.builder(
               shrinkWrap: true,
               padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: visibleCount,
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: columns,
+                crossAxisCount: visibleCount <= 2 ? 2 : 5,
                 mainAxisSpacing: 4,
                 crossAxisSpacing: 6,
                 childAspectRatio: compactRatio,
@@ -2252,12 +2475,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           theme: theme,
                         ),
                 ),
-                // Floating Emoji Reaction on Seat
-                if (isMe && _seatReactionEmoji != null)
+                // Floating Hello Yo Seat Emoji Reaction
+                if (_seatEmojis[idx] != null || (isMe && _seatReactionEmoji != null))
                   Positioned(
-                    top: -12,
+                    top: -14,
                     right: -6,
-                    child: Text(_seatReactionEmoji!, style: const TextStyle(fontSize: 18)),
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.7)),
+                      ),
+                      child: Text(
+                        _seatEmojis[idx] ?? _seatReactionEmoji!,
+                        style: TextStyle(fontSize: large ? 22 : 17),
+                      ),
+                    ),
                   ),
                 // Visual Mic / Volume Status Badge (Tap DP opens profile only, NEVER mutes!)
                 if (occupied)
@@ -2494,6 +2728,38 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       selected: user.activeFrameId == f.id,
                       onSelected: (_) async {
                         await app.upgradeFrame(f);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                const Text('VIP Entry Vehicle / Frame:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: app.entryEffects.map((e) {
+                    return ChoiceChip(
+                      label: Text('${e.emoji} ${e.name}', style: const TextStyle(fontSize: 11)),
+                      selected: app.activeEntryId == e.id,
+                      onSelected: (_) async {
+                        await app.setRoomFxPreferences(entryId: e.id);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                const Text('Speaking Mic Wave Ring:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: app.micRings.map((r) {
+                    return ChoiceChip(
+                      label: Text(r.name, style: const TextStyle(fontSize: 11)),
+                      selected: app.activeMicRingId == r.id,
+                      onSelected: (_) async {
+                        await app.setRoomFxPreferences(micRingId: r.id);
                         setSheetState(() {});
                       },
                     );
@@ -2956,21 +3222,131 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openEmojiPicker(AppState app) {
+    final user = app.user;
+    if (user == null) return;
+    final mySeatIdx = _seats.indexWhere((s) => s.userId == user.id);
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 22),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      backgroundColor: const Color(0xFF140F26),
+      builder: (ctx) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.68,
+          maxChildSize: 0.9,
+          builder: (_, scrollCtrl) => ListView(
+            controller: scrollCtrl,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
             children: [
-              const Text(
-                '3D Live Stage Emojis',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.amber),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Hello Yo Mic Emojis, 3D FX & Party Games',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.amber),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white54),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
+              const Text('In-Room Interactive Mini-Games (Hello Yo / Yalla):', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    avatar: const Text('🎲'),
+                    label: const Text('Roll Dice (1–6)'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      final face = (DateTime.now().microsecondsSinceEpoch % 6) + 1;
+                      const diceIcons = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+                      final icon = diceIcons[face - 1];
+                      _sendSeatEmoji(app, mySeatIdx, icon, 'Rolled Dice: $face $icon');
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Text('✊'),
+                    label: const Text('Rock Paper Scissors'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      const picks = [
+                        {'icon': '✊', 'name': 'Rock'},
+                        {'icon': '✋', 'name': 'Paper'},
+                        {'icon': '✌️', 'name': 'Scissors'},
+                      ];
+                      final p = picks[DateTime.now().microsecondsSinceEpoch % 3];
+                      _sendSeatEmoji(app, mySeatIdx, p['icon']!, 'RPS: ${p['name']} ${p['icon']}');
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Text('🪙'),
+                    label: const Text('Toss Coin'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      final isHeads = DateTime.now().microsecondsSinceEpoch.isEven;
+                      _sendSeatEmoji(app, mySeatIdx, isHeads ? '👑' : '🦅', isHeads ? 'Coin Toss: HEADS 👑' : 'Coin Toss: TAILS 🦅');
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Text('🎰'),
+                    label: const Text('Quick Greedy / Teen Patti'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openInRoomArcadeSheet(app);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              const Text('Hello Yo Mic Seat Emojis (24 Reactions):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
+              const SizedBox(height: 8),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: _helloYoSeatEmojis.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 6,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 0.9,
+                ),
+                itemBuilder: (_, i) {
+                  final item = _helloYoSeatEmojis[i];
+                  final em = item['emoji']!;
+                  final lbl = item['label']!;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _sendSeatEmoji(app, mySeatIdx, em, '$em $lbl');
+                    },
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(em, style: const TextStyle(fontSize: 22)),
+                          const SizedBox(height: 2),
+                          Text(lbl, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 9)),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              const Text('3D Live Stage Emojis (Full-Screen):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber)),
+              const SizedBox(height: 8),
               GridView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
@@ -2991,8 +3367,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     borderRadius: BorderRadius.circular(14),
                     onTap: () {
                       Navigator.pop(ctx);
-                      final sender = app.user?.displayName ?? 'You';
-                      _playLiveEmojiEffect(id, senderName: sender);
+                      _playLiveEmojiEffect(id, senderName: user.displayName);
                       _sendComment(app, customText: '[EMOJI3D:$id] $icon $label');
                     },
                     child: Container(
@@ -3006,7 +3381,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         ),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
-                        boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 3))],
                       ),
                       child: Row(
                         children: [
@@ -3030,37 +3404,35 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   );
                 },
               ),
-              const SizedBox(height: 14),
-              const Text('Quick Seat Reactions', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: _quickEmojis.map((em) {
-                  return InkWell(
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      setState(() => _seatReactionEmoji = em);
-                      _sendComment(app, customText: em);
-                      Future.delayed(const Duration(seconds: 3), () {
-                        if (mounted && _seatReactionEmoji == em) {
-                          setState(() => _seatReactionEmoji = null);
-                        }
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Text(em, style: const TextStyle(fontSize: 28)),
-                    ),
-                  );
-                }).toList(),
-              ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  void _sendSeatEmoji(AppState app, int mySeatIdx, String emoji, String chatText) {
+    setState(() {
+      _seatReactionEmoji = emoji;
+      if (mySeatIdx >= 0) _seatEmojis[mySeatIdx] = emoji;
+    });
+    _sendComment(app, customText: chatText);
+    _rt.emitWithAck('room:seat_emoji', {
+      'roomId': widget.roomSummary.id,
+      'userId': app.user!.id,
+      'seatIndex': mySeatIdx,
+      'emoji': emoji,
+      'label': chatText,
+    });
+    Future.delayed(const Duration(milliseconds: 3200), () {
+      if (!mounted) return;
+      setState(() {
+        if (_seatReactionEmoji == emoji) _seatReactionEmoji = null;
+        if (mySeatIdx >= 0 && _seatEmojis[mySeatIdx] == emoji) {
+          _seatEmojis.remove(mySeatIdx);
+        }
+      });
+    });
   }
 
   Widget _buildSheetAppIcon(Map<String, dynamic> item) {
@@ -3257,6 +3629,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     spacing: 6,
                     children: [
                       ChoiceChip(
+                        label: const Text('👑 Host Throne'),
+                        selected: _stageStyle == 'throne',
+                        onSelected: (_) {
+                          setState(() => _stageStyle = 'throne');
+                          setSheetState(() {});
+                        },
+                      ),
+                      ChoiceChip(
                         label: const Text('Mehfil'),
                         selected: _stageStyle == 'mehfil',
                         onSelected: (_) {
@@ -3399,6 +3779,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   value: _videoModeEnabled,
                   onChanged: (v) {
                     setState(() => _videoModeEnabled = v);
+                    setSheetState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('Lightweight Mode (Reduce Entry Animations)'),
+                  subtitle: const Text('Best for older Android devices & battery saving'),
+                  value: app.reduceRoomAnimations,
+                  onChanged: (v) async {
+                    await app.setRoomFxPreferences(reduceMotion: v);
                     setSheetState(() {});
                   },
                 ),
@@ -3552,81 +3941,277 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
+  Future<void> _executeGiftSend(
+    AppState app,
+    GiftItem gift, {
+    String? recipientId,
+    bool sendToAllMic = false,
+    int quantity = 1,
+  }) async {
+    final seatedIds = _seats.where((s) => s.userId != null && s.userId != app.user!.id).map((s) => s.userId!).toList();
+    final targetList = sendToAllMic
+        ? (seatedIds.isNotEmpty ? seatedIds : [widget.roomSummary.ownerId])
+        : [recipientId ?? widget.roomSummary.ownerId];
+
+    final ack = await _rt.emitWithAck('room:send_gift', {
+      'roomId': widget.roomSummary.id,
+      'senderId': app.user!.id,
+      'recipientId': targetList.first,
+      if (sendToAllMic) 'recipientIds': targetList,
+      'giftId': gift.id,
+      'quantity': quantity,
+    });
+    if (!mounted) return;
+    if (ack != null && ack['ok'] == true && ack['transaction'] is Map) {
+      final tx = Map<String, dynamic>.from(ack['transaction'] as Map);
+      app.user!.coins = (tx['senderBalance'] as num).toInt();
+      if (tx['topContributors'] is List) {
+        _topContributors = (tx['topContributors'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
+      _triggerLuxuryGiftOverlay(tx);
+    } else {
+      final totalCost = gift.coinCost * quantity * targetList.length;
+      app.user!.coins = (app.user!.coins - totalCost).clamp(0, 9999999999999);
+    }
+
+    _comboResetTimer?.cancel();
+    setState(() {
+      _previewUnlocked = true;
+      if (_comboGift?.id == gift.id) {
+        _comboCount += quantity;
+      } else {
+        _comboGift = gift;
+        _comboCount = quantity;
+      }
+      _comboRecipientId = sendToAllMic ? null : targetList.first;
+      _comboQuantity = quantity;
+    });
+    _comboResetTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _comboCount = 0);
+    });
+    _sendComment(
+      app,
+      customText: '${gift.emoji} sent ${quantity > 1 ? "${quantity}x " : ""}${gift.name}${sendToAllMic ? " to ALL on Mic!" : "!"}',
+    );
+  }
+
   void _openGiftSheet(AppState app, {String? recipientId}) {
+    String activeCategory = 'popular';
+    String selectedTarget = recipientId ?? widget.roomSummary.ownerId;
+    bool sendToAllMic = false;
+    int selectedQty = 1;
+    final gifts = app.gifts;
+    GiftItem? selectedGift = gifts.isNotEmpty ? gifts.first : null;
+    final seatedSpeakers = _seats.where((s) => s.userId != null).toList();
+    const categories = [
+      {'id': 'popular', 'label': '🔥 Popular'},
+      {'id': 'lucky', 'label': '🍀 Lucky 50x'},
+      {'id': 'luxury', 'label': '👑 Luxury'},
+      {'id': 'couple', 'label': '💑 Couple'},
+      {'id': 'newyear', 'label': '🎆 2027'},
+    ];
+
     showModalBottomSheet(
       context: context,
-      builder: (_) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Gifts (Wallet: ${app.formatCoins(app.user!.coins)})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                TextButton.icon(
-                  icon: const Icon(Icons.add_circle, size: 16),
-                  label: const Text('+1T Coins'),
-                  onPressed: () {
-                    app.addUnlimitedCoins();
-                    Navigator.pop(context);
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: app.gifts.length,
-                itemBuilder: (_, i) {
-                  final g = app.gifts[i];
-                  final nyEmoji = g.icon == 'sparkler'
-                      ? '✨'
-                      : (g.icon == 'popper'
-                          ? '🎉'
-                          : (g.icon == 'champagne'
-                              ? '🥂'
-                              : (g.icon == 'fireworks' ? '🎆' : (g.id.startsWith('gift_ny_') ? '👑' : null))));
-                  return ListTile(
-                    dense: true,
-                    leading: nyEmoji != null
-                        ? Text(nyEmoji, style: const TextStyle(fontSize: 24))
-                        : Icon(
-                            g.icon == 'heart' || g.icon == 'couple'
-                                ? Icons.favorite
-                                : (g.isLucky ? Icons.auto_awesome : Icons.card_giftcard),
-                            color: g.isLucky ? Colors.amber : Colors.pinkAccent,
-                          ),
-                    title: Text(g.id.startsWith('gift_ny_') ? '${g.name} • 2027' : g.name),
-                    subtitle: Text('${g.coinCost} coins ${g.isLucky ? "• Lucky 50x Jackpot" : ""}'),
-                    trailing: FilledButton(
-                      onPressed: () async {
-                        Navigator.pop(context);
-                        final ack = await _rt.emitWithAck('room:send_gift', {
-                          'roomId': widget.roomSummary.id,
-                          'senderId': app.user!.id,
-                          'recipientId': recipientId ?? widget.roomSummary.ownerId,
-                          'giftId': g.id,
-                        });
-                        if (ack != null && ack['ok'] == true && ack['transaction'] is Map) {
-                          final tx = Map<String, dynamic>.from(ack['transaction'] as Map);
-                          app.user!.coins = (tx['senderBalance'] as num).toInt();
-                        } else {
-                          app.user!.coins = (app.user!.coins - g.coinCost).clamp(0, 9999999999999);
-                        }
-                        setState(() => _previewUnlocked = true);
-                        _sendComment(app, customText: 'sent ${g.name}!');
-                      },
-                      child: const Text('Send'),
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF120C22),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final filtered = gifts.where((g) => g.category == activeCategory).toList();
+          final displayList = filtered.isNotEmpty ? filtered : gifts;
+          if (selectedGift == null || !displayList.any((g) => g.id == selectedGift!.id)) {
+            selectedGift = displayList.first;
+          }
+          final targetCount = sendToAllMic
+              ? seatedSpeakers.where((s) => s.userId != app.user!.id).length.clamp(1, 20)
+              : 1;
+          final estCost = (selectedGift?.coinCost ?? 10) * selectedQty * targetCount;
+
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.72,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('🪙 ${app.formatCoins(app.user!.coins)}',
+                            style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 14)),
+                        TextButton.icon(
+                          icon: const Icon(Icons.add_circle, size: 16),
+                          label: const Text('+1T Coins'),
+                          onPressed: () {
+                            app.addUnlimitedCoins();
+                            setSheetState(() {});
+                          },
+                        ),
+                      ],
                     ),
-                  );
-                },
+                    // Recipient Selector ("Host" / Speaker Seats / "All on Mic")
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text('✨ All on Mic (${seatedSpeakers.length})', style: const TextStyle(fontSize: 11)),
+                              selected: sendToAllMic,
+                              onSelected: (_) => setSheetState(() => sendToAllMic = true),
+                            ),
+                          ),
+                          for (final sp in seatedSpeakers)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text('${sp.seatIndex == 0 ? "👑 " : ""}${sp.displayName ?? "Seat"}', style: const TextStyle(fontSize: 11)),
+                                selected: !sendToAllMic && selectedTarget == sp.userId,
+                                onSelected: (_) => setSheetState(() {
+                                  sendToAllMic = false;
+                                  selectedTarget = sp.userId ?? widget.roomSummary.ownerId;
+                                }),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    // Gift Category Tabs
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: categories.map((cat) {
+                          final active = activeCategory == cat['id'];
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(cat['label']!, style: const TextStyle(fontSize: 11.5)),
+                              selected: active,
+                              onSelected: (_) => setSheetState(() {
+                                activeCategory = cat['id']!;
+                                final next = gifts.where((g) => g.category == activeCategory).toList();
+                                if (next.isNotEmpty) selectedGift = next.first;
+                              }),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    // 4-Column Pro Gift Grid
+                    Expanded(
+                      child: GridView.builder(
+                        itemCount: displayList.length,
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 4,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: 0.78,
+                        ),
+                        itemBuilder: (_, i) {
+                          final g = displayList[i];
+                          final selected = selectedGift?.id == g.id;
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () => setSheetState(() => selectedGift = g),
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? Colors.pinkAccent.withValues(alpha: 0.22)
+                                    : Colors.white.withValues(alpha: 0.06),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: selected ? Colors.amberAccent : Colors.white.withValues(alpha: 0.12),
+                                  width: selected ? 1.8 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (g.isLucky)
+                                    Align(
+                                      alignment: Alignment.topRight,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                        decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(6)),
+                                        child: const Text('50x', style: TextStyle(color: Colors.black, fontSize: 8, fontWeight: FontWeight.w900)),
+                                      ),
+                                    ),
+                                  Text(g.emoji, style: const TextStyle(fontSize: 26)),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    g.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    '🪙 ${g.coinCost}',
+                                    style: const TextStyle(color: Colors.amberAccent, fontSize: 9.5, fontWeight: FontWeight.bold),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    // Multipliers (x1, x5, x10, x66, x99, x520) + Send CTA
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [1, 5, 10, 66, 99, 520].map((q) {
+                                final active = selectedQty == q;
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: ChoiceChip(
+                                    label: Text('x$q', style: const TextStyle(fontSize: 11)),
+                                    selected: active,
+                                    onSelected: (_) => setSheetState(() => selectedQty = q),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: Colors.pinkAccent),
+                          icon: const Icon(Icons.send_rounded, size: 16),
+                          label: Text('Send ($estCost)'),
+                          onPressed: selectedGift == null
+                              ? null
+                              : () async {
+                                  final g = selectedGift!;
+                                  Navigator.pop(ctx);
+                                  await _executeGiftSend(
+                                    app,
+                                    g,
+                                    recipientId: selectedTarget,
+                                    sendToAllMic: sendToAllMic,
+                                    quantity: selectedQty,
+                                  );
+                                },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -4479,26 +5064,47 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     required MastiUser user,
     required MastiTheme theme,
   }) {
-    return Container(
-      padding: EdgeInsets.all(large ? 3.2 : 2.2),
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: occupied
-              ? frameColor
-              : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
-          width: occupied ? (large ? 3.0 : 2.2) : 1.2,
-        ),
-        boxShadow: isSpeakingNow
-            ? [
-                BoxShadow(
-                  color: Colors.greenAccent.withValues(alpha: 0.65),
-                  blurRadius: glowSpread * 2,
-                )
-              ]
-            : null,
-      ),
-      child: CircleAvatar(
+    final waveColor = _app.activeMicRing.color;
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: [
+        // Animated Dual-Ring Speaking Wave Halo (Yalla / SoulChill style)
+        if (isSpeakingNow && !_app.reduceRoomAnimations)
+          Transform.scale(
+            scale: 1.08 + (_micWaveCtrl.value * 0.22),
+            child: Container(
+              width: avatarRadius * 2 + (large ? 16 : 12),
+              height: avatarRadius * 2 + (large ? 16 : 12),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: waveColor.withValues(alpha: (0.72 - _micWaveCtrl.value * 0.4).clamp(0.15, 0.85)),
+                  width: 2.0,
+                ),
+              ),
+            ),
+          ),
+        Container(
+          padding: EdgeInsets.all(large ? 3.2 : 2.2),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: occupied
+                  ? frameColor
+                  : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
+              width: occupied ? (large ? 3.0 : 2.2) : 1.2,
+            ),
+            boxShadow: isSpeakingNow
+                ? [
+                    BoxShadow(
+                      color: waveColor.withValues(alpha: 0.7),
+                      blurRadius: glowSpread * 2.2,
+                    ),
+                  ]
+                : null,
+          ),
+          child: CircleAvatar(
         radius: avatarRadius,
         backgroundColor: occupied
             ? theme.primary
@@ -4533,6 +5139,349 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     (seat.displayName ?? 'U').characters.first.toUpperCase(),
                     style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: large ? 22 : 13),
                   )),
+        ),
+      ),
+    ],
+    );
+  }
+
+  Widget _buildRoomHudStrip(AppState app, MastiTheme theme) {
+    final top3 = _topContributors.take(3).toList();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      child: Row(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _openInRoomArcadeSheet(app),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.deepPurple.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: theme.accent.withValues(alpha: 0.4)),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('🎮', style: TextStyle(fontSize: 12)),
+                  SizedBox(width: 4),
+                  Text('Games', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.28),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+              ),
+              child: Text(
+                _tickerText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: theme.accent, fontSize: 10.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _openTopContributorsSheet(theme),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [Colors.amber.withValues(alpha: 0.3), Colors.pink.withValues(alpha: 0.25)]),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('🏆', style: TextStyle(fontSize: 12)),
+                  const SizedBox(width: 3),
+                  Text(
+                    top3.isEmpty ? 'Top 3' : '${top3.first['displayName']}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVipEntryOverlay(AppState app, MastiTheme theme) {
+    final item = _activeEntryItem!;
+    final uName = item['name']?.toString() ?? 'Guest';
+    final eId = item['entryId']?.toString() ?? 'entry_royal_car';
+    final lvl = (item['level'] as num?)?.toInt() ?? 1;
+    final fx = app.entryEffects.firstWhere((e) => e.id == eId, orElse: () => app.entryEffects.first);
+
+    return Positioned(
+      top: MediaQuery.paddingOf(context).top + 54,
+      left: 12,
+      right: 12,
+      child: IgnorePointer(
+        child: SlideTransition(
+          position: Tween<Offset>(begin: const Offset(-1.15, 0), end: Offset.zero).animate(
+            CurvedAnimation(parent: _entryCarCtrl, curve: Curves.elasticOut),
+          ),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: [fx.primaryColor, fx.secondaryColor]),
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 4))],
+              border: Border.all(color: Colors.white.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Text(fx.emoji, style: const TextStyle(fontSize: 26)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${fx.badge} • Lv.$lvl',
+                        style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '$uName arrived on ${fx.name}!',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.auto_awesome, color: Colors.white, size: 18),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLuxuryGiftOverlay() {
+    final tx = _activeGiftOverlay!;
+    final emoji = tx['giftEmoji']?.toString() ?? '👑';
+    final giftName = tx['giftName']?.toString() ?? 'Royal Gift';
+    final sender = tx['senderName']?.toString() ?? 'Player';
+    final rec = tx['recipientName']?.toString() ?? 'Host';
+    final qty = (tx['quantity'] as num?)?.toInt() ?? 1;
+    final luckyWin = (tx['luckyWinCoins'] as num?)?.toInt() ?? 0;
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _giftAnimCtrl,
+          builder: (_, _) {
+            final t = _giftAnimCtrl.value;
+            final fade = t < 0.15 ? (t / 0.15) : (t > 0.85 ? ((1.0 - t) / 0.15) : 1.0);
+            final zoom = 0.7 + Curves.elasticOut.transform((t / 0.5).clamp(0.0, 1.0)) * 0.45;
+            return Opacity(
+              opacity: fade.clamp(0.0, 1.0),
+              child: Center(
+                child: Transform.scale(
+                  scale: zoom,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(colors: [Color(0xEE1A0B2E), Color(0xEE4A1259)]),
+                      borderRadius: BorderRadius.circular(26),
+                      border: Border.all(color: Colors.amberAccent, width: 2),
+                      boxShadow: const [BoxShadow(color: Color(0xAAFF2E93), blurRadius: 28, spreadRadius: 4)],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(emoji, style: const TextStyle(fontSize: 64)),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${qty > 1 ? "${qty}x " : ""}$giftName',
+                          style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.w900, fontSize: 18),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$sender ➔ $rec',
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        if (luckyWin > 0) ...[
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                            decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(12)),
+                            child: Text(
+                              '🎰 LUCKY ${tx['luckyMultiplier']}x (+$luckyWin Coins!)',
+                              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openTopContributorsSheet(MastiTheme theme) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF140F26),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('🏆 Room Top Gifters Podium', style: TextStyle(color: Colors.amberAccent, fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              if (_topContributors.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text('No gifts sent in this room yet. Send a gift to claim Crown #1!', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _topContributors.length,
+                    itemBuilder: (_, i) {
+                      final c = _topContributors[i];
+                      final medal = i == 0 ? '🥇' : (i == 1 ? '🥈' : (i == 2 ? '🥉' : '#${i + 1}'));
+                      return ListTile(
+                        dense: true,
+                        leading: Text(medal, style: const TextStyle(fontSize: 20)),
+                        title: Text(c['displayName']?.toString() ?? 'User', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        subtitle: Text('ID: ${c['mastiId'] ?? ''}', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                        trailing: Text('🪙 ${c['totalCoins'] ?? 0}', style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openInRoomArcadeSheet(AppState app) {
+    String status = 'Pick any quick game to play live in this room!';
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF140F26),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('🎮 Room Entertainment Arcade (🪙 ${app.formatCoins(app.user?.coins ?? 0)})',
+                    style: const TextStyle(color: Colors.amberAccent, fontSize: 15, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Text(status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.fastfood, size: 17),
+                      label: const Text('Greedy Pizza (20)'),
+                      onPressed: () async {
+                        try {
+                          final r = await app.api.postJson('/games/greedy/play', {
+                            'userId': app.user!.id,
+                            'roomId': widget.roomSummary.id,
+                            'bets': [{'itemId': 'pizza', 'amount': 20}],
+                          });
+                          app.user!.coins = (r['balance'] as num).toInt();
+                          setSheetState(() => status = 'Greedy: ${(r['winningItem'] as Map)['name']}! Won ${r['payout']} coins');
+                        } catch (e) {
+                          setSheetState(() => status = 'Play failed: $e');
+                        }
+                      },
+                    ),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.style_rounded, size: 17),
+                      label: const Text('Teen Patti (20)'),
+                      onPressed: () async {
+                        try {
+                          final r = await app.api.postJson('/games/teenpatti/play', {
+                            'userId': app.user!.id,
+                            'roomId': widget.roomSummary.id,
+                            'stakeCoins': 20,
+                          });
+                          app.user!.coins = (r['balance'] as num).toInt();
+                          final cards = (r['cards'] as List).map((c) => c['label']).join(' ');
+                          setSheetState(() => status = 'Teen Patti [$cards] • ${r['handRank']} (+${r['payout']})');
+                        } catch (e) {
+                          setSheetState(() => status = 'Play failed: $e');
+                        }
+                      },
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.bolt_rounded, size: 17),
+                      label: const Text('Dragon Tiger (20)'),
+                      onPressed: () async {
+                        try {
+                          final r = await app.api.postJson('/games/dragon-tiger/play', {
+                            'userId': app.user!.id,
+                            'roomId': widget.roomSummary.id,
+                            'stakeCoins': 20,
+                            'side': 'dragon',
+                          });
+                          app.user!.coins = (r['balance'] as num).toInt();
+                          setSheetState(() => status = 'Dragon ${(r['dragonCard'] as Map)['label']} vs Tiger ${(r['tigerCard'] as Map)['label']} → +${r['payout']}');
+                        } catch (e) {
+                          setSheetState(() => status = 'Play failed: $e');
+                        }
+                      },
+                    ),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.casino_rounded, size: 17),
+                      label: const Text('Lucky 777 (20)'),
+                      onPressed: () async {
+                        try {
+                          final r = await app.api.postJson('/games/lucky777/play', {
+                            'userId': app.user!.id,
+                            'roomId': widget.roomSummary.id,
+                            'stakeCoins': 20,
+                          });
+                          app.user!.coins = (r['balance'] as num).toInt();
+                          setSheetState(() => status = '[${(r['reels'] as List).join(' ')}] ${r['label']} (+${r['payout']})');
+                        } catch (e) {
+                          setSheetState(() => status = 'Play failed: $e');
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
