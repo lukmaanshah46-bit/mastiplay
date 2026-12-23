@@ -696,6 +696,8 @@ class AppState extends ChangeNotifier {
       unlockedThemes: user!.unlockedThemes,
       activeFrameId: activeFrameId ?? user!.activeFrameId,
       frameLevels: user!.frameLevels,
+      grantedLiveDp: user!.grantedLiveDp,
+      createdAt: user!.createdAt,
     );
     await _saveSession();
     notifyListeners();
@@ -739,6 +741,8 @@ class AppState extends ChangeNotifier {
           unlockedThemes: serverUser.unlockedThemes,
           activeFrameId: serverUser.activeFrameId,
           frameLevels: serverUser.frameLevels,
+          grantedLiveDp: serverUser.grantedLiveDp,
+          createdAt: serverUser.createdAt,
         );
         await _saveSession();
         notifyListeners();
@@ -1135,6 +1139,8 @@ class AppState extends ChangeNotifier {
           unlockedThemes: synced.unlockedThemes,
           activeFrameId: synced.activeFrameId,
           frameLevels: synced.frameLevels,
+          grantedLiveDp: synced.grantedLiveDp,
+          createdAt: synced.createdAt,
         );
         await _saveSession();
       }
@@ -1399,6 +1405,46 @@ class AppState extends ChangeNotifier {
       if (data is Map) {
         latestRoomInvite = Map<String, dynamic>.from(data);
         notifyListeners();
+      }
+    });
+    _presenceSocket!.on('user:updated', (data) {
+      if (data is Map && user != null) {
+        final updated = MastiUser.fromJson(Map<String, dynamic>.from(data));
+        if (updated.id == user!.id) {
+          user = MastiUser(
+            id: updated.id,
+            mastiId: updated.mastiId,
+            role: updated.role,
+            sellerBadgeId: updated.sellerBadgeId,
+            sellerCoins: updated.sellerCoins,
+            displayName: updated.displayName,
+            provider: updated.provider,
+            email: updated.email,
+            phone: updated.phone,
+            avatarUrl: updated.avatarUrl.isNotEmpty ? updated.avatarUrl : user!.avatarUrl,
+            localAvatarPath: user!.localAvatarPath,
+            dob: updated.dob.isNotEmpty ? updated.dob : user!.dob,
+            gender: updated.gender.isNotEmpty ? updated.gender : user!.gender,
+            coins: updated.coins,
+            earnedCoins: updated.earnedCoins,
+            rechargePoints: updated.rechargePoints,
+            rechargeLevel: updated.rechargeLevel,
+            sendingPoints: updated.sendingPoints,
+            sendingLevel: updated.sendingLevel,
+            cpPartnerId: updated.cpPartnerId,
+            cpPartnerName: updated.cpPartnerName,
+            cpPoints: updated.cpPoints,
+            cpLevel: updated.cpLevel,
+            activeThemeId: updated.activeThemeId,
+            unlockedThemes: updated.unlockedThemes,
+            activeFrameId: updated.activeFrameId,
+            frameLevels: updated.frameLevels,
+            grantedLiveDp: updated.grantedLiveDp,
+            createdAt: updated.createdAt,
+          );
+          _saveSession();
+          notifyListeners();
+        }
       }
     });
     _presenceSocket!.connect();
@@ -1753,6 +1799,23 @@ class AppState extends ChangeNotifier {
       await _saveSession();
       notifyListeners();
       return 'App Owner Panel activated!';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String> grantLiveDpToUser(String targetMastiId, {bool granted = true}) async {
+    if (user == null) return 'Sign in first';
+    try {
+      final res = await api.postJson('/admin/features/live-dp', {
+        'ownerPin': 'MASTI-OWNER-786',
+        'targetMastiId': targetMastiId.trim().toUpperCase(),
+        'granted': granted,
+      });
+      final updated = Map<String, dynamic>.from(res['user'] as Map);
+      return granted
+          ? 'Live GIF DP granted to ${updated['displayName']} (${updated['mastiId']})!'
+          : 'Live GIF DP revoked from ${updated['mastiId']}.';
     } catch (e) {
       return e.toString().replaceFirst('Exception: ', '');
     }

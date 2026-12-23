@@ -43,6 +43,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   double _discTop = 230.0;
   bool _discExpanded = false;
   Timer? _discCollapseTimer;
+  Timer? _roomSyncPulseTimer;
   List<Map<String, dynamic>> _audioPlaylist = [];
   int _audioTrackIndex = 0;
 
@@ -102,6 +103,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   int _previewRemainingSec = 180;
   bool _previewUnlocked = false;
   bool _approvalRequested = false;
+  int _chatTabIndex = 0; // 0 = Room Chat, 1 = Global Gaming Wins
+  final List<Map<String, dynamic>> _gamingWins = [];
   bool _isBlockedByOwner = false;
   String _accessMode = 'preview_3m';
   int _activeSeatCount = 10; // Presets: 2, 5, 10, 15, 20
@@ -214,14 +217,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _syncedRoomThemeId = widget.roomSummary.roomThemeId;
     _superAdminSeatEnabled = widget.roomSummary.superAdminSeatEnabled;
     _roomLocked = widget.roomSummary.isLocked;
-    _entryCarCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _entryCarCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 3400));
     _micWaveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 550))..repeat(reverse: true);
     _liveEmojiCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
     _giftAnimCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
     _audioDiscCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 4));
-    _edgeSpectrumCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 3))..repeat();
+    _edgeSpectrumCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 3));
     if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) {
       _audioDiscCtrl.repeat();
+      _edgeSpectrumCtrl.repeat();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -343,9 +347,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-        if (_isMeSeated(user.id) && !_micMuted) {
-          await _activateSeatMicHardware(app, user);
+        if (_isMeSeated(user.id)) {
+          if (!_micMuted) {
+            await _activateSeatMicHardware(app, user);
+          } else {
+            await _releaseMicCompletely(app);
+          }
         } else {
+          if (mounted) setState(() => _micMuted = true);
           await _releaseMicCompletely(app);
         }
         await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
@@ -362,20 +371,116 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (user == null) return;
     _previewUnlocked = user.id == widget.roomSummary.ownerId;
 
-    // Load saved custom phone photo background cleanly if set previously
+    // Load local Room DP fallback cleanly; background themes follow live server state
     try {
-      final savedBg = await app.native.loadPref('room_bg_photo_${widget.roomSummary.id}') ??
-          await app.native.loadPref('room_bg_photo_global');
-      if (savedBg != null && savedBg.isNotEmpty && File(savedBg).existsSync() && mounted) {
-        setState(() => _customBgImagePath = savedBg);
+      final savedDp = await app.native.loadPref('room_dp_${widget.roomSummary.id}');
+      if (savedDp != null && savedDp.isNotEmpty && (_roomDpUrl.isEmpty || _roomDpUrl.contains('picsum.photos')) && mounted) {
+        setState(() => _roomDpUrl = savedDp);
+      }
+      if (_syncedRoomCustomBgUrl.isEmpty && _syncedRoomThemeId.isEmpty) {
+        final savedBg = await app.native.loadPref('room_bg_photo_${widget.roomSummary.id}');
+        if (savedBg != null && savedBg.isNotEmpty && File(savedBg).existsSync() && mounted) {
+          setState(() => _customBgImagePath = savedBg);
+        }
+      }
+      final winsSnap = await app.api.getJson('/games/recent-wins', timeout: const Duration(seconds: 4));
+      if (winsSnap['wins'] is List && mounted) {
+        setState(() {
+          _gamingWins
+            ..clear()
+            ..addAll((winsSnap['wins'] as List).map((e) => Map<String, dynamic>.from(e as Map)));
+        });
       }
     } catch (_) {}
 
     // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
     await _releaseMicCompletely(app);
 
-    // Trigger FIFO VIP Entry Animation Banner on join
-    _enqueueEntryBanner(user.displayName, entryId: app.activeEntryId, level: user.rechargeLevel);
+    // Trigger Royal 3D Gender-Matched Entry Animation just above chat area
+    _enqueueEntryBanner(
+      user.displayName,
+      entryId: app.activeEntryId,
+      level: user.rechargeLevel,
+      gender: user.gender,
+    );
+
+    // Background 2-second live sync pulse so seat shifts, DPs, GIF themes & roles stay synced with near-zero delay
+    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!mounted) return;
+      try {
+        final snap = await app.api.getJson(
+          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}?userId=${Uri.encodeComponent(user.id)}&t=${DateTime.now().millisecondsSinceEpoch}',
+          timeout: const Duration(seconds: 5),
+        );
+        final roomMap = snap['room'];
+        if (roomMap is Map && mounted) {
+          final rm = Map<String, dynamic>.from(roomMap);
+          final nextTitle = rm['title']?.toString() ?? _roomTitle;
+          final nextDp = (rm['coverUrl'] != null && rm['coverUrl'].toString().isNotEmpty)
+              ? rm['coverUrl'].toString()
+              : _roomDpUrl;
+          final nextCustomBg = rm['customBgUrl'] != null ? rm['customBgUrl'].toString() : _syncedRoomCustomBgUrl;
+          final nextThemeId = rm['roomThemeId'] != null ? rm['roomThemeId'].toString() : _syncedRoomThemeId;
+          final nextSuperSeat =
+              rm['superAdminSeatEnabled'] is bool ? rm['superAdminSeatEnabled'] == true : _superAdminSeatEnabled;
+          final nextCount =
+              rm['viewerCount'] != null ? (rm['viewerCount'] as num).toInt() : _liveViewerCount;
+          final nextSupers = rm['superAdmins'] is List
+              ? (rm['superAdmins'] as List).map((e) => e.toString()).toList()
+              : _superAdmins.toList();
+          final nextAdmins = rm['admins'] is List
+              ? (rm['admins'] as List).map((e) => e.toString()).toList()
+              : _normalAdmins.toList();
+          final nextSeats = rm['seats'] is List
+              ? (rm['seats'] as List).map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList()
+              : _seats;
+          while (nextSeats.length < 22) {
+            nextSeats.add(SeatInfo(seatIndex: nextSeats.length));
+          }
+          final seatsSig = nextSeats.map((s) => '${s.userId ?? ""}:${s.displayName ?? ""}:${s.avatarUrl ?? ""}:${s.isMuted}:${s.isSpeaking}').join('|');
+          final curSeatsSig = _seats.map((s) => '${s.userId ?? ""}:${s.displayName ?? ""}:${s.avatarUrl ?? ""}:${s.isMuted}:${s.isSpeaking}').join('|');
+          final changed = nextTitle != _roomTitle ||
+              nextDp != _roomDpUrl ||
+              nextCustomBg != _syncedRoomCustomBgUrl ||
+              nextThemeId != _syncedRoomThemeId ||
+              nextSuperSeat != _superAdminSeatEnabled ||
+              nextCount != _liveViewerCount ||
+              nextSupers.join(',') != _superAdmins.join(',') ||
+              nextAdmins.join(',') != _normalAdmins.join(',') ||
+              seatsSig != curSeatsSig;
+
+          if (changed) {
+            setState(() {
+              _roomTitle = nextTitle;
+              _roomDpUrl = nextDp;
+              _syncedRoomCustomBgUrl = nextCustomBg;
+              if (_syncedRoomCustomBgUrl.isNotEmpty ||
+                  (_syncedRoomCustomBgUrl.isEmpty && _syncedRoomThemeId != nextThemeId && nextThemeId.isNotEmpty && nextThemeId != 'custom_gif')) {
+                _customBgImagePath = null;
+              }
+              _syncedRoomThemeId = nextThemeId;
+              _superAdminSeatEnabled = nextSuperSeat;
+              _liveViewerCount = nextCount;
+              _superAdmins
+                ..clear()
+                ..addAll(nextSupers);
+              _normalAdmins
+                ..clear()
+                ..addAll(nextAdmins);
+              _seats = nextSeats;
+            });
+          }
+          if (rm['media'] is Map) {
+            final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
+            final incomingUrl = syncedMedia['mediaUrl']?.toString() ?? '';
+            if (incomingUrl.isNotEmpty &&
+                (incomingUrl != _currentMediaUrl || syncedMedia['isPlaying'] == true && !_videoModeEnabled)) {
+              await _applySyncedMedia(syncedMedia);
+            }
+          }
+        }
+      } catch (_) {}
+    });
 
     _micLevelTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
       if (!mounted) return;
@@ -406,11 +511,47 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         }
         _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
       },
+      onSeatAudioUpdated: (seatData) {
+        if (!mounted) return;
+        final idx = (seatData['seatIndex'] as num?)?.toInt();
+        if (idx == null || idx < 0 || idx >= _seats.length) return;
+        setState(() {
+          final cur = _seats[idx];
+          _seats[idx] = SeatInfo(
+            seatIndex: cur.seatIndex,
+            userId: cur.userId,
+            mastiId: cur.mastiId,
+            displayName: cur.displayName,
+            avatarUrl: cur.avatarUrl,
+            activeFrameId: cur.activeFrameId,
+            frameLevel: cur.frameLevel,
+            isMuted: seatData['isMuted'] is bool ? seatData['isMuted'] == true : cur.isMuted,
+            preMuted: cur.preMuted,
+            isSpeakerOn: seatData['isSpeakerOn'] is bool ? seatData['isSpeakerOn'] == true : cur.isSpeakerOn,
+            voiceChanger: seatData['voiceChanger']?.toString() ?? cur.voiceChanger,
+            noiseCancellation:
+                seatData['noiseCancellation'] is bool ? seatData['noiseCancellation'] == true : cur.noiseCancellation,
+            isSpeaking: seatData['isSpeaking'] is bool ? seatData['isSpeaking'] == true : cur.isSpeaking,
+          );
+        });
+      },
       onChatMessage: (msg) {
         if (!mounted) return;
         final cid = msg['clientMsgId']?.toString();
+        final mid = msg['id']?.toString();
         if (cid != null && _seenClientMsgIds.contains(cid)) return;
+        if (mid != null && _chat.any((c) => c['id']?.toString() == mid)) return;
+        final senderId = msg['userId']?.toString() ?? '';
         final rawText = msg['text']?.toString() ?? '';
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final dupOptimistic = senderId == user.id &&
+            _chat.any((c) =>
+                (c['clientMsgId']?.toString().isNotEmpty == true) &&
+                c['userId']?.toString() == senderId &&
+                c['text']?.toString() == rawText &&
+                (nowMs - ((c['timestamp'] as num?)?.toInt() ?? 0)).abs() < 6000);
+        if (dupOptimistic) return;
+        if (cid != null && cid.isNotEmpty) _seenClientMsgIds.add(cid);
         final match = RegExp(r'^\[EMOJI3D:([a-z0-9_]+)\]\s*').firstMatch(rawText);
         if (match != null) {
           _playLiveEmojiEffect(match.group(1)!, senderName: msg['displayName']?.toString() ?? 'Guest');
@@ -462,7 +603,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             }
           }
         });
-        _enqueueEntryBanner(vName, entryId: eId, level: lvl);
+        _enqueueEntryBanner(
+          vName,
+          entryId: eId,
+          level: lvl,
+          gender: viewer['gender']?.toString() ?? 'Male',
+        );
       },
       onViewerLeft: (left) {
         if (!mounted) return;
@@ -521,15 +667,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       },
       onRoomSettingsUpdated: (settings) {
         if (!mounted) return;
+        final remoteActor = settings['updatedById']?.toString() != _app.user?.id;
         setState(() {
           if (settings['title'] != null) _roomTitle = settings['title'].toString();
           if (settings['coverUrl'] != null) _roomDpUrl = settings['coverUrl'].toString();
           if (settings['customBgUrl'] != null) {
             _syncedRoomCustomBgUrl = settings['customBgUrl'].toString();
-            if (_syncedRoomCustomBgUrl.isNotEmpty) _customBgImagePath = null;
+            if (_syncedRoomCustomBgUrl.isNotEmpty || remoteActor) {
+              _customBgImagePath = null;
+            }
           }
           if (settings['roomThemeId'] != null) {
             _syncedRoomThemeId = settings['roomThemeId'].toString();
+            if (remoteActor && _syncedRoomCustomBgUrl.isEmpty) {
+              _customBgImagePath = null;
+            }
           }
           if (settings['superAdminSeatEnabled'] is bool) {
             _superAdminSeatEnabled = settings['superAdminSeatEnabled'] == true;
@@ -539,7 +691,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
           if (settings['stageStyle'] != null) _stageStyle = settings['stageStyle'].toString();
           if (settings['isLocked'] is bool) _roomLocked = settings['isLocked'] == true;
+          final auditText = settings['auditText']?.toString() ?? '';
+          if (auditText.isNotEmpty) {
+            _tickerText = auditText;
+          }
         });
+        final auditText = settings['auditText']?.toString() ?? '';
+        if (auditText.isNotEmpty && settings['updatedById']?.toString() != _app.user?.id) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(auditText)));
+        }
         _app.updateLocalRoomSummaryCache(
           widget.roomSummary.id,
           title: _roomTitle,
@@ -557,6 +717,19 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
         });
       },
+      onGamingWinTicker: (win) {
+        if (!mounted) return;
+        final name = win['playerName']?.toString() ?? 'Player';
+        final game = win['gameName']?.toString() ?? 'Game';
+        final coins = (win['winCoins'] as num?)?.toInt() ?? 0;
+        setState(() {
+          _gamingWins.insert(0, win);
+          if (_gamingWins.length > 40) _gamingWins.removeLast();
+          if (coins > 0) {
+            _tickerText = '🎮 $name won +$coins coins in $game!';
+          }
+        });
+      },
       onReconnect: () {
         if (mounted) _syncRoomPresenceAndJoin(app, user);
       },
@@ -569,10 +742,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         if (!mounted) return;
         final uid = data['userId']?.toString() ?? '';
         final em = data['emoji']?.toString() ?? '🔥';
+        final eId = data['emojiId']?.toString() ?? '';
+        final senderName = data['displayName']?.toString() ?? 'Guest';
         final sIdx = (data['seatIndex'] as num?)?.toInt() ?? -1;
         int resolved = sIdx >= 0 ? sIdx : _seats.indexWhere((s) => s.userId == uid);
         if (resolved >= 0) {
           _flashSeatEmoji(resolved, em);
+        }
+        if (eId.isNotEmpty) {
+          _playLiveEmojiEffect(eId, senderName: senderName);
         }
       },
       onPreviewUnlocked: (reason) {
@@ -650,9 +828,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     });
   }
 
-  void _enqueueEntryBanner(String name, {String entryId = 'entry_royal_car', int level = 1}) {
+  void _enqueueEntryBanner(String name, {String entryId = 'entry_royal_car', int level = 1, String gender = 'Male'}) {
     if (_app.reduceRoomAnimations) return;
-    _entryQueue.add({'name': name, 'entryId': entryId, 'level': level});
+    _entryQueue.add({'name': name, 'entryId': entryId, 'level': level, 'gender': gender});
     if (_activeEntryItem == null) {
       _playNextEntryFromQueue();
     }
@@ -666,7 +844,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     final next = _entryQueue.removeAt(0);
     setState(() => _activeEntryItem = next);
     _entryCarCtrl.forward(from: 0);
-    Future.delayed(const Duration(milliseconds: 3200), () {
+    Future.delayed(const Duration(milliseconds: 3500), () {
       if (!mounted) return;
       setState(() => _activeEntryItem = null);
       if (_entryQueue.isNotEmpty) {
@@ -727,12 +905,52 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     });
   }
 
+  bool _isDirectMediaUrl(String url) {
+    final low = url.toLowerCase();
+    return low.contains('.mp4') ||
+        low.contains('.m3u8') ||
+        low.contains('.webm') ||
+        low.contains('.mkv') ||
+        low.contains('archive.org/download/');
+  }
+
   Future<void> _applySyncedMedia(Map<String, dynamic> media) async {
-    if (_youtubeMode || _liveTvMode || _audioPlayerMode) return;
-    final incomingUrl = media['mediaUrl']?.toString();
-    if (incomingUrl != null && incomingUrl.isNotEmpty && incomingUrl != _currentMediaUrl) {
-      await _switchMovieSource(incomingUrl);
+    final incomingUrl = media['mediaUrl']?.toString().trim() ?? '';
+    if (incomingUrl.isEmpty) {
+      if (_youtubeMode || _liveTvMode || _audioPlayerMode) return;
+    } else if (_isDirectMediaUrl(incomingUrl)) {
+      if (incomingUrl != _currentMediaUrl || _youtubeMode || _audioPlayerMode) {
+        if (mounted) {
+          setState(() {
+            _liveTvMode = false;
+            _isScreenSharing = false;
+            _youtubeMode = false;
+            _audioPlayerMode = false;
+            _videoModeEnabled = true;
+          });
+        }
+        await _switchMovieSource(incomingUrl);
+      }
+    } else {
+      // Sync YouTube or Web stream URL live to all viewers in the room
+      if (!_youtubeMode || _youtubeWebUrl != incomingUrl) {
+        await _videoCtrl?.pause();
+        if (mounted) {
+          setState(() {
+            _liveTvMode = false;
+            _isScreenSharing = false;
+            _audioPlayerMode = false;
+            _youtubeWebUrl = incomingUrl;
+            _youtubeMode = true;
+            _videoModeEnabled = true;
+            _showPlayerControls = true;
+          });
+        }
+        _resetControlsAutoHide();
+      }
+      return;
     }
+    if (_youtubeMode || _audioPlayerMode) return;
     final ctrl = _videoCtrl;
     if (ctrl == null || !ctrl.value.isInitialized) return;
     final targetMs = _rt.computeTargetPositionMs(media);
@@ -864,7 +1082,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         });
         if (_videoModeEnabled || _audioPlayerMode) {
           await nextCtrl.play();
-          if (_audioPlayerMode) _audioDiscCtrl.repeat();
+          if (_audioPlayerMode) {
+            _audioDiscCtrl.repeat();
+            _edgeSpectrumCtrl.repeat();
+          }
           if (!audioOnly) {
             _resetControlsAutoHide();
             if (canResume && mounted) {
@@ -1114,6 +1335,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _micLevelTimer?.cancel();
     _comboResetTimer?.cancel();
     _discCollapseTimer?.cancel();
+    _roomSyncPulseTimer?.cancel();
     _micLevelNotifier.dispose();
     _entryCarCtrl.dispose();
     _micWaveCtrl.dispose();
@@ -1169,8 +1391,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       appBar: _isFullscreen
           ? null
           : AppBar(
-              toolbarHeight: 48,
+              toolbarHeight: 56,
               automaticallyImplyLeading: false,
+              leadingWidth: 0,
+              titleSpacing: 6,
               backgroundColor: Colors.transparent,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
@@ -1203,33 +1427,28 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   child: Row(
                     children: [
                       CircleAvatar(
-                        radius: 14,
+                        radius: 13,
                         backgroundColor: Colors.white.withValues(alpha: 0.12),
                         backgroundImage: _roomCoverProvider(_roomDpUrl),
                         child: _roomCoverProvider(_roomDpUrl) == null
-                            ? const Icon(Icons.live_tv_rounded, size: 15, color: Colors.white)
+                            ? const Icon(Icons.live_tv_rounded, size: 14, color: Colors.white)
                             : null,
                       ),
-                      const SizedBox(width: 7),
+                      const SizedBox(width: 6),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _roomTitle,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              _isSuperAdmin(app) ? 'Tap to edit Name / DP & Profile' : 'Tap for Room Profile',
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: theme.accent.withValues(alpha: 0.9), fontSize: 9),
-                            ),
-                          ],
+                        child: Text(
+                          _roomTitle,
+                          maxLines: 2,
+                          softWrap: true,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: _roomTitle.length > 26 ? 11.0 : (_roomTitle.length > 16 ? 12.0 : 13.5),
+                            fontWeight: FontWeight.bold,
+                            height: 1.12,
+                          ),
                         ),
                       ),
-                      if (_isSuperAdmin(app))
+                      if (_isModerator(app))
                         Padding(
                           padding: const EdgeInsets.only(left: 4, right: 2),
                           child: Icon(Icons.edit_rounded, size: 13, color: theme.accent),
@@ -1240,24 +1459,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ),
               actions: [
                 _transparentTopAction(
-                  tooltip: 'Room Themes & Custom Photo Background',
-                  icon: const Icon(Icons.palette_rounded, color: Colors.pinkAccent, size: 18),
-                  onPressed: () => _openRoomThemeAndPhotoSheet(app),
-                ),
-                _transparentTopAction(
-                  tooltip: 'Invite Online Users to This Room',
-                  icon: const Icon(Icons.person_add_alt_1_rounded, color: Colors.greenAccent, size: 18),
-                  onPressed: () => _openInvitePeopleSheet(app),
-                ),
-                _transparentTopAction(
                   tooltip: 'People & Live Count ($_liveViewerCount Live)',
-                  icon: Badge(label: Text('$_liveViewerCount'), child: const Icon(Icons.people_alt_rounded, color: Colors.white, size: 18)),
+                  icon: Badge(label: Text('$_liveViewerCount'), child: const Icon(Icons.people_alt_rounded, color: Colors.white, size: 20)),
                   onPressed: () => _openVisitorsSheet(app),
-                ),
-                _transparentTopAction(
-                  tooltip: 'Room Settings (Theme, Background, Seats, Admins)',
-                  icon: const Icon(Icons.tune_rounded, size: 18, color: Colors.amber),
-                  onPressed: () => _openRoomSettingsSheet(app),
                 ),
                 _transparentTopAction(
                   tooltip: 'Room Power Menu (Music, Minimize, Exit)',
@@ -1328,7 +1532,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         ),
         child: Stack(
             children: [
-              // Synced Looping Custom GIF / Photo Theme / Room Theme Wallpaper (visible to all visitors)
+              // Synced Looping Custom GIF / Photo Theme / Room Theme Wallpaper — Crystal Clear (no dark veil!)
               Builder(
                 builder: (_) {
                   final effectiveTheme = _syncedRoomThemeId.isNotEmpty
@@ -1344,50 +1548,57 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   } else if (_useRoomDpAsWallpaper) {
                     bgProv = _roomCoverProvider(_roomDpUrl);
                   }
-                  if (bgProv == null) return const SizedBox.shrink();
-                  return Positioned.fill(
-                    child: IgnorePointer(
-                      child: Image(
-                        image: bgProv,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        color: Colors.black.withValues(alpha: 0.34),
-                        colorBlendMode: BlendMode.darken,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                      ),
-                    ),
+                  final hasCustomWallpaper = bgProv != null;
+                  return Stack(
+                    children: [
+                      if (bgProv != null)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: RepaintBoundary(
+                              child: Image(
+                                image: bgProv,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                              ),
+                            ),
+                          ),
+                        ),
+                      // Show MastiPlay filigree branding ONLY on default gradient background (never over changed/custom themes)
+                      if (!hasCustomWallpaper && !_isFullscreen)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: RepaintBoundary(
+                              child: CustomPaint(
+                                painter: _RoyalRoomBackdropPainter(
+                                  accent: isCoupleMode || isFemaleStyle ? const Color(0xFFFF80AB) : const Color(0xFFFFD54F),
+                                  appName: app.appName,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   );
                 },
               ),
-              // Royal MastiPlay Logo & Filigree Backdrop behind seats and comments
-              if (_customBgImagePath == null && _syncedRoomCustomBgUrl.isEmpty && !_isFullscreen)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        painter: _RoyalRoomBackdropPainter(
-                          accent: isCoupleMode || isFemaleStyle ? const Color(0xFFFF80AB) : const Color(0xFFFFD54F),
-                          appName: app.appName,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               // Adaptive 4-Edge & 4-Corner Multi-Color Neon Light Ring while Masti Music Plays
               if (_audioPlayerMode && _videoCtrl?.value.isPlaying == true)
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: AnimatedBuilder(
-                      animation: _edgeSpectrumCtrl,
-                      builder: (_, _) => CustomPaint(
-                        painter: _MusicEdgeSpectrumPainter(progress: _edgeSpectrumCtrl.value),
+                    child: RepaintBoundary(
+                      child: AnimatedBuilder(
+                        animation: _edgeSpectrumCtrl,
+                        builder: (_, _) => CustomPaint(
+                          painter: _MusicEdgeSpectrumPainter(progress: _edgeSpectrumCtrl.value),
+                        ),
                       ),
                     ),
                   ),
                 ),
               Padding(
                 padding: EdgeInsets.only(
-                  top: _isFullscreen ? 0 : (MediaQuery.paddingOf(context).top + 50),
+                  top: _isFullscreen ? 0 : (MediaQuery.paddingOf(context).top + 56),
                   left: _isFullscreen ? 0 : MediaQuery.paddingOf(context).left,
                   right: _isFullscreen ? 0 : MediaQuery.paddingOf(context).right,
                 ),
@@ -1399,20 +1610,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           : RepaintBoundary(child: _buildVideoSection(app, theme))),
                     if (!_isFullscreen) ...[
                       _buildRoomHudStrip(app, theme),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (ctx, constraints) => SingleChildScrollView(
-                            padding: EdgeInsets.only(
-                              top: constraints.maxHeight > 420 ? 4 : 0,
-                              bottom: 4,
-                            ),
-                            child: RepaintBoundary(child: _buildSeatStage(app, theme, user)),
-                          ),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.sizeOf(context).height * (_videoModeEnabled ? 0.28 : 0.44),
+                        ),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.only(top: 2, bottom: 2),
+                          child: RepaintBoundary(child: _buildSeatStage(app, theme, user)),
                         ),
                       ),
-                      // Compact Transparent Comment Area at the bottom so all seats & full background stay visible
-                      SizedBox(
-                        height: 112,
+                      // Expanded Full-Height Crystal-Transparent Bubble-Free Comment Area + Gaming Wins Feed
+                      Expanded(
                         child: RepaintBoundary(child: _buildLiveChat(theme)),
                       ),
                       _buildBottomControlBar(app, theme, user),
@@ -2078,8 +2286,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     child: CircleAvatar(
                       radius: 22,
                       backgroundColor: Colors.black,
-                      backgroundImage: _audioTrackArtUrl.isNotEmpty ? NetworkImage(_audioTrackArtUrl) : null,
-                      child: _audioTrackArtUrl.isEmpty
+                      backgroundImage: safeAvatarProvider(_audioTrackArtUrl),
+                      child: safeAvatarProvider(_audioTrackArtUrl) == null
                           ? const Icon(Icons.album_rounded, color: Colors.amberAccent, size: 28)
                           : Container(
                               width: 10,
@@ -2588,28 +2796,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           if (visibleCount == 2)
             _buildCoupleDualSeats(app, theme, user)
           else ...[
-            // Top Row: Owner Mic (Seat 0 - unnumbered) + Optional Super Admin VIP Seat (Seat 1 - ON/OFF toggleable)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.amber.withValues(alpha: 0.18),
-                    theme.primary.withValues(alpha: 0.14),
-                    Colors.amber.withValues(alpha: 0.18),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.42)),
-              ),
+            // Top Row: Owner Mic (Seat 0 - unnumbered) + Optional Super Admin VIP Seat (Seat 1 - Bubble-free Transparent)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   _buildSingleSeatTile(app, theme, user, 0, large: true),
                   if (_superAdminSeatEnabled) ...[
-                    const SizedBox(width: 24),
+                    const SizedBox(width: 10),
                     _buildSingleSeatTile(app, theme, user, 1, large: true),
                   ],
                 ],
@@ -2716,44 +2912,112 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           theme: theme,
                         ),
                 ),
-                // Floating Hello Yo Seat Emoji Reaction
+                // Floating 3D Animated Seat Emoji Reaction — right in front of User's DP (NOT in comments!)
                 if (_seatEmojis[idx] != null || (isMe && _seatReactionEmoji != null))
-                  Positioned(
-                    top: -14,
-                    right: -6,
-                    child: Container(
-                      padding: const EdgeInsets.all(2),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.7)),
-                      ),
-                      child: Text(
-                        _seatEmojis[idx] ?? _seatReactionEmoji!,
-                        style: TextStyle(fontSize: large ? 22 : 17),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Center(
+                        child: AnimatedBuilder(
+                          animation: _micWaveCtrl,
+                          builder: (_, _) {
+                            final em = _seatEmojis[idx] ?? _seatReactionEmoji!;
+                            final isKiss = em == '💋' || em == '😘' || em == '😍';
+                            final m = Matrix4.identity()
+                              ..setEntry(3, 2, 0.0036)
+                              ..rotateY((_micWaveCtrl.value - 0.5) * 0.72)
+                              ..rotateX((0.5 - _micWaveCtrl.value) * 0.32);
+                            return Transform(
+                              alignment: Alignment.center,
+                              transform: m,
+                              child: Transform.scale(
+                                scale: 1.05 + _micWaveCtrl.value * (isKiss ? 0.38 : 0.24),
+                                child: Text(
+                                  em,
+                                  style: TextStyle(
+                                    fontSize: large ? 38 : 30,
+                                    shadows: [
+                                      Shadow(
+                                        color: (isKiss ? Colors.pinkAccent : Colors.amberAccent).withValues(alpha: 0.95),
+                                        blurRadius: 16,
+                                      ),
+                                      const Shadow(color: Colors.black87, blurRadius: 8, offset: Offset(0, 3)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
-                // Visual Mic / Volume Status Badge (Tap DP opens profile only, NEVER mutes!)
+                // 3D Animated Speaking Mic Icon next to DP (moves with voice while unmuted!)
                 if (occupied)
                   Positioned(
-                    right: -4,
-                    bottom: -3,
+                    right: -7,
+                    bottom: -5,
                     child: IgnorePointer(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: seat.isMuted ? Colors.redAccent : Colors.green.shade700,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.black, width: 1),
-                        ),
-                        child: seat.isMuted
-                            ? const Icon(Icons.mic_off, size: 10, color: Colors.white)
-                            : _LiveMicBars(
-                                level: isMe ? math.max(micLvl, 0.25) : 0.4,
-                                anim: _micWaveCtrl,
+                      child: seat.isMuted
+                          ? Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: Colors.redAccent.withValues(alpha: 0.92),
+                                shape: BoxShape.circle,
+                                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2))],
                               ),
-                      ),
+                              child: Icon(Icons.mic_off_rounded, size: large ? 13 : 10, color: Colors.white),
+                            )
+                          : AnimatedBuilder(
+                              animation: _micWaveCtrl,
+                              builder: (_, _) {
+                                final voiceEnergy = isSpeakingNow ? (isMe ? math.max(micLvl, 0.55) : 0.65) : 0.25;
+                                final bounce = (_micWaveCtrl.value - 0.5) * (isSpeakingNow ? 4.5 : 1.5);
+                                final scale = 1.0 + (_micWaveCtrl.value * voiceEnergy * 0.32);
+                                final m = Matrix4.identity()
+                                  ..setEntry(3, 2, 0.003)
+                                  ..rotateY((_micWaveCtrl.value - 0.5) * (isSpeakingNow ? 0.45 : 0.14))
+                                  ..rotateX((0.5 - _micWaveCtrl.value) * 0.18);
+                                return Transform.translate(
+                                  offset: Offset(0, bounce),
+                                  child: Transform(
+                                    alignment: Alignment.center,
+                                    transform: m,
+                                    child: Transform.scale(
+                                      scale: scale,
+                                      child: Container(
+                                        padding: EdgeInsets.symmetric(horizontal: large ? 5 : 4, vertical: large ? 4 : 3),
+                                        decoration: BoxDecoration(
+                                          gradient: const RadialGradient(
+                                            center: Alignment(-0.3, -0.35),
+                                            colors: [Color(0xFF69F0AE), Color(0xFF00C853), Color(0xFF00695C)],
+                                          ),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: Colors.white.withValues(alpha: 0.72), width: 1.0),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: const Color(0xFF00E676).withValues(alpha: isSpeakingNow ? 0.85 : 0.45),
+                                              blurRadius: isSpeakingNow ? 11 : 5,
+                                              spreadRadius: isSpeakingNow ? 1.5 : 0,
+                                            ),
+                                            const BoxShadow(color: Colors.black87, blurRadius: 5, offset: Offset(0, 3)),
+                                          ],
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.mic_rounded, size: large ? 13 : 10, color: Colors.white),
+                                            if (isSpeakingNow) ...[
+                                              const SizedBox(width: 2),
+                                              _LiveMicBars(level: voiceEnergy, anim: _micWaveCtrl),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                     ),
                   ),
               ],
@@ -2828,6 +3092,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         return;
       }
     }
+    final previousSeats = List<SeatInfo>.from(_seats);
+    final previousMicMuted = _micMuted;
+    final wasAlreadySeated = _isMeSeated(user.id);
     final lockedMuted = seat.preMuted;
     setState(() {
       for (var i = 0; i < _seats.length; i++) {
@@ -2835,7 +3102,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           _seats[i] = SeatInfo(seatIndex: i, preMuted: _seats[i].preMuted);
         }
       }
-      if (lockedMuted) _micMuted = true;
+      if (lockedMuted) {
+        _micMuted = true;
+      } else if (!wasAlreadySeated) {
+        // Freshly sitting down from Audience -> automatically activate mic for 2-way voice talk
+        _micMuted = false;
+      }
       _seats[idx] = SeatInfo(
         seatIndex: idx,
         userId: user.id,
@@ -2871,10 +3143,19 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         }
         _seats = parsed;
       });
-    } else if (ack != null && ack['ok'] == false && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ack['error']?.toString() ?? 'Could not take seat')),
-      );
+    } else if (mounted) {
+      setState(() {
+        _seats = previousSeats;
+        _micMuted = previousMicMuted;
+      });
+      if (_micMuted || !_isMeSeated(user.id)) {
+        await _releaseMicCompletely(app);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ack?['error']?.toString() ?? 'Seat shift did not reach server — try again')),
+        );
+      }
     }
     final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
     await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
@@ -3007,9 +3288,29 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     ...dpPresets.map((url) {
                       final selected = user.avatarUrl == url;
                       return GestureDetector(
-                        onTap: () {
-                          app.updateProfile(avatarUrl: url);
-                          setSheetState(() {});
+                        onTap: () async {
+                          await app.updateFullProfile(avatarUrl: url);
+                          if (!mounted) return;
+                          final updated = app.user!;
+                          setState(() {
+                            _seats[idx] = SeatInfo(
+                              seatIndex: idx,
+                              userId: updated.id,
+                              mastiId: updated.mastiId,
+                              displayName: updated.displayName,
+                              avatarUrl: updated.avatarUrl,
+                              activeFrameId: updated.activeFrameId,
+                              frameLevel: updated.frameLevels[updated.activeFrameId] ?? 1,
+                              isMuted: _micMuted,
+                              preMuted: _seats[idx].preMuted,
+                            );
+                          });
+                          await _rt.emitWithAck('seat:take', {
+                            'roomId': widget.roomSummary.id,
+                            'userId': updated.id,
+                            'seatIndex': idx,
+                          });
+                          if (ctx.mounted) setSheetState(() {});
                         },
                         child: Container(
                           padding: const EdgeInsets.all(2),
@@ -3163,8 +3464,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             children: [
               ListTile(
                 leading: CircleAvatar(
-                  backgroundImage: seat.avatarUrl?.isNotEmpty == true ? NetworkImage(seat.avatarUrl!) : null,
-                  child: seat.avatarUrl?.isNotEmpty == true ? null : Text(targetName.characters.first.toUpperCase()),
+                  backgroundImage: safeAvatarProvider(seat.avatarUrl),
+                  child: safeAvatarProvider(seat.avatarUrl) != null ? null : Text(targetName.characters.first.toUpperCase()),
                 ),
                 title: Text(targetName, style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text('ID: ${seat.mastiId ?? targetId} • Seat ${idx + 1}'),
@@ -3314,98 +3615,168 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildLiveChat(MastiTheme theme) {
-    if (_chat.isEmpty) {
-      return Container(
-        margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-        ),
-        alignment: Alignment.bottomLeft,
-        child: const Text(
-          '✨ Bubble Chat Open — Tap any name to @mention',
-          style: TextStyle(color: Colors.white70, fontSize: 11.5),
-        ),
-      );
-    }
-
+    final latestWin = _gamingWins.isNotEmpty ? _gamingWins.first : null;
+    final hasWins = _gamingWins.isNotEmpty;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: ListView.builder(
-        controller: _chatScrollCtrl,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        itemCount: _chat.length,
-        itemBuilder: (_, i) {
-          final msg = _chat[i];
-          final name = msg['displayName']?.toString() ?? 'User';
-          final rawText = msg['text']?.toString() ?? '';
-          final isSystem = msg['type'] == 'system' || msg['type'] == 'gift';
-          final text = rawText.replaceFirst(RegExp(r'^\[EMOJI3D:[a-z0-9_]+\]\s*'), '');
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 5),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: isSystem
-                    ? Colors.amberAccent.withValues(alpha: 0.14)
-                    : Colors.white.withValues(alpha: 0.11),
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(4),
-                  topRight: Radius.circular(14),
-                  bottomLeft: Radius.circular(14),
-                  bottomRight: Radius.circular(14),
-                ),
-                border: Border.all(
-                  color: isSystem
-                      ? Colors.amberAccent.withValues(alpha: 0.35)
-                      : Colors.white.withValues(alpha: 0.18),
-                  width: 0.9,
+      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      color: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              GestureDetector(
+                onTap: () => setState(() => _chatTabIndex = 0),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Text(
+                    '💬 Room Chat',
+                    style: TextStyle(
+                      color: _chatTabIndex == 0 ? theme.accent : Colors.white60,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11.5,
+                      shadows: const [Shadow(color: Colors.black87, blurRadius: 6)],
+                    ),
+                  ),
                 ),
               ),
-              child: RichText(
-                text: TextSpan(
-                  children: [
-                    WidgetSpan(
-                      alignment: PlaceholderAlignment.baseline,
-                      baseline: TextBaseline.alphabetic,
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() => _mentionUserName = name);
-                          _chatFocus.requestFocus();
+              const SizedBox(width: 10),
+              GestureDetector(
+                onTap: () => setState(() => _chatTabIndex = 1),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Text(
+                    hasWins ? '🏆 Gaming Wins (${_gamingWins.length})' : '🏆 Gaming Wins',
+                    style: TextStyle(
+                      color: _chatTabIndex == 1 ? Colors.amberAccent : Colors.white60,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11.5,
+                      shadows: const [Shadow(color: Colors.black87, blurRadius: 6)],
+                    ),
+                  ),
+                ),
+              ),
+              if (latestWin != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '🎮 ${latestWin['playerName']} +${latestWin['winCoins']} (${latestWin['gameName']})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          Expanded(
+            child: _chatTabIndex == 1
+                ? (hasWins
+                    ? ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        itemCount: _gamingWins.length,
+                        itemBuilder: (_, i) {
+                          final w = _gamingWins[i];
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              '🏆 ${w['playerName']} (${w['mastiId'] ?? ''}) won +${w['winCoins']} coins in ${w['gameName']}!',
+                              style: const TextStyle(
+                                color: Colors.amberAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+                              ),
+                            ),
+                          );
                         },
-                        child: Text(
-                          '$name  ',
-                          style: TextStyle(
-                            color: isSystem ? Colors.amberAccent : theme.accent,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            shadows: const [Shadow(color: Colors.black54, blurRadius: 4)],
+                      )
+                    : const Align(
+                        alignment: Alignment.topLeft,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                          child: Text(
+                            '🎮 Live app-wide gaming winners appear here instantly.',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11.5,
+                              shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                    TextSpan(
-                      text: text,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+                      ))
+                : (_chat.isEmpty
+                    ? const Align(
+                        alignment: Alignment.bottomLeft,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                          child: Text(
+                            '✨ Room Chat Open — Tap any name to @mention',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+                            ),
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        controller: _chatScrollCtrl,
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        itemCount: _chat.length,
+                        itemBuilder: (_, i) {
+                          final msg = _chat[i];
+                          final name = msg['displayName']?.toString() ?? 'User';
+                          final rawText = msg['text']?.toString() ?? '';
+                          final isSystem = msg['type'] == 'system' || msg['type'] == 'gift';
+                          final text = rawText.replaceFirst(RegExp(r'^\[EMOJI3D:[a-z0-9_]+\]\s*'), '');
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: RichText(
+                              text: TextSpan(
+                                children: [
+                                  WidgetSpan(
+                                    alignment: PlaceholderAlignment.baseline,
+                                    baseline: TextBaseline.alphabetic,
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        setState(() => _mentionUserName = name);
+                                        _chatFocus.requestFocus();
+                                      },
+                                      child: Text(
+                                        '$name: ',
+                                        style: TextStyle(
+                                          color: isSystem ? Colors.amberAccent : theme.accent,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          shadows: const [Shadow(color: Colors.black87, blurRadius: 6)],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  TextSpan(
+                                    text: text,
+                                    style: TextStyle(
+                                      color: isSystem ? Colors.amber[100] : Colors.white,
+                                      fontSize: 12.5,
+                                      height: 1.25,
+                                      shadows: const [Shadow(color: Colors.black87, blurRadius: 6)],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      )),
+          ),
+        ],
       ),
     );
   }
@@ -3546,6 +3917,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     color: _speakerOn ? Colors.cyanAccent : Colors.white60,
                     onPressed: () async {
                       setState(() => _speakerOn = !_speakerOn);
+                      await _rt.setSpeakerEnabled(_speakerOn);
                       await app.native.setSpeakerEnabled(_speakerOn);
                     },
                   ),
@@ -3562,10 +3934,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     onPressed: () => _openEmojiPicker(app),
                   ),
                   _transparentCtrlIcon(
-                    tooltip: 'Room Tools (Themes, GIF, Voice FX, DP, Gifts, Games)',
+                    tooltip: 'Room Tools (Themes, GIF, Voice FX, DP, Games)',
                     icon: Icons.grid_view_rounded,
                     color: const Color(0xFFFFD54F),
                     onPressed: () => _openFourDotsMenuSheet(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'New Year Gifts & Lucky 50x',
+                    icon: Icons.card_giftcard_rounded,
+                    color: const Color(0xFFFF4081),
+                    onPressed: () => _openGiftSheet(app),
                   ),
                 ],
               ),
@@ -3632,6 +4010,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         'label': 'Permitted Apps',
         'color': Colors.greenAccent,
         'onTap': () => _openInRoomAppsSheet(app),
+      },
+      {
+        'icon': Icons.person_add_alt_1_rounded,
+        'label': 'Invite Friends',
+        'color': Colors.lightGreenAccent,
+        'onTap': () => _openInvitePeopleSheet(app),
       },
       {
         'icon': Icons.tune_rounded,
@@ -3895,7 +4279,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     onTap: () {
                       Navigator.pop(ctx);
                       _playLiveEmojiEffect(id, senderName: user.displayName);
-                      _sendComment(app, customText: '[EMOJI3D:$id] $icon $label');
+                      _sendSeatEmoji(app, mySeatIdx, icon, label, emojiId: id);
                     },
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -3938,17 +4322,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
-  void _sendSeatEmoji(AppState app, int mySeatIdx, String emoji, String chatText) {
+  void _sendSeatEmoji(AppState app, int mySeatIdx, String emoji, String chatText, {String emojiId = ''}) {
     setState(() {
       _seatReactionEmoji = emoji;
       if (mySeatIdx >= 0) _seatEmojis[mySeatIdx] = emoji;
     });
-    _sendComment(app, customText: chatText);
     _rt.emitWithAck('room:seat_emoji', {
       'roomId': widget.roomSummary.id,
       'userId': app.user!.id,
+      'displayName': app.user!.displayName,
       'seatIndex': mySeatIdx,
       'emoji': emoji,
+      'emojiId': emojiId,
       'label': chatText,
     });
     Future.delayed(const Duration(milliseconds: 3200), () {
@@ -4129,16 +4514,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     return ChoiceChip(
                       label: Text(t.name, style: const TextStyle(fontSize: 11)),
                       selected: _customBgImagePath == null && app.activeTheme.id == t.id,
-                      onSelected: (_) async {
-                        setState(() {
-                          _customBgImagePath = null;
-                          _useRoomDpAsWallpaper = false;
-                        });
-                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
-                        await app.native.savePref('room_bg_photo_global', null);
-                        await app.selectOrUnlockTheme(t);
-                        setSheetState(() {});
-                      },
+                      onSelected: (_) => _applyRoomPresetTheme(app, t, () => setSheetState(() {})),
                     );
                   }).toList(),
                 ),
@@ -4149,36 +4525,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   children: [
                     FilledButton.icon(
                       icon: const Icon(Icons.add_photo_alternate_rounded, size: 18),
-                      label: const Text('Pick Phone Photo Background'),
-                      onPressed: () async {
-                        final imgPath = await app.native.pickLocalImagePath();
-                        if (imgPath != null && imgPath.isNotEmpty) {
-                          final safety = await app.native.checkImageSafety(imgPath);
-                          if (safety['safe'] == false) {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(safety['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
-                              );
-                            }
-                            return;
-                          }
-                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
-                          await app.native.savePref('room_bg_photo_global', imgPath);
-                          setState(() => _customBgImagePath = imgPath);
-                          setSheetState(() {});
-                        }
-                      },
+                      label: const Text('Pick Phone Photo / GIF Background'),
+                      onPressed: () => _pickRoomCustomBackground(app, () => setSheetState(() {})),
                     ),
-                    if (_customBgImagePath != null)
+                    if (_customBgImagePath != null || _syncedRoomCustomBgUrl.isNotEmpty)
                       OutlinedButton.icon(
                         icon: const Icon(Icons.delete_outline, size: 18),
                         label: const Text('Remove Photo'),
-                        onPressed: () async {
-                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
-                          await app.native.savePref('room_bg_photo_global', null);
-                          setState(() => _customBgImagePath = null);
-                          setSheetState(() {});
-                        },
+                        onPressed: () => _clearRoomCustomBackground(app, () => setSheetState(() {})),
                       ),
                   ],
                 ),
@@ -4439,8 +4793,104 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
+  Future<void> _applyRoomPresetTheme(AppState app, MastiTheme t, VoidCallback refreshSheet) async {
+    setState(() {
+      _customBgImagePath = null;
+      _syncedRoomCustomBgUrl = '';
+      _syncedRoomThemeId = t.id;
+      _useRoomDpAsWallpaper = false;
+    });
+    await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+    await app.selectOrUnlockTheme(t);
+    if (_isModerator(app)) {
+      final ack = await _rt.emitWithAck('room:update_settings', {
+        'roomId': widget.roomSummary.id,
+        'actorId': app.user!.id,
+        'roomThemeId': t.id,
+        'customBgUrl': '',
+      });
+      if (ack?['ok'] != true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ack?['error']?.toString() ?? 'Theme saved locally; room broadcast failed')),
+        );
+      }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Personal theme preview applied (Room Owner/Admin can sync to everyone).')),
+      );
+    }
+    refreshSheet();
+  }
+
+  Future<void> _pickRoomCustomBackground(AppState app, VoidCallback refreshSheet) async {
+    final imgPath = await app.native.pickLocalImagePath();
+    if (imgPath == null || imgPath.isEmpty) return;
+    final isGif = imgPath.toLowerCase().endsWith('.gif');
+    if (isGif && !(app.user?.canUseGifTheme ?? true)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Animated GIF Background Themes unlock at Recharge Level 5 after 7-day free trial!')),
+        );
+      }
+      return;
+    }
+    final enc = await app.native.encodeSafeImageBase64(imgPath);
+    if (enc['safe'] == false) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(enc['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
+        );
+      }
+      return;
+    }
+    final b64 = enc['base64']?.toString() ?? '';
+    final mime = enc['mime']?.toString() ?? (isGif ? 'image/gif' : 'image/jpeg');
+    final dataUri = b64.isNotEmpty ? 'data:$mime;base64,$b64' : '';
+    await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
+    setState(() {
+      _customBgImagePath = imgPath;
+      if (dataUri.isNotEmpty) _syncedRoomCustomBgUrl = dataUri;
+    });
+    if (_isModerator(app) && dataUri.isNotEmpty) {
+      final ack = await _rt.emitWithAck('room:update_settings', {
+        'roomId': widget.roomSummary.id,
+        'actorId': app.user!.id,
+        'customBgUrl': dataUri,
+        'roomThemeId': 'custom_gif',
+      });
+      if (ack?['ok'] != true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ack?['error']?.toString() ?? 'Background upload failed to broadcast')),
+        );
+      }
+    } else if (!_isModerator(app) && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Only Room Owner / Super Admin / Admin can sync backgrounds to everyone.')),
+      );
+    }
+    refreshSheet();
+  }
+
+  Future<void> _clearRoomCustomBackground(AppState app, VoidCallback refreshSheet) async {
+    await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+    setState(() {
+      _customBgImagePath = null;
+      _syncedRoomCustomBgUrl = '';
+      _syncedRoomThemeId = app.activeTheme.id;
+    });
+    if (_isModerator(app)) {
+      await _rt.emitWithAck('room:update_settings', {
+        'roomId': widget.roomSummary.id,
+        'actorId': app.user!.id,
+        'customBgUrl': '',
+        'roomThemeId': app.activeTheme.id,
+      });
+    }
+    refreshSheet();
+  }
+
   void _openRoomThemeAndPhotoSheet(AppState app) {
-    final canSyncToAll = _isSuperAdmin(app);
+    final user = app.user;
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF140F26),
@@ -4457,9 +4907,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   const Text('🎨 Room Themes & Looping GIF / Photo Background',
                       style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 16)),
                   const SizedBox(height: 6),
-                  const Text(
-                      'Select Night City, Emerald Jungle, Starry Sky or upload an animated GIF / Phone Photo (synced live for all visitors!):',
-                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  Text(
+                    user != null && user.isNewUserTrialActive
+                        ? '7-Day New User Pass Active (${user.trialDaysLeft}d left): All GIF Themes Unlocked Free!'
+                        : ((user?.canUseGifTheme ?? false)
+                            ? 'Select Night City, Emerald Jungle, Starry Sky or upload a GIF / Photo (synced live!):'
+                            : 'Static Themes Free • Animated GIF Themes unlock at Recharge Level 5 (Lv.${user?.rechargeLevel ?? 1})'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
@@ -4470,26 +4925,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       return ChoiceChip(
                         label: Text(t.name, style: const TextStyle(fontSize: 12)),
                         selected: selected,
-                        onSelected: (_) async {
-                          setState(() {
-                            _customBgImagePath = null;
-                            _syncedRoomCustomBgUrl = '';
-                            _syncedRoomThemeId = t.id;
-                            _useRoomDpAsWallpaper = false;
-                          });
-                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
-                          await app.native.savePref('room_bg_photo_global', null);
-                          await app.selectOrUnlockTheme(t);
-                          if (canSyncToAll) {
-                            await _rt.emitWithAck('room:update_settings', {
-                              'roomId': widget.roomSummary.id,
-                              'actorId': app.user!.id,
-                              'roomThemeId': t.id,
-                              'customBgUrl': '',
-                            });
-                          }
-                          setSheetState(() {});
-                        },
+                        onSelected: (_) => _applyRoomPresetTheme(app, t, () => setSheetState(() {})),
                       );
                     }).toList(),
                   ),
@@ -4497,61 +4933,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   FilledButton.icon(
                     icon: const Icon(Icons.gif_box_rounded),
                     label: const Text('Upload Custom Animated GIF or Photo Theme'),
-                    onPressed: () async {
-                      final imgPath = await app.native.pickLocalImagePath();
-                      if (imgPath != null && imgPath.isNotEmpty) {
-                        final enc = await app.native.encodeSafeImageBase64(imgPath);
-                        if (enc['safe'] == false) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(enc['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
-                            );
-                          }
-                          return;
-                        }
-                        final b64 = enc['base64']?.toString() ?? '';
-                        final mime = enc['mime']?.toString() ?? (imgPath.toLowerCase().endsWith('.gif') ? 'image/gif' : 'image/jpeg');
-                        final dataUri = b64.isNotEmpty ? 'data:$mime;base64,$b64' : '';
-                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
-                        setState(() {
-                          _customBgImagePath = imgPath;
-                          if (dataUri.isNotEmpty) _syncedRoomCustomBgUrl = dataUri;
-                        });
-                        if (canSyncToAll && dataUri.isNotEmpty) {
-                          await _rt.emitWithAck('room:update_settings', {
-                            'roomId': widget.roomSummary.id,
-                            'actorId': app.user!.id,
-                            'customBgUrl': dataUri,
-                            'roomThemeId': 'custom_gif',
-                          });
-                        }
-                        setSheetState(() {});
-                      }
-                    },
+                    onPressed: () => _pickRoomCustomBackground(app, () => setSheetState(() {})),
                   ),
                   if (_customBgImagePath != null || _syncedRoomCustomBgUrl.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.clear),
                       label: const Text('Clear Custom GIF / Photo Theme'),
-                      onPressed: () async {
-                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
-                        await app.native.savePref('room_bg_photo_global', null);
-                        setState(() {
-                          _customBgImagePath = null;
-                          _syncedRoomCustomBgUrl = '';
-                          _syncedRoomThemeId = app.activeTheme.id;
-                        });
-                        if (canSyncToAll) {
-                          await _rt.emitWithAck('room:update_settings', {
-                            'roomId': widget.roomSummary.id,
-                            'actorId': app.user!.id,
-                            'customBgUrl': '',
-                            'roomThemeId': app.activeTheme.id,
-                          });
-                        }
-                        setSheetState(() {});
-                      },
+                      onPressed: () => _clearRoomCustomBackground(app, () => setSheetState(() {})),
                     ),
                   ],
                 ],
@@ -4600,10 +4989,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             final isOwnerUser = vid == widget.roomSummary.ownerId;
                             return ListTile(
                               leading: CircleAvatar(
-                                backgroundImage: (v['avatarUrl']?.toString().isNotEmpty == true)
-                                    ? NetworkImage(v['avatarUrl'].toString())
-                                    : null,
-                                child: (v['avatarUrl']?.toString().isNotEmpty == true)
+                                backgroundImage: safeAvatarProvider(v['avatarUrl']?.toString()),
+                                child: safeAvatarProvider(v['avatarUrl']?.toString()) != null
                                     ? null
                                     : Text(vName.characters.first.toUpperCase()),
                               ),
@@ -5020,12 +5407,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       url = 'https://$url';
     }
-    final low = url.toLowerCase();
-    final isDirectMedia = low.contains('.mp4') ||
-        low.contains('.m3u8') ||
-        low.contains('.webm') ||
-        low.contains('.mkv') ||
-        low.contains('archive.org/download/');
+    final isDirectMedia = _isDirectMediaUrl(url);
     if (isDirectMedia) {
       setState(() {
         _liveTvMode = false;
@@ -5052,6 +5434,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         _showPlayerControls = true;
       });
       _resetControlsAutoHide();
+      await _rt.emitWithAck('media:action', {
+        'roomId': widget.roomSummary.id,
+        'userId': app.user!.id,
+        'action': 'share_movie',
+        'mediaUrl': url,
+        'title': title,
+      });
       await app.recordMovieProgress(
         title: title,
         streamUrl: url,
@@ -6035,53 +6424,75 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Widget _buildVipEntryOverlay(AppState app, MastiTheme theme) {
     final item = _activeEntryItem!;
     final uName = item['name']?.toString() ?? 'Guest';
-    final eId = item['entryId']?.toString() ?? 'entry_royal_car';
-    final lvl = (item['level'] as num?)?.toInt() ?? 1;
-    final fx = app.entryEffects.firstWhere((e) => e.id == eId, orElse: () => app.entryEffects.first);
+    final gender = (item['gender']?.toString() ?? 'Male').toLowerCase();
+    final isFemale = gender.contains('female') || gender == 'f';
 
     return Positioned(
-      top: MediaQuery.paddingOf(context).top + 54,
-      left: 12,
-      right: 12,
+      left: 0,
+      right: 0,
+      bottom: 192,
       child: IgnorePointer(
-        child: SlideTransition(
-          position: Tween<Offset>(begin: const Offset(-1.15, 0), end: Offset.zero).animate(
-            CurvedAnimation(parent: _entryCarCtrl, curve: Curves.elasticOut),
-          ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(colors: [fx.primaryColor, fx.secondaryColor]),
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 4))],
-              border: Border.all(color: Colors.white.withValues(alpha: 0.45)),
-            ),
-            child: Row(
-              children: [
-                Text(fx.emoji, style: const TextStyle(fontSize: 26)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${fx.badge} • Lv.$lvl',
-                        style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w800),
+        child: AnimatedBuilder(
+          animation: _entryCarCtrl,
+          builder: (ctx, _) {
+            final t = _entryCarCtrl.value;
+            final w = MediaQuery.sizeOf(ctx).width;
+            final fade = t < 0.12 ? (t / 0.12) : (t > 0.85 ? ((1.0 - t) / 0.15).clamp(0.0, 1.0) : 1.0);
+            // Smooth video-like sweep from off-screen left -> center showcase -> exit right
+            final sweepCurve = t < 0.35
+                ? (-1.0 + Curves.easeOutCubic.transform(t / 0.35))
+                : (t < 0.72 ? 0.0 : Curves.easeInCubic.transform((t - 0.72) / 0.28));
+            final dx = sweepCurve * (w * 0.55);
+            final bobY = math.sin(t * math.pi * 10) * 4.5;
+            final yaw3d = math.sin(t * math.pi * 2) * 0.14;
+            final m = Matrix4.identity()
+              ..setEntry(3, 2, 0.0025)
+              ..rotateY(yaw3d);
+
+            return Opacity(
+              opacity: fade.clamp(0.0, 1.0),
+              child: Transform.translate(
+                offset: Offset(dx, bobY),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Transform(
+                      alignment: Alignment.center,
+                      transform: m,
+                      child: SizedBox(
+                        width: 210,
+                        height: 118,
+                        child: CustomPaint(
+                          painter: _GoldenElephantEntryPainter(
+                            walkPhase: t * math.pi * 10,
+                            isFemale: isFemale,
+                            sparklePhase: t,
+                          ),
+                        ),
                       ),
-                      Text(
-                        '$uName arrived on ${fx.name}!',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      uName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                        shadows: [
+                          Shadow(color: Color(0xFFFFD54F), blurRadius: 14),
+                          Shadow(color: Colors.black, blurRadius: 8, offset: Offset(0, 2)),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const Icon(Icons.auto_awesome, color: Colors.white, size: 18),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -6318,7 +6729,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openRoomProfileAndEditSheet(AppState app) {
-    final canEdit = _isSuperAdmin(app);
+    final canEditName = _isSuperAdmin(app);
+    final canEditDp = _isModerator(app);
     final nameCtrl = TextEditingController(text: _roomTitle);
     final dpCtrl = TextEditingController(text: _roomDpUrl.startsWith('data:') ? '' : _roomDpUrl);
     String previewDp = _roomDpUrl;
@@ -6382,18 +6794,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       Chip(label: Text('${_visitors.length} Visitors')),
                     ],
                   ),
-                  if (canEdit) ...[
+                  if (canEditDp) ...[
                     const Divider(height: 22),
-                    const Text('Quick Room Name & Room DP Editor', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: nameCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: const InputDecoration(
-                        labelText: 'Room Name',
-                        prefixIcon: Icon(Icons.edit_rounded),
-                      ),
+                    Text(
+                      canEditName ? 'Quick Room Name & Room DP Editor' : 'Change Room DP (Admin)',
+                      style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold),
                     ),
+                    if (canEditName) ...[
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: nameCtrl,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          labelText: 'Room Name',
+                          prefixIcon: Icon(Icons.edit_rounded),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     TextField(
                       controller: dpCtrl,
@@ -6425,9 +6842,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               return;
                             }
                             final b64 = enc['base64']?.toString() ?? '';
+                            final mime = enc['mime']?.toString() ?? 'image/jpeg';
                             if (b64.isNotEmpty) {
                               setSheetState(() {
-                                previewDp = 'data:image/jpeg;base64,$b64';
+                                previewDp = 'data:$mime;base64,$b64';
                                 dpCtrl.clear();
                               });
                             }
@@ -6447,21 +6865,34 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     const SizedBox(height: 12),
                     FilledButton.icon(
                       icon: const Icon(Icons.check_circle_rounded),
-                      label: const Text('Save Room Name & DP'),
+                      label: Text(canEditName ? 'Save Room Name & DP' : 'Save Room DP'),
                       onPressed: () async {
-                        final newTitle = nameCtrl.text.trim().isEmpty ? _roomTitle : nameCtrl.text.trim();
+                        final newTitle = canEditName && nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : _roomTitle;
                         final newDp = previewDp.trim();
                         setState(() {
                           _roomTitle = newTitle;
                           _roomDpUrl = newDp;
                         });
-                        Navigator.pop(ctx);
-                        await _rt.emitWithAck('room:update_settings', {
+                        if (newDp.isNotEmpty) {
+                          await app.native.savePref('room_dp_${widget.roomSummary.id}', newDp);
+                        }
+                        app.updateLocalRoomSummaryCache(
+                          widget.roomSummary.id,
+                          title: _roomTitle,
+                          coverUrl: _roomDpUrl,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        final ack = await _rt.emitWithAck('room:update_settings', {
                           'roomId': widget.roomSummary.id,
                           'actorId': app.user!.id,
-                          'title': _roomTitle,
+                          if (canEditName) 'title': _roomTitle,
                           if (newDp.isNotEmpty) 'coverUrl': newDp,
                         });
+                        if (ack != null && ack['ok'] == false && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(ack['error']?.toString() ?? 'Could not sync Room DP to server')),
+                          );
+                        }
                         await app.refreshRooms();
                       },
                     ),
@@ -6720,7 +7151,7 @@ class _Live3DEmojiOverlay extends StatelessWidget {
     double scale = 1.0,
   }) {
     final m = Matrix4.identity()
-      ..setEntry(3, 2, 0.0018)
+      ..setEntry(3, 2, 0.0036)
       ..rotateX(tiltX)
       ..rotateY(tiltY);
     return Transform(
@@ -6729,17 +7160,26 @@ class _Live3DEmojiOverlay extends StatelessWidget {
       child: Transform.scale(
         scale: scale,
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            gradient: RadialGradient(colors: glowColors),
+            gradient: RadialGradient(
+              center: const Alignment(-0.35, -0.4),
+              radius: 0.95,
+              colors: [
+                Colors.white.withValues(alpha: 0.42),
+                glowColors.first.withValues(alpha: 0.88),
+                glowColors.last.withValues(alpha: 0.82),
+              ],
+            ),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.55), width: 1.8),
             boxShadow: [
               BoxShadow(
-                color: glowColors.first.withValues(alpha: 0.72),
-                blurRadius: 26,
-                spreadRadius: 6,
+                color: glowColors.first.withValues(alpha: 0.82),
+                blurRadius: 34,
+                spreadRadius: 9,
               ),
-              const BoxShadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 8)),
+              const BoxShadow(color: Colors.black54, blurRadius: 16, offset: Offset(0, 10)),
             ],
           ),
           child: child,
@@ -6759,55 +7199,58 @@ class _Live3DEmojiOverlay extends StatelessWidget {
             : (t > 0.84 ? ((1.0 - t) / 0.16).clamp(0.0, 1.0) : 1.0);
         final width = MediaQuery.of(context).size.width;
         final height = MediaQuery.of(context).size.height;
-        final cy = height * 0.36;
+        final cy = height * 0.34;
 
         Widget content;
         String caption = senderName;
         if (emojiId == 'left_right_kiss') {
           final walkT = Curves.easeInOut.transform((t / 0.55).clamp(0.0, 1.0));
-          final kissBoom = t >= 0.48 ? math.sin(((t - 0.48) / 0.52) * math.pi) : 0.0;
-          final leftX = -width * 0.42 + (width * 0.31 * walkT);
-          final rightX = width * 0.42 - (width * 0.31 * walkT);
-          final stepBob = math.sin(t * math.pi * 10) * (1.0 - walkT) * 10.0;
-          caption = '$senderName: Left ↔ Right Kiss!';
+          final kissBoom = t >= 0.46 ? math.sin(((t - 0.46) / 0.54) * math.pi) : 0.0;
+          final leftX = -width * 0.40 + (width * 0.28 * walkT);
+          final rightX = width * 0.40 - (width * 0.28 * walkT);
+          final stepBob = math.sin(t * math.pi * 10) * (1.0 - walkT) * 12.0;
+          caption = '$senderName: 3D Couple Kiss 💋';
           content = Stack(
             alignment: Alignment.center,
             children: [
               Transform.translate(
                 offset: Offset(leftX, stepBob),
                 child: _badge3D(
-                  tiltY: 0.25,
-                  scale: 1.0 + kissBoom * 0.12,
+                  tiltY: 0.34,
+                  tiltX: 0.1,
+                  scale: 1.08 + kissBoom * 0.18,
                   glowColors: const [Colors.pinkAccent, Colors.deepPurple],
-                  child: const Text('🧑🏻', style: TextStyle(fontSize: 44)),
+                  child: const Text('🧑🏻', style: TextStyle(fontSize: 58)),
                 ),
               ),
               Transform.translate(
                 offset: Offset(rightX, -stepBob),
                 child: _badge3D(
-                  tiltY: -0.25,
-                  scale: 1.0 + kissBoom * 0.12,
+                  tiltY: -0.34,
+                  tiltX: 0.1,
+                  scale: 1.08 + kissBoom * 0.18,
                   glowColors: const [Colors.redAccent, Colors.pink],
-                  child: const Text('👩🏻', style: TextStyle(fontSize: 44)),
+                  child: const Text('👩🏻', style: TextStyle(fontSize: 58)),
                 ),
               ),
-              if (t >= 0.44)
+              if (t >= 0.42)
                 Transform.translate(
-                  offset: Offset(0, -34 - kissBoom * 36),
+                  offset: Offset(0, -40 - kissBoom * 44),
                   child: _badge3D(
-                    tiltY: math.sin(t * 14) * 0.35,
-                    scale: 0.8 + kissBoom * 0.65,
+                    tiltY: math.sin(t * 14) * 0.45,
+                    tiltX: math.cos(t * 10) * 0.2,
+                    scale: 0.9 + kissBoom * 0.72,
                     glowColors: const [Colors.pinkAccent, Colors.amber],
-                    child: const Text('💋', style: TextStyle(fontSize: 46)),
+                    child: const Text('💋', style: TextStyle(fontSize: 70)),
                   ),
                 ),
-              if (t >= 0.52)
-                for (var h = -2; h <= 2; h++)
+              if (t >= 0.48)
+                for (var h = -3; h <= 3; h++)
                   Transform.translate(
-                    offset: Offset(h * 26.0 * (0.5 + kissBoom), -65 - (t - 0.52) * 170),
+                    offset: Offset(h * 30.0 * (0.55 + kissBoom), -75 - (t - 0.48) * 190),
                     child: Opacity(
-                      opacity: (1.0 - (t - 0.52) * 1.9).clamp(0.0, 1.0),
-                      child: const Text('❤️', style: TextStyle(fontSize: 22)),
+                      opacity: (1.0 - (t - 0.48) * 1.8).clamp(0.0, 1.0),
+                      child: Text(h.isEven ? '💖' : '💋', style: const TextStyle(fontSize: 34)),
                     ),
                   ),
             ],
@@ -6816,39 +7259,62 @@ class _Live3DEmojiOverlay extends StatelessWidget {
           final isLeft = emojiId == 'left_kiss';
           final slide = Curves.easeOutBack.transform((t / 0.72).clamp(0.0, 1.0));
           final startX = isLeft ? -width * 0.46 : width * 0.46;
-          final dx = startX * (1.0 - slide) + (isLeft ? 30 : -30) * slide;
-          caption = isLeft ? '$senderName: Left Kiss 💋' : '$senderName: Right Kiss 😘';
-          content = Transform.translate(
-            offset: Offset(dx, math.sin(t * math.pi * 4) * 12),
-            child: _badge3D(
-              tiltY: (isLeft ? 0.35 : -0.35) + math.sin(t * 10) * 0.2,
-              tiltX: 0.12,
-              scale: 1.05 + math.sin(t * math.pi) * 0.35,
-              glowColors: const [Colors.pinkAccent, Colors.redAccent],
-              child: Text(isLeft ? '💋' : '😘', style: const TextStyle(fontSize: 56)),
-            ),
-          );
-        } else if (emojiId == 'flying_kiss') {
-          final fly = Curves.easeOutCubic.transform(t);
-          caption = '$senderName: Flying Kiss 😘';
+          final dx = startX * (1.0 - slide) + (isLeft ? 24 : -24) * slide;
+          caption = isLeft ? '$senderName: 3D Left Kiss 💋' : '$senderName: 3D Right Kiss 😘';
           content = Stack(
             alignment: Alignment.center,
             children: [
               Transform.translate(
-                offset: Offset(-50, math.sin(t * 8) * 10),
+                offset: Offset(dx, math.sin(t * math.pi * 4) * 14),
                 child: _badge3D(
-                  tiltY: -0.25 + math.sin(t * 12) * 0.15,
-                  scale: 1.0 + math.sin(t * math.pi) * 0.22,
-                  glowColors: const [Colors.pink, Colors.deepPurple],
-                  child: const Text('😘', style: TextStyle(fontSize: 54)),
+                  tiltY: (isLeft ? 0.42 : -0.42) + math.sin(t * 12) * 0.28,
+                  tiltX: math.cos(t * 8) * 0.2,
+                  scale: 1.12 + math.sin(t * math.pi) * 0.38,
+                  glowColors: const [Colors.pinkAccent, Colors.redAccent],
+                  child: Text(isLeft ? '💋' : '😘', style: const TextStyle(fontSize: 82)),
                 ),
               ),
-              for (var k = 0; k < 4; k++)
+              for (var k = 0; k < 5; k++)
                 Transform.translate(
-                  offset: Offset(fly * (120 + k * 28) - 20, -fly * (35 + k * 22) + math.sin(t * 10 + k) * 14),
-                  child: Transform.scale(
-                    scale: 0.7 + math.sin(t * math.pi) * 0.45,
-                    child: Text(k.isEven ? '💋' : '❤️', style: const TextStyle(fontSize: 30)),
+                  offset: Offset(
+                    dx + (isLeft ? -34.0 * k : 34.0 * k) * (1.0 - slide * 0.4),
+                    -22 - (t * 85) + (k * 10),
+                  ),
+                  child: Opacity(
+                    opacity: (1.0 - t * 0.9).clamp(0.0, 1.0),
+                    child: Text(k.isEven ? '💋' : '❤️', style: const TextStyle(fontSize: 32)),
+                  ),
+                ),
+            ],
+          );
+        } else if (emojiId == 'flying_kiss') {
+          final fly = Curves.easeOutCubic.transform(t);
+          caption = '$senderName: 3D Flying Kiss 😘';
+          content = Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.translate(
+                offset: Offset(-58, math.sin(t * 8) * 12),
+                child: _badge3D(
+                  tiltY: -0.3 + math.sin(t * 12) * 0.24,
+                  tiltX: math.cos(t * 9) * 0.18,
+                  scale: 1.1 + math.sin(t * math.pi) * 0.28,
+                  glowColors: const [Colors.pink, Colors.deepPurple],
+                  child: const Text('😘', style: TextStyle(fontSize: 78)),
+                ),
+              ),
+              for (var k = 0; k < 6; k++)
+                Transform.translate(
+                  offset: Offset(fly * (125 + k * 28) - 24, -fly * (42 + k * 24) + math.sin(t * 10 + k) * 16),
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..setEntry(3, 2, 0.003)
+                      ..rotateY(t * 6 + k),
+                    child: Transform.scale(
+                      scale: 0.85 + math.sin(t * math.pi) * 0.55,
+                      child: Text(k % 3 == 0 ? '💋' : (k % 3 == 1 ? '💖' : '❤️'), style: const TextStyle(fontSize: 40)),
+                    ),
                   ),
                 ),
             ],
@@ -6869,13 +7335,13 @@ class _Live3DEmojiOverlay extends StatelessWidget {
           final pop = Curves.elasticOut.transform((t / 0.45).clamp(0.0, 1.0));
           caption = '$senderName: ${m['label']}';
           content = Transform.translate(
-            offset: Offset(emojiId == 'bye' ? (t * 80) : 0, -math.sin(t * math.pi) * 32),
+            offset: Offset(emojiId == 'bye' ? (t * 80) : 0, -math.sin(t * math.pi) * 36),
             child: _badge3D(
-              tiltY: sway * 0.32,
-              tiltX: math.cos(t * math.pi * 4) * 0.16,
-              scale: 0.85 + pop * 0.35,
+              tiltY: sway * 0.42,
+              tiltX: math.cos(t * math.pi * 4) * 0.22,
+              scale: 0.95 + pop * 0.42,
               glowColors: colors,
-              child: Text(m['icon'].toString(), style: const TextStyle(fontSize: 58)),
+              child: Text(m['icon'].toString(), style: const TextStyle(fontSize: 78)),
             ),
           );
         }
@@ -6911,4 +7377,149 @@ class _Live3DEmojiOverlay extends StatelessWidget {
       },
     );
   }
+}
+
+class _GoldenElephantEntryPainter extends CustomPainter {
+  final double walkPhase;
+  final bool isFemale;
+  final double sparklePhase;
+
+  _GoldenElephantEntryPainter({
+    required this.walkPhase,
+    required this.isFemale,
+    required this.sparklePhase,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final legSwing = math.sin(walkPhase) * 7.0;
+    final trunkSwing = math.sin(walkPhase * 0.6) * 8.0;
+
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(w * 0.5, h * 0.92), width: w * 0.62, height: 12),
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.45)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+    );
+
+    final bodyShader = const LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [Color(0xFF9E9E9E), Color(0xFF616161), Color(0xFF424242)],
+    ).createShader(Rect.fromLTWH(w * 0.2, h * 0.25, w * 0.58, h * 0.65));
+
+    final goldPaint = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xFFFFF176), Color(0xFFFFD54F), Color(0xFFFF8F00)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+
+    final armorStroke = Paint()
+      ..color = const Color(0xFFFFE082)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.28 - legSwing * 0.4, h * 0.68, 16, 28), const Radius.circular(8)),
+      Paint()..color = const Color(0xFF4E4E4E),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.54 + legSwing * 0.4, h * 0.68, 16, 28), const Radius.circular(8)),
+      Paint()..color = const Color(0xFF4E4E4E),
+    );
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.25, h * 0.38, w * 0.44, h * 0.38), const Radius.circular(26)),
+      Paint()..shader = bodyShader,
+    );
+
+    final fLeg1X = w * 0.33 + legSwing * 0.55;
+    final fLeg2X = w * 0.59 - legSwing * 0.55;
+    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(fLeg1X, h * 0.69, 17, 29), const Radius.circular(8)), Paint()..shader = bodyShader);
+    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(fLeg2X, h * 0.69, 17, 29), const Radius.circular(8)), Paint()..shader = bodyShader);
+    canvas.drawRect(Rect.fromLTWH(fLeg1X, h * 0.87, 17, 5), goldPaint);
+    canvas.drawRect(Rect.fromLTWH(fLeg2X, h * 0.87, 17, 5), goldPaint);
+
+    final blanketRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.31, h * 0.40, w * 0.29, h * 0.27),
+      const Radius.circular(12),
+    );
+    canvas.drawRRect(
+      blanketRect,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFFD50000), Color(0xFF880E4F), Color(0xFFFFD54F)],
+        ).createShader(blanketRect.outerRect),
+    );
+    canvas.drawRRect(blanketRect, armorStroke);
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.35, h * 0.27, w * 0.21, 17), const Radius.circular(6)),
+      goldPaint,
+    );
+
+    final headCenter = Offset(w * 0.68, h * 0.47);
+    canvas.drawCircle(headCenter, 22, Paint()..shader = bodyShader);
+    canvas.drawArc(
+      Rect.fromCircle(center: headCenter.translate(2, -5), radius: 20),
+      -math.pi * 0.85,
+      math.pi * 0.9,
+      true,
+      goldPaint,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: headCenter.translate(-12, 2), width: 17, height: 26),
+      Paint()..color = const Color(0xFF757575),
+    );
+    canvas.drawOval(Rect.fromCenter(center: headCenter.translate(-12, 2), width: 17, height: 26), armorStroke);
+
+    final trunkPath = Path()
+      ..moveTo(w * 0.77, h * 0.48)
+      ..quadraticBezierTo(w * 0.90, h * 0.56 + trunkSwing, w * 0.84, h * 0.74 + trunkSwing * 0.5);
+    canvas.drawPath(
+      trunkPath,
+      Paint()
+        ..shader = bodyShader
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 10
+        ..strokeCap = StrokeCap.round,
+    );
+
+    final tuskPath = Path()
+      ..moveTo(w * 0.74, h * 0.56)
+      ..quadraticBezierTo(w * 0.86, h * 0.62, w * 0.91, h * 0.53);
+    canvas.drawPath(
+      tuskPath,
+      Paint()
+        ..color = const Color(0xFFFFF8E1)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.5
+        ..strokeCap = StrokeCap.round,
+    );
+
+    final riderEmoji = isFemale ? '👸🏻' : '🤴🏻';
+    final tp = TextPainter(
+      text: TextSpan(
+        text: riderEmoji,
+        style: const TextStyle(fontSize: 30),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(w * 0.39, h * 0.03 + math.sin(walkPhase) * 1.8));
+
+    for (var i = 0; i < 6; i++) {
+      final px = w * (0.12 + ((i * 0.16 + sparklePhase) % 0.85));
+      final py = h * (0.18 + ((i % 3) * 0.25));
+      canvas.drawCircle(
+        Offset(px, py),
+        2.6,
+        Paint()..color = const Color(0xFFFFE57F).withValues(alpha: 0.75),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GoldenElephantEntryPainter old) =>
+      old.walkPhase != walkPhase || old.isFemale != isFemale || old.sparklePhase != sparklePhase;
 }

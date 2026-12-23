@@ -125,6 +125,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           mastiId: latestVisitor?.mastiId || 'MP-GUEST',
           displayName: latestVisitor?.displayName || 'Guest',
           avatarUrl: latestVisitor?.avatarUrl || '',
+          gender: joinedUser?.gender || 'Male',
           activeFrameId: latestVisitor?.activeFrameId || 'frame_starter_glow',
           activeEntryId: joinedUser?.activeEntryId || 'entry_royal_car',
           rechargeLevel: joinedUser?.rechargeLevel || 1,
@@ -158,9 +159,15 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
 
     socket.on('room:leave', (_, ack) => {
       if (currentRoomId && currentUserId) {
-        roomManager.leaveRoom(currentRoomId, currentUserId);
-        socket.to(currentRoomId).emit('room:viewer_left', { userId: currentUserId });
-        socket.leave(currentRoomId);
+        const leftRoomId = currentRoomId;
+        roomManager.leaveRoom(leftRoomId, currentUserId);
+        socket.to(leftRoomId).emit('room:viewer_left', { userId: currentUserId });
+        const room = roomManager.getRoom(leftRoomId);
+        if (room) {
+          io.to(leftRoomId).emit('room:seats_updated', { seats: room.seats });
+        }
+        io.emit('rooms:updated', { reason: 'presence_changed', roomId: leftRoomId });
+        socket.leave(leftRoomId);
         currentRoomId = null;
       }
       if (typeof ack === 'function') ack({ ok: true });
@@ -171,6 +178,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       try {
         const room = roomManager.getRoom(roomId || currentRoomId);
         if (!room) throw new Error('Room not found');
+        if (room.id && !socket.rooms.has(room.id)) {
+          socket.join(room.id);
+          currentRoomId = room.id;
+        }
         // Allow room owner or seated speakers to control media; owner always has authority
         const mediaSnapshot = syncEngine.applyAction(room.media, {
           action,
@@ -229,6 +240,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     socket.on('seat:take', ({ roomId, userId, seatIndex }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
+        if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+          socket.join(targetRoomId);
+          currentRoomId = targetRoomId;
+        }
         const seat = roomManager.takeSeat(targetRoomId, userId || currentUserId, seatIndex);
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
@@ -265,6 +280,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     socket.on('seat:leave', ({ roomId, userId }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
+        if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+          socket.join(targetRoomId);
+          currentRoomId = targetRoomId;
+        }
         roomManager.leaveSeat(targetRoomId, userId || currentUserId);
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
@@ -382,11 +401,31 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     socket.on('room:assign_role', ({ roomId, ownerId, targetUserId, role }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
-        const result = roomManager.assignRole(targetRoomId, ownerId || currentUserId, targetUserId, role);
+        const actorId = ownerId || currentUserId;
+        const result = roomManager.assignRole(targetRoomId, actorId, targetUserId, role);
         const room = roomManager.getRoom(targetRoomId);
-        io.to(targetRoomId).emit('room:roles_updated', result);
+        const actorUser = authService?.getUserById(actorId);
+        const targetUser = authService?.getUserById(targetUserId);
+        const actorName = actorUser?.displayName || 'Owner';
+        const targetName = targetUser?.displayName || targetUserId;
+        const targetMid = targetUser?.mastiId ? ` (${targetUser.mastiId})` : '';
+        const roleLabel =
+          role === 'super_admin'
+            ? `⭐ ${actorName} made ${targetName}${targetMid} Super Admin! They can now sit on the Super Admin seat.`
+            : role === 'admin'
+              ? `🛡️ ${actorName} made ${targetName}${targetMid} Room Admin.`
+              : `ℹ️ ${actorName} removed Admin role from ${targetName}${targetMid}.`;
+        const noticeMsg = roomManager.addChatMessage(targetRoomId, actorId, roleLabel, 'system');
+        io.to(targetRoomId).emit('room:roles_updated', {
+          ...result,
+          targetUserId,
+          targetName,
+          role,
+          noticeText: roleLabel
+        });
+        io.to(targetRoomId).emit('room:chat_message', noticeMsg);
         if (room) io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
-        if (typeof ack === 'function') ack({ ok: true, ...result });
+        if (typeof ack === 'function') ack({ ok: true, ...result, noticeText: roleLabel });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
@@ -412,6 +451,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       ) => {
         try {
           const targetRoomId = roomId || currentRoomId;
+          if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+            socket.join(targetRoomId);
+            currentRoomId = targetRoomId;
+          }
           const result = roomManager.updateRoomSettings(targetRoomId, actorId || currentUserId, {
             title,
             coverUrl,
@@ -425,6 +468,9 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           });
           const room = roomManager.getRoom(targetRoomId);
           io.to(targetRoomId).emit('room:settings_updated', result);
+          if (result.auditMessage) {
+            io.to(targetRoomId).emit('room:chat_message', result.auditMessage);
+          }
           if (room && typeof superAdminSeatEnabled === 'boolean') {
             io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
           }
@@ -473,14 +519,18 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     });
 
     // Live Chat & Private Messaging (protected by Safety Filter)
-    socket.on('room:chat', ({ roomId, userId, text }, ack) => {
+    socket.on('room:chat', ({ roomId, userId, text, clientMsgId }, ack) => {
       try {
         const safety = checkContentSafety({ text });
         if (!safety.safe) {
           throw new Error(safety.reason);
         }
         const targetRoomId = roomId || currentRoomId;
-        const msg = roomManager.addChatMessage(targetRoomId, userId || currentUserId, text);
+        if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+          socket.join(targetRoomId);
+          currentRoomId = targetRoomId;
+        }
+        const msg = roomManager.addChatMessage(targetRoomId, userId || currentUserId, text, 'chat', clientMsgId || null);
         io.to(targetRoomId).emit('room:chat_message', msg);
         if (typeof ack === 'function') ack({ ok: true, message: msg });
       } catch (err) {
@@ -558,14 +608,17 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       if (typeof ack === 'function') ack({ ok: true });
     });
 
-    socket.on('room:seat_emoji', ({ roomId, userId, seatIndex, emoji, label }, ack) => {
+    socket.on('room:seat_emoji', ({ roomId, userId, seatIndex, emoji, emojiId, label, displayName }, ack) => {
       const targetRoomId = roomId || currentRoomId;
-      if (targetRoomId && emoji) {
+      if (targetRoomId && (emoji || emojiId)) {
+        const sender = authService?.getUserById(userId || currentUserId);
         io.to(targetRoomId).emit('room:seat_emoji_burst', {
           roomId: targetRoomId,
           userId: userId || currentUserId,
+          displayName: displayName || sender?.displayName || 'Guest',
           seatIndex: typeof seatIndex === 'number' ? seatIndex : -1,
-          emoji: String(emoji).slice(0, 12),
+          emoji: String(emoji || '✨').slice(0, 12),
+          emojiId: String(emojiId || '').slice(0, 40),
           label: String(label || '').slice(0, 28)
         });
       }
@@ -586,6 +639,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         if (room) {
           io.to(currentRoomId).emit('room:seats_updated', { seats: room.seats });
         }
+        io.emit('rooms:updated', { reason: 'presence_changed', roomId: currentRoomId });
       }
     });
   });

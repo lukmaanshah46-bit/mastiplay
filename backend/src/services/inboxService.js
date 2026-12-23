@@ -6,7 +6,10 @@ const BLOCKED_VULGAR_PATTERNS = [
 ];
 
 function checkContentSafety({ text = '', mediaName = '', avatarUrl = '', skinRatio = 0 } = {}) {
-  const combined = `${text || ''} ${mediaName || ''} ${avatarUrl || ''}`.trim();
+  const safeAvatarUrl = String(avatarUrl || '').startsWith('data:image/')
+    ? ''
+    : String(avatarUrl || '');
+  const combined = `${text || ''} ${mediaName || ''} ${safeAvatarUrl}`.trim();
   for (const rx of BLOCKED_VULGAR_PATTERNS) {
     if (rx.test(combined)) {
       return {

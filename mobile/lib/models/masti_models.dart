@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 
+final Map<String, MemoryImage> _safeAvatarMemoryCache = {};
+
 ImageProvider? safeAvatarProvider(String? url, {String? localPath}) {
   final lp = (localPath ?? '').trim();
   if (lp.isNotEmpty) {
@@ -13,9 +15,16 @@ ImageProvider? safeAvatarProvider(String? url, {String? localPath}) {
   final raw = (url ?? '').trim();
   if (raw.isEmpty) return null;
   if (raw.startsWith('data:image/') && raw.contains(';base64,')) {
+    final cached = _safeAvatarMemoryCache[raw];
+    if (cached != null) return cached;
     try {
       final b64 = raw.split(';base64,').last;
-      return MemoryImage(base64Decode(b64));
+      final img = MemoryImage(base64Decode(b64));
+      if (_safeAvatarMemoryCache.length >= 60) {
+        _safeAvatarMemoryCache.remove(_safeAvatarMemoryCache.keys.first);
+      }
+      _safeAvatarMemoryCache[raw] = img;
+      return img;
     } catch (_) {
       return null;
     }
@@ -147,6 +156,22 @@ class MastiUser {
   List<String> unlockedThemes;
   String activeFrameId;
   Map<String, int> frameLevels;
+  bool grantedLiveDp;
+  int createdAt;
+
+  bool get isNewUserTrialActive {
+    final ageMs = DateTime.now().millisecondsSinceEpoch - createdAt;
+    return ageMs < const Duration(days: 7).inMilliseconds;
+  }
+
+  int get trialDaysLeft {
+    if (!isNewUserTrialActive) return 0;
+    final leftMs = const Duration(days: 7).inMilliseconds - (DateTime.now().millisecondsSinceEpoch - createdAt);
+    return (leftMs / const Duration(days: 1).inMilliseconds).ceil().clamp(1, 7);
+  }
+
+  bool get canUseGifTheme => role == 'owner' || isNewUserTrialActive || rechargeLevel >= 5;
+  bool get canUseLiveDp => role == 'owner' || isNewUserTrialActive || grantedLiveDp || rechargeLevel >= 10;
 
   MastiUser({
     required this.id,
@@ -176,7 +201,9 @@ class MastiUser {
     required this.unlockedThemes,
     required this.activeFrameId,
     required this.frameLevels,
-  });
+    this.grantedLiveDp = false,
+    int? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch;
 
   factory MastiUser.fromJson(Map<String, dynamic> json) {
     final rawLevels = (json['frameLevels'] as Map<String, dynamic>?) ?? {};
@@ -208,6 +235,8 @@ class MastiUser {
       unlockedThemes: List<String>.from(json['unlockedThemes'] ?? ['neon_pulse', 'sunset_cinema']),
       activeFrameId: json['activeFrameId']?.toString() ?? 'frame_starter_glow',
       frameLevels: rawLevels.map((k, v) => MapEntry(k, (v as num).toInt())),
+      grantedLiveDp: json['grantedLiveDp'] == true,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -239,6 +268,8 @@ class MastiUser {
         'unlockedThemes': unlockedThemes,
         'activeFrameId': activeFrameId,
         'frameLevels': frameLevels,
+        'grantedLiveDp': grantedLiveDp,
+        'createdAt': createdAt,
       };
 }
 

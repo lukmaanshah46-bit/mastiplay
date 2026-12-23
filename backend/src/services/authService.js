@@ -233,6 +233,7 @@ class AuthService {
         unlockedThemes: ['neon_pulse', 'sunset_cinema'],
         activeFrameId: 'frame_starter_glow',
         frameLevels: { frame_starter_glow: 1 },
+        grantedLiveDp: false,
         isDemo: false,
         lastSeenAt: Date.now(),
         createdAt: Date.now()
@@ -311,6 +312,7 @@ class AuthService {
         unlockedThemes: Array.isArray(profile.unlockedThemes) ? profile.unlockedThemes : ['neon_pulse', 'sunset_cinema'],
         activeFrameId: String(profile.activeFrameId || 'frame_starter_glow'),
         frameLevels: profile.frameLevels && typeof profile.frameLevels === 'object' ? profile.frameLevels : { frame_starter_glow: 1 },
+        grantedLiveDp: Boolean(profile.grantedLiveDp),
         isDemo: false,
         lastSeenAt: Date.now(),
         createdAt: Date.now()
@@ -345,6 +347,51 @@ class AuthService {
     return { token, user };
   }
 
+  grantLiveDpByMastiId({ targetMastiId, granted = true }) {
+    const target = this.getUserByMastiId(targetMastiId);
+    if (!target) throw new Error(`User ID ${targetMastiId} not found`);
+    target.grantedLiveDp = Boolean(granted);
+    this._notifyChange();
+    return target;
+  }
+
+  getFeatureEntitlements(user, nowMs = Date.now()) {
+    if (!user) {
+      return {
+        isNewUserTrialActive: false,
+        trialDaysLeft: 0,
+        canUseGifTheme: false,
+        canUseLiveDp: false,
+        grantedLiveDp: false
+      };
+    }
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const createdAt = Number(user.createdAt || nowMs);
+    const elapsedMs = Math.max(0, nowMs - createdAt);
+    const isNewUserTrialActive = elapsedMs < SEVEN_DAYS_MS;
+    const trialDaysLeft = isNewUserTrialActive
+      ? Math.max(1, Math.ceil((SEVEN_DAYS_MS - elapsedMs) / (24 * 60 * 60 * 1000)))
+      : 0;
+    const level = Number(user.rechargeLevel || 1);
+    const isOwner = user.role === 'owner';
+    const grantedLiveDp = Boolean(user.grantedLiveDp);
+    return {
+      isNewUserTrialActive,
+      trialDaysLeft,
+      canUseGifTheme: isOwner || isNewUserTrialActive || level >= 5,
+      canUseLiveDp: isOwner || isNewUserTrialActive || grantedLiveDp || level >= 10,
+      grantedLiveDp
+    };
+  }
+
+  withEntitlements(user, nowMs = Date.now()) {
+    if (!user) return null;
+    return {
+      ...user,
+      ...this.getFeatureEntitlements(user, nowMs)
+    };
+  }
+
   updateUserProfile(userId, { displayName, avatarUrl, dob, gender, newPassword, skinRatio = 0 } = {}) {
     const user = this.users.get(userId);
     if (!user) throw new Error('User not found');
@@ -355,6 +402,12 @@ class AuthService {
     });
     if (!safety.safe) {
       throw new Error(safety.reason);
+    }
+    if (typeof avatarUrl === 'string' && avatarUrl.trim().toLowerCase().startsWith('data:image/gif')) {
+      const ent = this.getFeatureEntitlements(user);
+      if (!ent.canUseLiveDp) {
+        throw new Error('Live GIF DP unlocks via Owner Grant or Recharge Level 10 after your 7-day free trial');
+      }
     }
     if (typeof displayName === 'string' && displayName.trim()) {
       user.displayName = displayName.trim().slice(0, 32);
@@ -371,6 +424,7 @@ class AuthService {
     if (typeof newPassword === 'string' && newPassword.trim().length >= 4) {
       user.passwordHash = this.hashPassword(newPassword.trim());
     }
+    this._notifyChange();
     return user;
   }
 
@@ -457,6 +511,8 @@ class AuthService {
       isOnline,
       liveBadge: isOnline ? 'LIVE' : 'OFFLINE',
       isDemo: Boolean(user.isDemo),
+      grantedLiveDp: Boolean(user.grantedLiveDp),
+      ...this.getFeatureEntitlements(user),
       lastSeenAt: user.lastSeenAt || user.createdAt || Date.now()
     };
   }
@@ -571,6 +627,7 @@ class AuthService {
       createdAt: Date.now()
     };
     this.coinLedger.unshift(tx);
+    this._notifyChange();
     return { seller: target, tx };
   }
 
@@ -612,6 +669,7 @@ class AuthService {
       createdAt: Date.now()
     };
     this.coinLedger.unshift(tx);
+    this._notifyChange();
     return { seller, recipient, tx };
   }
 
@@ -671,6 +729,8 @@ class AuthService {
       sendingLevel: u.sendingLevel || 1,
       cpLevel: u.cpLevel || 0,
       cpPartnerName: u.cpPartnerName || null,
+      grantedLiveDp: Boolean(u.grantedLiveDp),
+      ...this.getFeatureEntitlements(u),
       createdAt: u.createdAt || Date.now()
     }));
     return {

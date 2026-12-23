@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.21');
+    assert.equal(updJson.latestVersionName, '1.0.22');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.21'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.22'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -597,14 +597,23 @@ test('Multi-user room visibility, seat move, Host SuperAdmin roles, DM live even
     assert.equal(seat4.seat.seatIndex, 4);
     assert.equal(seat4.seats[2].userId, null);
 
-    // Host promotes Guest to Super Admin and emits role update
+    // Host promotes Guest to Super Admin and emits role update + chat notification, and Guest moves to Seat 1
     const roleEventPromise = new Promise((resolve) => sGuest.once('room:roles_updated', resolve));
+    const roleChatPromise = new Promise((resolve) => sGuest.once('room:chat_message', resolve));
     const roleAck = await new Promise((res) =>
       sHost.emit('room:assign_role', { roomId: room.id, ownerId: host.id, targetUserId: guest.id, role: 'super_admin' }, res)
     );
     assert.equal(roleAck.ok, true);
     const roleEvt = await roleEventPromise;
     assert.equal(roleEvt.superAdmins.includes(guest.id), true);
+    assert.ok(roleEvt.noticeText.includes('Super Admin'));
+    const roleChat = await roleChatPromise;
+    assert.equal(roleChat.type, 'system');
+    assert.ok(roleChat.text.includes('Super Admin'));
+
+    const moveToVip = await new Promise((res) => sGuest.emit('seat:take', { roomId: room.id, userId: guest.id, seatIndex: 1 }, res));
+    assert.equal(moveToVip.ok, true);
+    assert.equal(moveToVip.seat.seatIndex, 1);
 
     // Mutual friend sends live DM and guest receives dm:received + persists in inbox
     const dmPromise = new Promise((resolve) => sGuest.once('dm:received', resolve));
@@ -679,6 +688,155 @@ test('SuperAdmin-only seat 1 access, toggle ON/OFF, and custom GIF theme sync to
   } finally {
     sHost.disconnect();
     sViewer.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Base64 DP profile updates pass safety check and sync live to room seats & visitors', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const sHost = Client(baseUrl);
+  const sWatcher = Client(baseUrl);
+  try {
+    const host = services.authService.loginOAuth('gmail', { token: 'tk_dp1', email: 'dp1@test.com', displayName: 'DpHost' }).user;
+    const watcher = services.authService.loginOAuth('gmail', { token: 'tk_dp2', email: 'dp2@test.com', displayName: 'DpWatch' }).user;
+    const room = services.roomManager.ensureUserPersonalRoom(host, { title: 'DP Sync Room' });
+
+    await new Promise((res) => sHost.on('connect', res));
+    await new Promise((res) => sWatcher.on('connect', res));
+    await new Promise((res) => sHost.emit('room:join', { roomId: room.id, userId: host.id }, res));
+    await new Promise((res) => sWatcher.emit('room:join', { roomId: room.id, userId: watcher.id }, res));
+
+    // Even if base64 happens to contain '/sex/' or '/xxx/', it must NOT fail text regex safety
+    const base64Dp = 'data:image/jpeg;base64,/9j/sex/xxx/4AAQSkZJRg==';
+    const seatUpdatePromise = new Promise((resolve) => sWatcher.once('room:seats_updated', resolve));
+    const profRes = await fetch(`${baseUrl}/api/users/${host.id}/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'DpHostNew', avatarUrl: base64Dp })
+    }).then((r) => r.json());
+    assert.equal(profRes.user.avatarUrl, base64Dp);
+
+    const seatEvt = await seatUpdatePromise;
+    assert.equal(seatEvt.seats[0].avatarUrl, base64Dp);
+    assert.equal(seatEvt.seats[0].displayName, 'DpHostNew');
+  } finally {
+    sHost.disconnect();
+    sWatcher.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Room chat preserves clientMsgId to stop duplicates and Admin theme changes emit audit notice', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const sHost = Client(baseUrl);
+  const sAdmin = Client(baseUrl);
+  try {
+    const host = services.authService.loginOAuth('gmail', { token: 'tk_th1', email: 'th1@test.com', displayName: 'ThemeOwner' }).user;
+    const admin = services.authService.loginOAuth('gmail', { token: 'tk_th2', email: 'th2@test.com', displayName: 'ThemeAdmin' }).user;
+    const room = services.roomManager.ensureUserPersonalRoom(host, { title: 'Audit Room' });
+    services.roomManager.joinRoom(room.id, admin.id);
+    services.roomManager.assignRole(room.id, host.id, admin.id, 'admin');
+
+    await new Promise((res) => sHost.on('connect', res));
+    await new Promise((res) => sAdmin.on('connect', res));
+    await new Promise((res) => sHost.emit('room:join', { roomId: room.id, userId: host.id }, res));
+    await new Promise((res) => sAdmin.emit('room:join', { roomId: room.id, userId: admin.id }, res));
+
+    // Chat preserves clientMsgId
+    const chatEchoPromise = new Promise((resolve) => sHost.once('room:chat_message', resolve));
+    const chatAck = await new Promise((res) =>
+      sAdmin.emit('room:chat', { roomId: room.id, userId: admin.id, text: 'Hi once', clientMsgId: 'cid_unique_1' }, res)
+    );
+    assert.equal(chatAck.ok, true);
+    const echoed = await chatEchoPromise;
+    assert.equal(echoed.clientMsgId, 'cid_unique_1');
+
+    // Admin updates room theme and everyone receives auditText + system chat log
+    const auditChatPromise = new Promise((resolve) => sHost.once('room:chat_message', resolve));
+    const updAck = await new Promise((res) =>
+      sAdmin.emit(
+        'room:update_settings',
+        { roomId: room.id, actorId: admin.id, roomThemeId: 'neon_metro_city', customBgUrl: '' },
+        res
+      )
+    );
+    assert.equal(updAck.ok, true);
+    assert.equal(updAck.updatedByRole, 'Admin');
+    assert.ok(updAck.auditText.includes('ThemeAdmin'));
+    const auditMsg = await auditChatPromise;
+    assert.equal(auditMsg.type, 'system');
+    assert.ok(auditMsg.text.includes('ThemeAdmin'));
+
+    // Admin/SuperAdmin persists when leaving and re-entering the room (and across snapshot/exportState)
+    services.roomManager.leaveRoom(room.id, admin.id);
+    const rejoined = services.roomManager.joinRoom(room.id, admin.id);
+    assert.equal(rejoined.admins.includes(admin.id), true);
+    const exported = services.roomManager.exportState();
+    const matchExport = exported.find((r) => r.id === room.id);
+    assert.equal(matchExport.admins.includes(admin.id), true);
+  } finally {
+    sHost.disconnect();
+    sAdmin.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Room stays live after owner leaves with seated guest, and 7-day trial / level / Owner Live DP rules enforce cleanly', async () => {
+  const { server, services } = await startServer();
+  try {
+    const host = services.authService.upsertSyncedUser({
+      id: 'usr_room_host_persist',
+      mastiId: 'MP-701100',
+      displayName: 'HostPersist'
+    });
+    const guest = services.authService.upsertSyncedUser({
+      id: 'usr_room_guest_persist',
+      mastiId: 'MP-701200',
+      displayName: 'GuestPersist'
+    });
+
+    // New user enjoys 7-day free trial for GIF themes and Live DP
+    const freshEnt = services.authService.getFeatureEntitlements(guest);
+    assert.equal(freshEnt.isNewUserTrialActive, true);
+    assert.equal(freshEnt.trialDaysLeft, 7);
+    assert.equal(freshEnt.canUseGifTheme, true);
+    assert.equal(freshEnt.canUseLiveDp, true);
+
+    // After 7 days, Level 1 user loses GIF Theme & Live DP until Recharge Level 5 / Level 10 or Owner Live DP grant
+    guest.createdAt = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    guest.rechargeLevel = 1;
+    const expiredEnt = services.authService.getFeatureEntitlements(guest);
+    assert.equal(expiredEnt.isNewUserTrialActive, false);
+    assert.equal(expiredEnt.canUseGifTheme, false);
+    assert.equal(expiredEnt.canUseLiveDp, false);
+    assert.throws(
+      () => services.authService.updateUserProfile(guest.id, { avatarUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }),
+      /Owner Grant or Recharge Level 10/
+    );
+
+    // Owner manually grants Live DP to guest
+    services.authService.grantLiveDpByMastiId({ targetMastiId: guest.mastiId, granted: true });
+    const grantedUser = services.authService.updateUserProfile(guest.id, {
+      avatarUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
+    });
+    assert.equal(grantedUser.grantedLiveDp, true);
+
+    // Recharge to Level 5 unlocks GIF Background Theme for room
+    guest.rechargeLevel = 5;
+    assert.equal(services.authService.getFeatureEntitlements(guest).canUseGifTheme, true);
+
+    // Room stays open and listed as live when Owner leaves while guest remains seated
+    const room = services.roomManager.ensureUserPersonalRoom(host);
+    services.roomManager.joinRoom(room.id, guest.id);
+    services.roomManager.takeSeat(room.id, guest.id, 3);
+    services.roomManager.leaveRoom(room.id, host.id);
+
+    const liveRoom = services.roomManager.listRooms().find((r) => r.id === room.id);
+    assert.ok(liveRoom);
+    assert.equal(liveRoom.occupiedSeats, 1);
+    assert.equal(liveRoom.isLive, true);
+    assert.equal(services.roomManager.getRoom(room.id).seats[3].userId, guest.id);
+  } finally {
     await new Promise((res) => server.close(res));
   }
 });

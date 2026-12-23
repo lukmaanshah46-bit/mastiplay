@@ -84,17 +84,22 @@ function createApiRouter({
         title: req.body?.roomTitle,
         category: req.body?.roomCategory
       });
+      const touched = roomManager.syncUserProfileAcrossRooms(user);
       const personalRoom = personal ? roomManager.getRoomSnapshot(personal.id, user.id) : null;
       if (io) {
         io.emit('users:presence', {
           userId: user.id,
           mastiId: user.mastiId,
           displayName: user.displayName,
+          avatarUrl: user.avatarUrl || '',
           isOnline: authService.isUserOnline(user.id)
         });
+        for (const rm of touched) {
+          io.to(rm.id).emit('room:seats_updated', { seats: rm.seats });
+        }
         io.emit('rooms:updated', { reason: 'user_sync', userId: user.id });
       }
-      res.json({ ok: true, user, personalRoom });
+      res.json({ ok: true, user: authService.withEntitlements(user), personalRoom });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -130,10 +135,20 @@ function createApiRouter({
     try {
       const user = authService.updateUserProfile(req.params.userId, req.body);
       roomManager.ensureUserPersonalRoom(user);
+      const touched = roomManager.syncUserProfileAcrossRooms(user);
       if (io) {
-        io.emit('users:presence', { userId: user.id, displayName: user.displayName, isOnline: authService.isUserOnline(user.id) });
+        io.emit('users:presence', {
+          userId: user.id,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl || '',
+          isOnline: authService.isUserOnline(user.id)
+        });
+        for (const rm of touched) {
+          io.to(rm.id).emit('room:seats_updated', { seats: rm.seats });
+        }
+        io.emit('rooms:updated', { reason: 'profile_updated', userId: user.id });
       }
-      res.json({ user });
+      res.json({ user: authService.withEntitlements(user) });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -206,7 +221,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.21',
+      serverVersion: '1.0.22',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -328,6 +343,19 @@ function createApiRouter({
     }
   });
 
+  router.post('/admin/features/live-dp', requireAdminPin, (req, res) => {
+    try {
+      const { targetMastiId, granted = true } = req.body || {};
+      const updated = authService.grantLiveDpByMastiId({ targetMastiId, granted });
+      if (io) {
+        io.to(`user:${updated.id}`).emit('user:updated', authService.withEntitlements(updated));
+      }
+      res.json({ ok: true, user: authService.withEntitlements(updated) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // --- Social Graph: Following, Followers & Mutual Friends ---
   router.get('/social/:userId', (req, res) => {
     try {
@@ -422,7 +450,7 @@ function createApiRouter({
   router.post('/coins/claim-owner', (req, res) => {
     try {
       const user = authService.claimOwnerRole(req.body.userId, req.body.ownerPin);
-      res.json({ user });
+      res.json({ user: authService.withEntitlements(user) });
     } catch (err) {
       res.status(403).json({ error: err.message });
     }
@@ -584,16 +612,43 @@ function createApiRouter({
   });
 
   // --- Mini-Games: Greedy Gaming & Cricket ---
+  const recentGamingWins = [];
+  const emitGameResult = (body, gameName, result) => {
+    if (body?.roomId && io) {
+      io.to(body.roomId).emit('game:result', result);
+    }
+    const won = Number(result?.winCoins ?? result?.payout ?? result?.wonCoins ?? 0);
+    if (won > 0) {
+      const player = authService.getUserById(body?.userId);
+      const ticker = {
+        id: `gw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: body?.userId || '',
+        mastiId: player?.mastiId || '',
+        playerName: player?.displayName || body?.displayName || 'Player',
+        gameName,
+        winCoins: won,
+        timestamp: Date.now()
+      };
+      recentGamingWins.unshift(ticker);
+      if (recentGamingWins.length > 40) recentGamingWins.pop();
+      if (io) {
+        io.emit('game:win_ticker', ticker);
+      }
+    }
+  };
+
   router.get('/games/catalog', (req, res) => {
     res.json(miniGamesService.getCatalog());
+  });
+
+  router.get('/games/recent-wins', (req, res) => {
+    res.json({ wins: recentGamingWins });
   });
 
   router.post('/games/greedy/play', (req, res) => {
     try {
       const result = miniGamesService.playGreedyRound(req.body);
-      if (req.body.roomId && io) {
-        io.to(req.body.roomId).emit('game:result', result);
-      }
+      emitGameResult(req.body, 'Greedy Wheel', result);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -603,9 +658,7 @@ function createApiRouter({
   router.post('/games/cricket/play', (req, res) => {
     try {
       const result = miniGamesService.playCricketBall(req.body);
-      if (req.body.roomId && io) {
-        io.to(req.body.roomId).emit('game:result', result);
-      }
+      emitGameResult(req.body, 'Cricket', result);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -615,7 +668,7 @@ function createApiRouter({
   router.post('/games/teenpatti/play', (req, res) => {
     try {
       const result = miniGamesService.playTeenPattiRound(req.body);
-      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      emitGameResult(req.body, 'Teen Patti', result);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -625,7 +678,7 @@ function createApiRouter({
   router.post('/games/dragon-tiger/play', (req, res) => {
     try {
       const result = miniGamesService.playDragonTigerRound(req.body);
-      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      emitGameResult(req.body, 'Dragon vs Tiger', result);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -635,7 +688,7 @@ function createApiRouter({
   router.post('/games/lucky777/play', (req, res) => {
     try {
       const result = miniGamesService.playLucky777Spin(req.body);
-      if (req.body.roomId && io) io.to(req.body.roomId).emit('game:result', result);
+      emitGameResult(req.body, 'Lucky 777', result);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -784,7 +837,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9023 : isArm32 ? 6023 : 7023;
+    let latestVersionCode = isX86 ? 9024 : isArm32 ? 6024 : 7024;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -805,7 +858,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7023;
+        latestVersionCode = 7024;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -815,16 +868,16 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
+      'Fixed 2-Way WebRTC HD Voice Renegotiation (Audience -> Seat SendRecv Upgrade, ICE Queue & Glare Rollback)',
+      'Fixed User DP Live Sync Across All Rooms, Seats, Visitors & Safety Filter Base64 Support',
       'Screen Keep-Awake on Foreground + Background Voice Call Mic on Screen Lock',
-      'Top Row Owner + Optional Super Admin VIP Seat (ON/OFF) + Numbered 1-10 Guest Seats',
-      'Clean Ringless New Year Glowing Icons + 5-Button Bottom Bar with Four-Dots Toolbox & Power Music Disc',
-      'Adaptive 4-Edge Rainbow Music Ring + Looping Custom GIF Room Themes + Frosted Bubble Chat + Fixed DP Sync'
+      'Top Row Owner + Optional Super Admin VIP Seat (ON/OFF) + Looping Custom GIF Room Themes + Bubble Chat'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.21',
+      latestVersionName: '1.0.22',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -834,7 +887,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.21`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.22`
     });
   });
 
@@ -868,7 +921,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.21.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.22.apk`);
   });
 
   router.get('/apks', (req, res) => {

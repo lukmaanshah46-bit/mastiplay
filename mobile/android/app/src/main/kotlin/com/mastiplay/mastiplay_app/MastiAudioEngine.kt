@@ -131,7 +131,7 @@ class MastiAudioEngine(private val context: Context) {
             if (!needsCommMode) {
                 audioManager.mode = AudioManager.MODE_NORMAL
                 @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
+                audioManager.isSpeakerphoneOn = isSpeakerEnabled.get()
             } else {
                 audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                 val wantSpeaker = isSpeakerEnabled.get()

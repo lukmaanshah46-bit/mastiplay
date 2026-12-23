@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -324,7 +323,25 @@ class _HomeShellState extends State<HomeShell> {
               elevation: 0,
               indicatorColor: theme.accent.withValues(alpha: 0.22),
         selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) {
+        onDestinationSelected: (idx) async {
+          if (idx == 2) {
+            if (_openingMyRoom) return;
+            _openingMyRoom = true;
+            try {
+              final navigator = Navigator.of(context);
+              final myRoom = await app.getOrCreateMyRoom();
+              if (!mounted) return;
+              await navigator.push(
+                MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
+              );
+            } catch (e) {
+              app.recordDiagnostic('My Room open failed: $e');
+              _showSnack('Could not open My Room: $e');
+            } finally {
+              _openingMyRoom = false;
+            }
+            return;
+          }
           setState(() {
             _tabIndex = idx;
             _visitedTabs.add(idx);
@@ -332,10 +349,6 @@ class _HomeShellState extends State<HomeShell> {
           if (idx == 1) {
             app.refreshRooms();
             app.refreshLiveUsers();
-          } else if (idx == 2) {
-            app.refreshRooms();
-            app.refreshInbox();
-            app.refreshDeviceApks();
           } else if (idx == 3) {
             app.refreshSocial();
             app.refreshInbox();
@@ -3209,6 +3222,10 @@ class _HomeShellState extends State<HomeShell> {
                   onTap: () async {
                     final path = await app.native.pickLocalImagePath();
                     if (path == null) return;
+                    if (path.toLowerCase().endsWith('.gif') && !user.canUseLiveDp) {
+                      _showSnack('Live GIF DP unlocks via Owner Grant or Recharge Level 10 after your 7-day free trial!');
+                      return;
+                    }
                     final safety = await app.native.checkImageSafety(path);
                     if (safety['safe'] == false) {
                       _showSnack(safety['reason']?.toString() ?? 'Blocked by MastiPlay DP Filter: Inappropriate image.');
@@ -3220,10 +3237,8 @@ class _HomeShellState extends State<HomeShell> {
                     children: [
                       CircleAvatar(
                         radius: 34,
-                        backgroundImage: (pickedAvatar?.isNotEmpty == true && File(pickedAvatar!).existsSync())
-                            ? FileImage(File(pickedAvatar!))
-                            : null,
-                        child: (pickedAvatar?.isNotEmpty == true && File(pickedAvatar!).existsSync())
+                        backgroundImage: safeAvatarProvider(user.avatarUrl, localPath: pickedAvatar),
+                        child: safeAvatarProvider(user.avatarUrl, localPath: pickedAvatar) != null
                             ? null
                             : const Icon(Icons.camera_alt_rounded, size: 28),
                       ),
@@ -3298,6 +3313,8 @@ class _HomeShellState extends State<HomeShell> {
                   return;
                 }
                 Navigator.pop(ctx);
+                await app.refreshRooms();
+                await app.refreshLiveUsers();
                 _showSnack('Profile updated for ${user.mastiId}!');
               },
               child: const Text('Save'),
@@ -3436,6 +3453,11 @@ class _HomeShellState extends State<HomeShell> {
                     label: const Text('Reset User Pass'),
                     onPressed: () => _openOwnerResetPasswordDialog(app),
                   ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.gif_box_outlined, size: 17),
+                    label: const Text('Grant Live DP'),
+                    onPressed: () => _openGrantLiveDpDialog(app),
+                  ),
                 ],
                 if (isSeller || isOwner)
                   FilledButton.icon(
@@ -3478,6 +3500,45 @@ class _HomeShellState extends State<HomeShell> {
               if (msg != null) _showSnack(msg);
             },
             child: const Text('Activate'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openGrantLiveDpDialog(AppState app) {
+    final idCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Owner: Grant / Revoke Live GIF DP'),
+        content: TextField(
+          controller: idCtrl,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            labelText: 'User Masti ID (e.g. MP-100002)',
+            prefixIcon: Icon(Icons.badge_outlined),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          OutlinedButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.grantLiveDpToUser(idCtrl.text, granted: false);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Revoke'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final nav = Navigator.of(ctx);
+              final msg = await app.grantLiveDpToUser(idCtrl.text, granted: true);
+              if (ctx.mounted) nav.pop();
+              _showSnack(msg);
+            },
+            child: const Text('Grant Live DP'),
           ),
         ],
       ),
