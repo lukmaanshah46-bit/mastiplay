@@ -100,6 +100,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isBlockedByOwner = false;
   String _accessMode = 'preview_3m';
   int _activeSeatCount = 10; // Presets: 2, 5, 10, 15, 20
+  int _liveViewerCount = 1;
+  bool _useRoomDpAsWallpaper = false;
   String _stageStyle = 'throne'; // throne | couple | female | mehfil | party
 
   String? _mentionUserName;
@@ -220,6 +222,111 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isOwner(AppState app) => app.user != null && app.user!.id == widget.roomSummary.ownerId;
   bool _isSuperAdmin(AppState app) => _isOwner(app) || (app.user != null && _superAdmins.contains(app.user!.id));
   bool _isModerator(AppState app) => _isSuperAdmin(app) || (app.user != null && _normalAdmins.contains(app.user!.id));
+  bool _isMeSeated(String uid) => _seats.any((s) => s.userId == uid);
+
+  Future<void> _activateSeatMicHardware(AppState app, MastiUser user) async {
+    try {
+      await [Permission.microphone, Permission.bluetoothConnect].request();
+    } catch (_) {}
+    try {
+      await app.native.configureAudioSession(speakerOn: _speakerOn);
+      await app.native.startVoiceDsp(localMonitor: false);
+    } catch (_) {}
+    await _rt.resumeMicHardware(widget.roomSummary.id, speakerOn: _speakerOn);
+  }
+
+  Future<void> _releaseMicCompletely(AppState app) async {
+    await _rt.releaseMicHardware();
+    try {
+      await app.native.stopVoiceDsp();
+    } catch (_) {}
+  }
+
+  Future<void> _syncRoomPresenceAndJoin(AppState app, MastiUser user) async {
+    await _rt.emitWithAck('user:online', {
+      'userId': user.id,
+      'mastiId': user.mastiId,
+      'displayName': user.displayName,
+      'avatarUrl': user.avatarUrl,
+      'userProfile': {
+        'id': user.id,
+        'mastiId': user.mastiId,
+        'displayName': user.displayName,
+        'provider': user.provider,
+        'email': user.email,
+        'phone': user.phone,
+        'avatarUrl': user.avatarUrl,
+        'activeFrameId': user.activeFrameId,
+        'activeThemeId': user.activeThemeId,
+        'deviceId': app.deviceId,
+      },
+    });
+    final joinAck = await _rt.emitWithAck('room:join', {
+      'roomId': widget.roomSummary.id,
+      'userId': user.id,
+      'roomPin': widget.roomPin,
+    });
+    if (joinAck != null && joinAck['ok'] == false && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(joinAck['error']?.toString() ?? 'Could not join room')),
+      );
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    await _rt.measureClockOffset();
+
+    if (joinAck != null && joinAck['ok'] == true && joinAck['room'] is Map) {
+      final roomMap = Map<String, dynamic>.from(joinAck['room'] as Map);
+      if (mounted) {
+        setState(() {
+          _roomTitle = roomMap['title']?.toString() ?? _roomTitle;
+          _activeSeatCount = (roomMap['activeSeatCount'] as num?)?.toInt() ?? _activeSeatCount;
+          _liveViewerCount = (roomMap['viewerCount'] as num?)?.toInt() ?? _liveViewerCount;
+          _stageStyle = roomMap['stageStyle']?.toString() ?? _stageStyle;
+          if (roomMap['superAdmins'] is List) {
+            _superAdmins
+              ..clear()
+              ..addAll((roomMap['superAdmins'] as List).map((e) => e.toString()));
+          }
+          if (roomMap['admins'] is List) {
+            _normalAdmins
+              ..clear()
+              ..addAll((roomMap['admins'] as List).map((e) => e.toString()));
+          }
+          if (_isModerator(app)) _previewUnlocked = true;
+          if (roomMap['visitorHistory'] is List) {
+            _visitors = (roomMap['visitorHistory'] as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          }
+          if (roomMap['topContributors'] is List) {
+            _topContributors = (roomMap['topContributors'] as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          }
+          if (roomMap['seats'] is List) {
+            final parsed = (roomMap['seats'] as List)
+                .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList();
+            while (parsed.length < 20) {
+              parsed.add(SeatInfo(seatIndex: parsed.length));
+            }
+            _seats = parsed;
+          }
+        });
+        final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        if (_isMeSeated(user.id) && !_micMuted) {
+          await _activateSeatMicHardware(app, user);
+        } else {
+          await _releaseMicCompletely(app);
+        }
+        await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+      }
+      if (roomMap['media'] is Map && !_resumedFromMinimize) {
+        await _applySyncedMedia(Map<String, dynamic>.from(roomMap['media'] as Map));
+      }
+    }
+  }
 
   Future<void> _initRoom() async {
     final app = context.read<AppState>();
@@ -227,41 +334,29 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (user == null) return;
     _previewUnlocked = user.id == widget.roomSummary.ownerId;
 
+    // Load saved custom phone photo background cleanly if set previously
     try {
-      await [
-        Permission.microphone,
-        Permission.notification,
-        Permission.bluetoothConnect,
-      ].request();
-    } catch (e) {
-      app.recordDiagnostic('Permission request error: $e');
-    }
+      final savedBg = await app.native.loadPref('room_bg_photo_${widget.roomSummary.id}') ??
+          await app.native.loadPref('room_bg_photo_global');
+      if (savedBg != null && savedBg.isNotEmpty && File(savedBg).existsSync() && mounted) {
+        setState(() => _customBgImagePath = savedBg);
+      }
+    } catch (_) {}
 
-    try {
-      await app.native.configureAudioSession(speakerOn: _speakerOn);
-      await app.native.startVoiceDsp(localMonitor: false);
-    } catch (e) {
-      app.recordDiagnostic('Native audio start error: $e');
-    }
+    // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
+    await _releaseMicCompletely(app);
 
     // Trigger FIFO VIP Entry Animation Banner on join
     _enqueueEntryBanner(user.displayName, entryId: app.activeEntryId, level: user.rechargeLevel);
 
     _micLevelTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
       if (!mounted) return;
-      if (_micMuted) {
+      if (_micMuted || !_isMeSeated(user.id)) {
         if (_micLevelNotifier.value != 0.0) _micLevelNotifier.value = 0.0;
         return;
       }
-      try {
-        final status = await app.native.audioStatus();
-        if (mounted) {
-          final lvl = (status['micLevel'] as num?)?.toDouble() ?? 0.0;
-          if ((lvl - _micLevelNotifier.value).abs() >= 0.06) {
-            _micLevelNotifier.value = lvl;
-          }
-        }
-      } catch (_) {}
+      // Subtle active animation pulse while seated & unmuted without stealing WebRTC AudioRecord
+      _micLevelNotifier.value = 0.35 + ((DateTime.now().millisecond % 5) * 0.12);
     });
 
     try {
@@ -278,6 +373,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           _seats = parsed;
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        if (!_isMeSeated(user.id)) {
+          _releaseMicCompletely(app);
+        }
         _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
       },
       onChatMessage: (msg) {
@@ -323,7 +421,98 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final vName = viewer['displayName']?.toString() ?? 'Guest';
         final eId = viewer['activeEntryId']?.toString() ?? 'entry_royal_car';
         final lvl = (viewer['rechargeLevel'] as num?)?.toInt() ?? 1;
+        setState(() {
+          _liveViewerCount = (viewer['viewerCount'] as num?)?.toInt() ?? (_liveViewerCount + 1);
+          if (viewer['visitorHistory'] is List) {
+            _visitors = (viewer['visitorHistory'] as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          } else {
+            final vid = viewer['userId']?.toString() ?? '';
+            if (vid.isNotEmpty && !_visitors.any((v) => v['userId'] == vid)) {
+              _visitors.insert(0, viewer);
+            }
+          }
+        });
         _enqueueEntryBanner(vName, entryId: eId, level: lvl);
+      },
+      onViewerLeft: (left) {
+        if (!mounted) return;
+        final uid = left['userId']?.toString();
+        setState(() {
+          if (uid != null) _visitors.removeWhere((v) => v['userId'] == uid);
+          _liveViewerCount = (_liveViewerCount - 1).clamp(1, 9999);
+        });
+      },
+      onVisitorsUpdated: (data) {
+        if (!mounted) return;
+        setState(() {
+          _liveViewerCount = (data['viewerCount'] as num?)?.toInt() ?? _liveViewerCount;
+          if (data['visitorHistory'] is List) {
+            _visitors = (data['visitorHistory'] as List)
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+          }
+          if (data['seats'] is List) {
+            final parsed = (data['seats'] as List)
+                .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList();
+            while (parsed.length < 20) {
+              parsed.add(SeatInfo(seatIndex: parsed.length));
+            }
+            _seats = parsed;
+          }
+        });
+        final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+      },
+      onRolesUpdated: (roles) {
+        if (!mounted) return;
+        setState(() {
+          if (roles['superAdmins'] is List) {
+            _superAdmins
+              ..clear()
+              ..addAll((roles['superAdmins'] as List).map((e) => e.toString()));
+          }
+          if (roles['admins'] is List) {
+            _normalAdmins
+              ..clear()
+              ..addAll((roles['admins'] as List).map((e) => e.toString()));
+          }
+          if (_isModerator(app)) _previewUnlocked = true;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _isSuperAdmin(app)
+                  ? '⭐ You are Super Admin! You can now play/pause movies & edit room.'
+                  : (_isModerator(app) ? '🛡️ You are now Room Admin!' : 'Room permissions updated'),
+            ),
+          ),
+        );
+      },
+      onRoomSettingsUpdated: (settings) {
+        if (!mounted) return;
+        setState(() {
+          if (settings['title'] != null) _roomTitle = settings['title'].toString();
+          if (settings['coverUrl'] != null) _roomDpUrl = settings['coverUrl'].toString();
+          if (settings['activeSeatCount'] != null) {
+            _activeSeatCount = (settings['activeSeatCount'] as num).toInt();
+          }
+          if (settings['stageStyle'] != null) _stageStyle = settings['stageStyle'].toString();
+          if (settings['isLocked'] is bool) _roomLocked = settings['isLocked'] == true;
+        });
+      },
+      onSeatCountUpdated: (data) {
+        if (!mounted) return;
+        setState(() {
+          if (data['activeSeatCount'] != null) {
+            _activeSeatCount = (data['activeSeatCount'] as num).toInt();
+          }
+        });
+      },
+      onReconnect: () {
+        if (mounted) _syncRoomPresenceAndJoin(app, user);
       },
       onLikeHeartBurst: (data) {
         if (!mounted) return;
@@ -386,80 +575,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       },
     );
 
-      unawaited(_rt.emitWithAck('user:online', {
-        'userId': user.id,
-        'mastiId': user.mastiId,
-        'displayName': user.displayName,
-        'avatarUrl': user.avatarUrl,
-        'userProfile': {
-          'id': user.id,
-          'mastiId': user.mastiId,
-          'displayName': user.displayName,
-          'provider': user.provider,
-          'email': user.email,
-          'phone': user.phone,
-          'avatarUrl': user.avatarUrl,
-          'activeFrameId': user.activeFrameId,
-          'activeThemeId': user.activeThemeId,
-          'deviceId': app.deviceId,
-        },
-      }));
-      final joinAck = await _rt.emitWithAck('room:join', {
-        'roomId': widget.roomSummary.id,
-        'userId': user.id,
-        'roomPin': widget.roomPin,
-      });
-      if (joinAck != null && joinAck['ok'] == false && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(joinAck['error']?.toString() ?? 'Could not join room')),
-        );
-        if (mounted) Navigator.of(context).pop();
-        return;
-      }
-      await _rt.measureClockOffset();
-
-      if (joinAck != null && joinAck['ok'] == true && joinAck['room'] is Map) {
-        final roomMap = Map<String, dynamic>.from(joinAck['room'] as Map);
-        if (mounted) {
-          setState(() {
-            _roomTitle = roomMap['title']?.toString() ?? _roomTitle;
-            _activeSeatCount = (roomMap['activeSeatCount'] as num?)?.toInt() ?? _activeSeatCount;
-            _stageStyle = roomMap['stageStyle']?.toString() ?? _stageStyle;
-            if (roomMap['superAdmins'] is List) {
-              _superAdmins
-                ..clear()
-                ..addAll((roomMap['superAdmins'] as List).map((e) => e.toString()));
-            }
-            if (roomMap['admins'] is List) {
-              _normalAdmins
-                ..clear()
-                ..addAll((roomMap['admins'] as List).map((e) => e.toString()));
-            }
-            if (roomMap['visitorHistory'] is List) {
-              _visitors = (roomMap['visitorHistory'] as List)
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList();
-            }
-            if (roomMap['topContributors'] is List) {
-              _topContributors = (roomMap['topContributors'] as List)
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList();
-            }
-            if (roomMap['seats'] is List) {
-              final parsed = (roomMap['seats'] as List)
-                  .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
-                  .toList();
-              while (parsed.length < 20) {
-                parsed.add(SeatInfo(seatIndex: parsed.length));
-              }
-              _seats = parsed;
-            }
-          });
-        }
-        if (roomMap['media'] is Map && !_resumedFromMinimize) {
-          await _applySyncedMedia(Map<String, dynamic>.from(roomMap['media'] as Map));
-        }
-      }
+      await _syncRoomPresenceAndJoin(app, user);
     } catch (e) {
       app.recordDiagnostic('Room realtime join error: $e');
     }
@@ -1074,12 +1190,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ),
               actions: [
                 _transparentTopAction(
-                  tooltip: 'Masti AI Co-Host (Search, Music, Tasks, Device)',
-                  icon: Icon(Icons.auto_awesome_rounded, color: theme.accent, size: 18),
-                  onPressed: () => showMastiAiSheet(
-                    context,
-                    onPlayTrack: (tr) => _playAudioTrack(app, tr, playlist: [tr], index: 0),
-                  ),
+                  tooltip: 'Room Themes & Custom Photo Background',
+                  icon: const Icon(Icons.palette_rounded, color: Colors.pinkAccent, size: 18),
+                  onPressed: () => _openRoomThemeAndPhotoSheet(app),
                 ),
                 _transparentTopAction(
                   tooltip: 'Invite Online Users to This Room',
@@ -1087,12 +1200,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   onPressed: () => _openInvitePeopleSheet(app),
                 ),
                 _transparentTopAction(
-                  tooltip: 'Room Visitors (${_visitors.length})',
-                  icon: Badge(label: Text('${_visitors.length}'), child: const Icon(Icons.people_alt_rounded, color: Colors.white, size: 18)),
+                  tooltip: 'People & Live Count ($_liveViewerCount Live)',
+                  icon: Badge(label: Text('$_liveViewerCount'), child: const Icon(Icons.people_alt_rounded, color: Colors.white, size: 18)),
                   onPressed: () => _openVisitorsSheet(app),
                 ),
                 _transparentTopAction(
-                  tooltip: 'Room Settings (Title, Seats, Volume, Theme, Admins)',
+                  tooltip: 'Room Settings (Theme, Background, Seats, Admins)',
                   icon: const Icon(Icons.tune_rounded, size: 18, color: Colors.amber),
                   onPressed: () => _openRoomSettingsSheet(app),
                 ),
@@ -1155,17 +1268,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
                 )
-              : (_roomCoverProvider(_roomDpUrl) != null
+              : (theme.wallpaperUrl.isNotEmpty
                   ? DecorationImage(
-                      image: _roomCoverProvider(_roomDpUrl)!,
+                      image: NetworkImage(theme.wallpaperUrl),
                       fit: BoxFit.cover,
-                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
+                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.34), BlendMode.darken),
                     )
-                  : (theme.wallpaperUrl.isNotEmpty
+                  : (_useRoomDpAsWallpaper && _roomCoverProvider(_roomDpUrl) != null
                       ? DecorationImage(
-                          image: NetworkImage(theme.wallpaperUrl),
+                          image: _roomCoverProvider(_roomDpUrl)!,
                           fit: BoxFit.cover,
-                          colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
+                          colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
                         )
                       : null)),
         ),
@@ -2520,7 +2633,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             const SizedBox(height: 3),
             Text(
               occupied
-                  ? '${idx == 0 ? "👑 " : ""}${seat.displayName ?? "User"}'
+                  ? '${seat.userId == widget.roomSummary.ownerId ? "👑 " : (_superAdmins.contains(seat.userId) ? "⭐ " : (_normalAdmins.contains(seat.userId) ? "🛡️ " : ""))}${seat.displayName ?? "User"}'
                   : (seat.preMuted ? 'Locked ${idx + 1}' : 'Seat ${idx + 1}'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -2530,6 +2643,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 fontWeight: occupied ? FontWeight.w600 : FontWeight.normal,
               ),
             ),
+            if (occupied && seat.mastiId != null)
+              Text(
+                seat.mastiId!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: theme.accent.withValues(alpha: 0.85), fontSize: 7.5),
+              ),
           ],
         );
       },
@@ -2567,14 +2687,31 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         noiseCancellation: _noiseCancellation,
       );
     });
-    _rt.setMicMuted(lockedMuted ? true : _micMuted);
-    await app.native.setMicMuted(lockedMuted ? true : _micMuted);
-    await _rt.initLocalVoiceTrack();
-    await _rt.emitWithAck('seat:take', {
+    if (lockedMuted || _micMuted) {
+      await _releaseMicCompletely(app);
+    } else {
+      await _activateSeatMicHardware(app, user);
+    }
+    final ack = await _rt.emitWithAck('seat:take', {
       'roomId': widget.roomSummary.id,
       'userId': user.id,
       'seatIndex': idx,
     });
+    if (ack != null && ack['ok'] == true && ack['seats'] is List && mounted) {
+      setState(() {
+        final parsed = (ack['seats'] as List)
+            .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        while (parsed.length < 20) {
+          parsed.add(SeatInfo(seatIndex: parsed.length));
+        }
+        _seats = parsed;
+      });
+    } else if (ack != null && ack['ok'] == false && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ack['error']?.toString() ?? 'Could not take seat')),
+      );
+    }
     final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
     await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
   }
@@ -2623,8 +2760,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           noiseCancellation: _noiseCancellation,
         );
       });
-      _rt.setMicMuted(_micMuted);
-      await app.native.setMicMuted(_micMuted);
+      if (_micMuted) {
+        await _releaseMicCompletely(app);
+      } else {
+        await _activateSeatMicHardware(app, app.user!);
+        final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        await _rt.syncSeatVoicePeers(app.user!.id, widget.roomSummary.id, seatedIds);
+      }
       await _rt.emitWithAck('seat:audio_state', {
         'roomId': widget.roomSummary.id,
         'userId': app.user!.id,
@@ -2775,6 +2917,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         onPressed: () async {
                           Navigator.pop(ctx);
                           setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
+                          await _releaseMicCompletely(app);
                           await _rt.emitWithAck('seat:leave', {'roomId': widget.roomSummary.id, 'userId': user.id});
                         },
                       ),
@@ -3151,13 +3294,33 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     onPressed: () => _openEmojiPicker(app),
                   ),
                   _transparentCtrlIcon(
-                    tooltip: 'Mic Mute (Media stays playing)',
-                    icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    color: _micMuted ? Colors.redAccent : theme.accent,
+                    tooltip: _isMeSeated(user.id)
+                        ? (_micMuted ? 'Unmute Mic' : 'Mute Mic (Releases Hardware Mic)')
+                        : 'Sit on a seat to activate mic',
+                    icon: (_micMuted || !_isMeSeated(user.id)) ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    color: (_micMuted || !_isMeSeated(user.id)) ? Colors.redAccent : theme.accent,
                     onPressed: () async {
+                      if (!_isMeSeated(user.id)) {
+                        await _releaseMicCompletely(app);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Tap any empty seat first — mic stays OFF in audience so phone calls work!')),
+                        );
+                        return;
+                      }
                       setState(() => _micMuted = !_micMuted);
-                      _rt.setMicMuted(_micMuted);
-                      await app.native.setMicMuted(_micMuted);
+                      if (_micMuted) {
+                        await _releaseMicCompletely(app);
+                      } else {
+                        await _activateSeatMicHardware(app, user);
+                        final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+                        await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+                      }
+                      await _rt.emitWithAck('seat:audio_state', {
+                        'roomId': widget.roomSummary.id,
+                        'userId': user.id,
+                        'isMuted': _micMuted,
+                      });
                     },
                   ),
                   _transparentCtrlIcon(
@@ -3589,10 +3752,73 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  canEditRoom ? 'Room Settings (Owner / Super Admin)' : 'Room Display & Theme Settings',
+                  canEditRoom ? 'Room Settings (Owner / Super Admin)' : 'Room Theme & Background Settings',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
                 const SizedBox(height: 10),
+                const Text('🎨 Room Theme (Night City, Jungle, Starry) & Custom Photo:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: app.themes.map((t) {
+                    return ChoiceChip(
+                      label: Text(t.name, style: const TextStyle(fontSize: 11)),
+                      selected: _customBgImagePath == null && app.activeTheme.id == t.id,
+                      onSelected: (_) async {
+                        setState(() {
+                          _customBgImagePath = null;
+                          _useRoomDpAsWallpaper = false;
+                        });
+                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+                        await app.native.savePref('room_bg_photo_global', null);
+                        await app.selectOrUnlockTheme(t);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.add_photo_alternate_rounded, size: 18),
+                      label: const Text('Pick Phone Photo Background'),
+                      onPressed: () async {
+                        final imgPath = await app.native.pickLocalImagePath();
+                        if (imgPath != null && imgPath.isNotEmpty) {
+                          final safety = await app.native.checkImageSafety(imgPath);
+                          if (safety['safe'] == false) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(safety['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
+                              );
+                            }
+                            return;
+                          }
+                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
+                          await app.native.savePref('room_bg_photo_global', imgPath);
+                          setState(() => _customBgImagePath = imgPath);
+                          setSheetState(() {});
+                        }
+                      },
+                    ),
+                    if (_customBgImagePath != null)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: const Text('Remove Photo'),
+                        onPressed: () async {
+                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+                          await app.native.savePref('room_bg_photo_global', null);
+                          setState(() => _customBgImagePath = null);
+                          setSheetState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const Divider(height: 20),
                 if (canEditRoom) ...[
                   TextField(
                     controller: titleCtrl,
@@ -3848,46 +4074,215 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
-  void _openVisitorsSheet(AppState app) {
+  void _openRoomThemeAndPhotoSheet(AppState app) {
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Room Visitors & IDs (${_visitors.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 8),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: _visitors.length,
-                itemBuilder: (_, i) {
-                  final v = _visitors[i];
-                  return ListTile(
-                    leading: const CircleAvatar(child: Icon(Icons.person)),
-                    title: Text(v['displayName']?.toString() ?? 'Guest'),
-                    subtitle: Text('ID: ${v['mastiId'] ?? v['userId']}'),
-                    trailing: _isModerator(app) && v['userId'] != app.user!.id
-                        ? IconButton(
-                            icon: const Icon(Icons.block, color: Colors.redAccent),
-                            onPressed: () async {
-                              await _rt.emitWithAck('room:viewer_control', {
-                                'roomId': widget.roomSummary.id,
-                                'ownerId': app.user!.id,
-                                'targetUserId': v['userId'],
-                                'decision': 'block',
-                              });
-                              if (ctx.mounted) Navigator.pop(ctx);
-                            },
-                          )
-                        : null,
-                  );
-                },
+      backgroundColor: const Color(0xFF140F26),
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('🎨 Room Themes & Custom Phone Background',
+                      style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 6),
+                  const Text('Select Night City, Emerald Jungle, Misty Woods, Starry Sky or your own phone photo:',
+                      style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: app.themes.map((t) {
+                      final selected = _customBgImagePath == null && app.activeTheme.id == t.id;
+                      return ChoiceChip(
+                        label: Text(t.name, style: const TextStyle(fontSize: 12)),
+                        selected: selected,
+                        onSelected: (_) async {
+                          setState(() {
+                            _customBgImagePath = null;
+                            _useRoomDpAsWallpaper = false;
+                          });
+                          await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+                          await app.native.savePref('room_bg_photo_global', null);
+                          await app.selectOrUnlockTheme(t);
+                          setSheetState(() {});
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.photo_library_rounded),
+                    label: const Text('Choose Custom Background Photo from Phone'),
+                    onPressed: () async {
+                      final imgPath = await app.native.pickLocalImagePath();
+                      if (imgPath != null && imgPath.isNotEmpty) {
+                        final safety = await app.native.checkImageSafety(imgPath);
+                        if (safety['safe'] == false) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(safety['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
+                            );
+                          }
+                          return;
+                        }
+                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
+                        await app.native.savePref('room_bg_photo_global', imgPath);
+                        setState(() => _customBgImagePath = imgPath);
+                        setSheetState(() {});
+                      }
+                    },
+                  ),
+                  if (_customBgImagePath != null) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.clear),
+                      label: const Text('Clear Custom Photo (Use Selected Theme)'),
+                      onPressed: () async {
+                        await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
+                        await app.native.savePref('room_bg_photo_global', null);
+                        setState(() => _customBgImagePath = null);
+                        setSheetState(() {});
+                      },
+                    ),
+                  ],
+                ],
               ),
             ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openVisitorsSheet(AppState app) {
+    final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toSet();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF140F26),
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '👥 Live People in Room ($_liveViewerCount Online • ${seatedIds.length}/$_activeSeatCount Seated)',
+                  style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: _visitors.isEmpty
+                      ? const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 20),
+                          child: Text('Waiting for room members...', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: _visitors.length,
+                          itemBuilder: (_, i) {
+                            final v = _visitors[i];
+                            final vid = v['userId']?.toString() ?? '';
+                            final vName = v['displayName']?.toString() ?? 'Guest';
+                            final isSAdmin = _superAdmins.contains(vid);
+                            final isAdm = _normalAdmins.contains(vid);
+                            final isOwnerUser = vid == widget.roomSummary.ownerId;
+                            return ListTile(
+                              leading: CircleAvatar(
+                                backgroundImage: (v['avatarUrl']?.toString().isNotEmpty == true)
+                                    ? NetworkImage(v['avatarUrl'].toString())
+                                    : null,
+                                child: (v['avatarUrl']?.toString().isNotEmpty == true)
+                                    ? null
+                                    : Text(vName.characters.first.toUpperCase()),
+                              ),
+                              title: Text(
+                                '${isOwnerUser ? "👑 " : (isSAdmin ? "⭐ " : (isAdm ? "🛡️ " : ""))}$vName',
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text(
+                                'ID: ${v['mastiId'] ?? vid} • ${seatedIds.contains(vid) ? "On Mic Seat" : "Audience"}',
+                                style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              ),
+                              trailing: vid == app.user?.id
+                                  ? const Chip(label: Text('You', style: TextStyle(fontSize: 10)))
+                                  : Wrap(
+                                      spacing: 4,
+                                      children: [
+                                        if (_isOwner(app)) ...[
+                                          ActionChip(
+                                            label: Text(isSAdmin ? 'Remove S.Admin' : 'Super Admin', style: const TextStyle(fontSize: 10)),
+                                            onPressed: () async {
+                                              final nextRole = isSAdmin ? 'none' : 'super_admin';
+                                              await _rt.emitWithAck('room:assign_role', {
+                                                'roomId': widget.roomSummary.id,
+                                                'ownerId': app.user!.id,
+                                                'targetUserId': vid,
+                                                'role': nextRole,
+                                              });
+                                              setState(() {
+                                                if (isSAdmin) {
+                                                  _superAdmins.remove(vid);
+                                                } else {
+                                                  _normalAdmins.remove(vid);
+                                                  _superAdmins.add(vid);
+                                                }
+                                              });
+                                              setSheetState(() {});
+                                            },
+                                          ),
+                                          ActionChip(
+                                            label: Text(isAdm ? 'Remove Admin' : 'Admin', style: const TextStyle(fontSize: 10)),
+                                            onPressed: () async {
+                                              final nextRole = isAdm ? 'none' : 'admin';
+                                              await _rt.emitWithAck('room:assign_role', {
+                                                'roomId': widget.roomSummary.id,
+                                                'ownerId': app.user!.id,
+                                                'targetUserId': vid,
+                                                'role': nextRole,
+                                              });
+                                              setState(() {
+                                                if (isAdm) {
+                                                  _normalAdmins.remove(vid);
+                                                } else {
+                                                  _superAdmins.remove(vid);
+                                                  _normalAdmins.add(vid);
+                                                }
+                                              });
+                                              setSheetState(() {});
+                                            },
+                                          ),
+                                        ],
+                                        if (_isModerator(app))
+                                          IconButton(
+                                            icon: const Icon(Icons.block, color: Colors.redAccent, size: 18),
+                                            onPressed: () async {
+                                              await _rt.emitWithAck('room:viewer_control', {
+                                                'roomId': widget.roomSummary.id,
+                                                'ownerId': app.user!.id,
+                                                'targetUserId': vid,
+                                                'decision': 'block',
+                                              });
+                                              if (ctx.mounted) Navigator.pop(ctx);
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -5147,31 +5542,42 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Widget _buildRoomHudStrip(AppState app, MastiTheme theme) {
     final top3 = _topContributors.take(3).toList();
+    final seatedCount = _seats.where((s) => s.userId != null).length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
       child: Row(
         children: [
           InkWell(
             borderRadius: BorderRadius.circular(14),
-            onTap: () => _openInRoomArcadeSheet(app),
+            onTap: () => _openVisitorsSheet(app),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.teal.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.5)),
+              ),
+              child: Text(
+                '👥 $_liveViewerCount • 🎙️$seatedCount/$_activeSeatCount',
+                style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _openInRoomArcadeSheet(app),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
               decoration: BoxDecoration(
                 color: Colors.deepPurple.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: theme.accent.withValues(alpha: 0.4)),
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('🎮', style: TextStyle(fontSize: 12)),
-                  SizedBox(width: 4),
-                  Text('Games', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold)),
-                ],
-              ),
+              child: const Text('🎮', style: TextStyle(fontSize: 12)),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 5),
           Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

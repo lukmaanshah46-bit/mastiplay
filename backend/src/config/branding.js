@@ -42,6 +42,19 @@ const THEMES = [
     isDark: true
   },
   {
+    id: 'neon_metro_city',
+    name: 'Midnight City Towers',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#00E5FF',
+    secondaryHex: '#FF2E93',
+    backgroundHex: '#060A18',
+    surfaceHex: '#101830',
+    accentHex: '#FFD54F',
+    wallpaperUrl: 'https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?w=1080&q=80',
+    isDark: true
+  },
+  {
     id: 'starry_sky_galaxy',
     name: 'Starry Night Sky',
     isPaid: false,
@@ -56,7 +69,7 @@ const THEMES = [
   },
   {
     id: 'mystic_forest_nature',
-    name: 'Emerald Forest',
+    name: 'Emerald Jungle',
     isPaid: false,
     priceCoins: 0,
     primaryHex: '#00C853',
@@ -65,6 +78,19 @@ const THEMES = [
     surfaceHex: '#0E291C',
     accentHex: '#A7FFEB',
     wallpaperUrl: 'https://images.unsplash.com/photo-1448375240586-882707db888b?w=1080&q=80',
+    isDark: true
+  },
+  {
+    id: 'deep_pine_forest',
+    name: 'Misty Jungle Woods',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#00E676',
+    secondaryHex: '#00897B',
+    backgroundHex: '#04120B',
+    surfaceHex: '#0C2418',
+    accentHex: '#B9F6CA',
+    wallpaperUrl: 'https://images.unsplash.com/photo-1511497584788-876760111969?w=1080&q=80',
     isDark: true
   },
   {

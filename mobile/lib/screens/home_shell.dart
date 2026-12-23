@@ -200,6 +200,56 @@ class _HomeShellState extends State<HomeShell> {
         ),
         child: Column(
         children: [
+          if (app.latestFriendOnlineNotice != null)
+            Material(
+              color: Colors.teal.shade800.withValues(alpha: 0.94),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                child: Row(
+                  children: [
+                    const Icon(Icons.notifications_active_rounded, color: Colors.amberAccent, size: 19),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        app.latestFriendOnlineNotice!['event'] == 'room_opened'
+                            ? '🟢 ${app.latestFriendOnlineNotice!['displayName']} (${app.latestFriendOnlineNotice!['mastiId'] ?? ''}) opened room "${app.latestFriendOnlineNotice!['roomTitle'] ?? 'Live Room'}"!'
+                            : (app.latestFriendOnlineNotice!['event'] == 'followed_you'
+                                ? '💛 ${app.latestFriendOnlineNotice!['displayName']} just followed you!'
+                                : '🟢 Your friend ${app.latestFriendOnlineNotice!['displayName']} (${app.latestFriendOnlineNotice!['mastiId'] ?? ''}) is LIVE Online!'),
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (app.latestFriendOnlineNotice!['roomId'] != null)
+                      FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.amberAccent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        onPressed: () async {
+                          final n = app.latestFriendOnlineNotice!;
+                          app.dismissFriendOnlineNotice();
+                          final room = await app.resolveRoomForUser({
+                            'id': n['userId'],
+                            'mastiId': n['mastiId'],
+                            'displayName': n['displayName'],
+                            'avatarUrl': n['avatarUrl'],
+                          });
+                          if (!mounted) return;
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: room)),
+                          );
+                        },
+                        child: const Text('Join', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                      onPressed: app.dismissFriendOnlineNotice,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (app.latestRoomInvite != null)
             Material(
               color: theme.primary.withValues(alpha: 0.92),

@@ -206,7 +206,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.19',
+      serverVersion: '1.0.20',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -340,6 +340,24 @@ function createApiRouter({
   router.post('/social/follow', (req, res) => {
     try {
       const summary = authService.followUser(req.body.userId, req.body.targetUserId);
+      if (io && req.body.targetUserId) {
+        io.to(`user:${req.body.targetUserId}`).emit('social:updated', { fromUserId: req.body.userId });
+        io.to(`user:${req.body.userId}`).emit('social:updated', { targetUserId: req.body.targetUserId });
+        const actor = authService.getUserById(req.body.userId);
+        if (actor && authService.isUserOnline(req.body.userId)) {
+          const room = roomManager.getRoom(`room_u_${actor.id}`);
+          io.to(`user:${req.body.targetUserId}`).emit('friend:online_notice', {
+            userId: actor.id,
+            mastiId: actor.mastiId,
+            displayName: actor.displayName,
+            avatarUrl: actor.avatarUrl || '',
+            roomId: room?.id || null,
+            roomTitle: room?.title || '',
+            event: 'followed_you',
+            timestamp: Date.now()
+          });
+        }
+      }
       res.json(summary);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -349,6 +367,9 @@ function createApiRouter({
   router.post('/social/unfollow', (req, res) => {
     try {
       const summary = authService.unfollowUser(req.body.userId, req.body.targetUserId);
+      if (io && req.body.targetUserId) {
+        io.to(`user:${req.body.targetUserId}`).emit('social:updated', { fromUserId: req.body.userId });
+      }
       res.json(summary);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -379,6 +400,7 @@ function createApiRouter({
       const result = inboxService.sendMessage(req.body, authService);
       if (io && result.message) {
         io.to(`user:${result.message.toUserId}`).emit('dm:received', result.message);
+        io.to(`user:${result.message.fromUserId}`).emit('dm:received', result.message);
       }
       res.json(result);
     } catch (err) {
@@ -762,7 +784,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9021 : isArm32 ? 6021 : 7021;
+    let latestVersionCode = isX86 ? 9022 : isArm32 ? 6022 : 7022;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -783,7 +805,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7021;
+        latestVersionCode = 7022;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -803,7 +825,7 @@ function createApiRouter({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.19',
+      latestVersionName: '1.0.20',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -813,7 +835,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.19`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.20`
     });
   });
 
@@ -847,7 +869,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.19.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.20.apk`);
   });
 
   router.get('/apks', (req, res) => {

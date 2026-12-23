@@ -198,6 +198,10 @@ class MastiAudioEngine(private val context: Context) {
             return statusSnapshot()
         }
         applySmartRouting()
+        if (!enableLocalMonitor) {
+            // Release exclusivity for flutter_webrtc's 48kHz HD Opus engine so mic never collides.
+            return statusSnapshot()
+        }
 
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(

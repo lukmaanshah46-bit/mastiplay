@@ -65,6 +65,8 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> deviceSummary = [];
   int totalTrackedDevices = 0;
   Map<String, dynamic>? latestRoomInvite;
+  Map<String, dynamic>? latestFriendOnlineNotice;
+  int inboxUpdateTick = 0;
   sio.Socket? _presenceSocket;
   bool _apksLoaded = false;
 
@@ -1291,7 +1293,18 @@ class AppState extends ChangeNotifier {
       refreshLiveUsers();
     });
     _presenceSocket!.on('dm:received', (_) {
+      inboxUpdateTick++;
       refreshInbox();
+      notifyListeners();
+    });
+    _presenceSocket!.on('social:updated', (_) {
+      refreshSocial();
+    });
+    _presenceSocket!.on('friend:online_notice', (data) {
+      if (data is Map) {
+        latestFriendOnlineNotice = Map<String, dynamic>.from(data);
+        notifyListeners();
+      }
     });
     _presenceSocket!.on('portal:room_invite', (data) {
       if (data is Map) {
@@ -1300,6 +1313,13 @@ class AppState extends ChangeNotifier {
       }
     });
     _presenceSocket!.connect();
+  }
+
+  void dismissFriendOnlineNotice() {
+    if (latestFriendOnlineNotice != null) {
+      latestFriendOnlineNotice = null;
+      notifyListeners();
+    }
   }
 
   Future<void> refreshPhoneMusicLibrary() async {
@@ -1851,6 +1871,19 @@ class AppState extends ChangeNotifier {
       isDark: true,
     ),
     const MastiTheme(
+      id: 'neon_metro_city',
+      name: 'Midnight City Towers',
+      isPaid: false,
+      priceCoins: 0,
+      primary: Color(0xFF00E5FF),
+      secondary: Color(0xFFFF2E93),
+      background: Color(0xFF060A18),
+      surface: Color(0xFF101830),
+      accent: Color(0xFFFFD54F),
+      wallpaperUrl: 'https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?w=1080&q=80',
+      isDark: true,
+    ),
+    const MastiTheme(
       id: 'starry_sky_galaxy',
       name: 'Starry Night Sky',
       isPaid: false,
@@ -1865,7 +1898,7 @@ class AppState extends ChangeNotifier {
     ),
     const MastiTheme(
       id: 'mystic_forest_nature',
-      name: 'Emerald Forest',
+      name: 'Emerald Jungle',
       isPaid: false,
       priceCoins: 0,
       primary: Color(0xFF00C853),
@@ -1874,6 +1907,19 @@ class AppState extends ChangeNotifier {
       surface: Color(0xFF0E291C),
       accent: Color(0xFFA7FFEB),
       wallpaperUrl: 'https://images.unsplash.com/photo-1448375240586-882707db888b?w=1080&q=80',
+      isDark: true,
+    ),
+    const MastiTheme(
+      id: 'deep_pine_forest',
+      name: 'Misty Jungle Woods',
+      isPaid: false,
+      priceCoins: 0,
+      primary: Color(0xFF00E676),
+      secondary: Color(0xFF00897B),
+      background: Color(0xFF04120B),
+      surface: Color(0xFF0C2418),
+      accent: Color(0xFFB9F6CA),
+      wallpaperUrl: 'https://images.unsplash.com/photo-1511497584788-876760111969?w=1080&q=80',
       isDark: true,
     ),
     const MastiTheme(

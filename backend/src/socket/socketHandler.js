@@ -1,6 +1,20 @@
 const { checkContentSafety } = require('../services/inboxService');
 
-function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService }) {
+function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService, inboxService }) {
+  function notifyFollowersAndFriends(actorUser, payload) {
+    if (!authService || !actorUser) return;
+    try {
+      const summary = authService.getSocialSummary(actorUser.id);
+      const targets = new Map();
+      for (const u of [...(summary.friends || []), ...(summary.followers || [])]) {
+        if (u?.id && u.id !== actorUser.id) targets.set(u.id, u);
+      }
+      for (const targetId of targets.keys()) {
+        io.to(`user:${targetId}`).emit('friend:online_notice', payload);
+      }
+    } catch (_) {}
+  }
+
   io.on('connection', (socket) => {
     let currentRoomId = null;
     let currentUserId = null;
@@ -22,6 +36,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         }
         const effectiveId = canonicalUser?.id || userId;
         if (effectiveId) {
+          const wasOffline = !authService.isUserOnline(effectiveId);
           currentUserId = effectiveId;
           socket.join(`user:${effectiveId}`);
           authService.markUserOnline(effectiveId, socket.id);
@@ -36,6 +51,18 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             isOnline: true
           });
           io.emit('rooms:updated', { reason: 'user_online', userId: effectiveId });
+          if (wasOffline && canonicalUser) {
+            notifyFollowersAndFriends(canonicalUser, {
+              userId: effectiveId,
+              mastiId: canonicalUser.mastiId,
+              displayName: canonicalUser.displayName,
+              avatarUrl: canonicalUser.avatarUrl || '',
+              roomId: personalRoom?.id || null,
+              roomTitle: personalRoom?.title || '',
+              event: 'online',
+              timestamp: Date.now()
+            });
+          }
         }
       }
       if (typeof ack === 'function') {
@@ -101,8 +128,28 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           activeFrameId: latestVisitor?.activeFrameId || 'frame_starter_glow',
           activeEntryId: joinedUser?.activeEntryId || 'entry_royal_car',
           rechargeLevel: joinedUser?.rechargeLevel || 1,
-          viewerCount: snapshot.viewerCount
+          viewerCount: snapshot.viewerCount,
+          visitorHistory: snapshot.visitorHistory
         });
+        io.to(roomId).emit('room:visitors_updated', {
+          roomId,
+          viewerCount: snapshot.viewerCount,
+          visitorHistory: snapshot.visitorHistory,
+          seats: snapshot.seats
+        });
+        io.emit('rooms:updated', { reason: 'room_joined', roomId });
+        if (joinedUser) {
+          notifyFollowersAndFriends(joinedUser, {
+            userId: joinedUser.id,
+            mastiId: joinedUser.mastiId,
+            displayName: joinedUser.displayName,
+            avatarUrl: joinedUser.avatarUrl || '',
+            roomId,
+            roomTitle: snapshot.title || 'Live Room',
+            event: 'room_opened',
+            timestamp: Date.now()
+          });
+        }
         if (typeof ack === 'function') ack({ ok: true, room: snapshot });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
@@ -185,7 +232,8 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         const seat = roomManager.takeSeat(targetRoomId, userId || currentUserId, seatIndex);
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
-        if (typeof ack === 'function') ack({ ok: true, seat });
+        io.emit('rooms:updated', { reason: 'seat_taken', roomId: targetRoomId });
+        if (typeof ack === 'function') ack({ ok: true, seat, seats: room.seats });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
@@ -413,20 +461,35 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       }
     });
 
-    socket.on('dm:send', ({ toUserId, fromUserId, text }, ack) => {
-      const safety = checkContentSafety({ text });
-      if (!safety.safe) {
-        if (typeof ack === 'function') ack({ ok: false, error: safety.reason });
-        return;
+    socket.on('dm:send', ({ toUserId, fromUserId, text, type = 'text' }, ack) => {
+      try {
+        if (inboxService && authService) {
+          const result = inboxService.sendMessage(
+            { fromUserId: fromUserId || currentUserId, toUserId, type, text },
+            authService
+          );
+          io.to(`user:${toUserId}`).emit('dm:received', result.message);
+          io.to(`user:${result.message.fromUserId}`).emit('dm:received', result.message);
+          if (typeof ack === 'function') ack({ ok: true, ...result });
+          return;
+        }
+        const safety = checkContentSafety({ text });
+        if (!safety.safe) {
+          if (typeof ack === 'function') ack({ ok: false, error: safety.reason });
+          return;
+        }
+        const dm = {
+          fromUserId: fromUserId || currentUserId,
+          toUserId,
+          text: String(text || '').slice(0, 500),
+          timestamp: Date.now()
+        };
+        io.to(`user:${toUserId}`).emit('dm:received', dm);
+        io.to(`user:${dm.fromUserId}`).emit('dm:received', dm);
+        if (typeof ack === 'function') ack({ ok: true, dm });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
-      const dm = {
-        fromUserId: fromUserId || currentUserId,
-        toUserId,
-        text: String(text || '').slice(0, 500),
-        timestamp: Date.now()
-      };
-      io.to(`user:${toUserId}`).emit('dm:received', dm);
-      if (typeof ack === 'function') ack({ ok: true, dm });
     });
 
     // Gifting & Lucky Gift in real-time (supports bulk quantity + Send-to-All-on-Mic)

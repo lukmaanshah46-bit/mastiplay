@@ -354,17 +354,36 @@ class RoomManager {
   takeSeat(roomId, userId, preferredSeatIndex = null) {
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
-    const user = this.authService.getUserById(userId);
+    let user = this.authService.getUserById(userId);
+    if (!user && userId) {
+      user = this.authService.upsertSyncedUser({ id: userId, displayName: 'MastiPlayer' });
+    }
     if (!user) throw new Error('User not found');
 
-    // Already seated?
+    // Already seated? Move smoothly if user tapped a different free seat
     const existing = room.seats.find((s) => s.userId === userId);
-    if (existing) return existing;
+    if (existing) {
+      if (preferredSeatIndex === null || preferredSeatIndex === undefined || existing.seatIndex === Number(preferredSeatIndex)) {
+        return existing;
+      }
+      const nextSeat = room.seats[Number(preferredSeatIndex)];
+      if (!nextSeat) throw new Error('Seat index out of range');
+      if (nextSeat.userId !== null && nextSeat.userId !== userId) {
+        throw new Error('Seat is already occupied');
+      }
+      existing.userId = null;
+      existing.mastiId = null;
+      existing.displayName = null;
+      existing.avatarUrl = null;
+      existing.isMuted = false;
+      existing.isSpeaking = false;
+      existing.voiceChanger = 'normal';
+    }
 
     let targetSeat = null;
     if (preferredSeatIndex !== null && preferredSeatIndex !== undefined) {
-      const candidate = room.seats[preferredSeatIndex];
-      if (!candidate) throw new Error('Seat index out of range (0-9)');
+      const candidate = room.seats[Number(preferredSeatIndex)];
+      if (!candidate) throw new Error('Seat index out of range');
       if (candidate.userId !== null) throw new Error('Seat is already occupied');
       targetSeat = candidate;
     } else {

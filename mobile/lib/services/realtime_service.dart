@@ -44,11 +44,18 @@ class RealtimeService {
     AccessUpdateCallback? onAccessUpdated,
     RemoteScreenCallback? onRemoteScreenChanged,
     MapEventCallback? onViewerJoined,
+    MapEventCallback? onViewerLeft,
+    MapEventCallback? onVisitorsUpdated,
+    MapEventCallback? onRolesUpdated,
+    MapEventCallback? onRoomSettingsUpdated,
+    MapEventCallback? onSeatCountUpdated,
     MapEventCallback? onLikeHeartBurst,
     MapEventCallback? onSeatEmojiBurst,
+    VoidCallback? onReconnect,
   }) async {
     disconnect();
 
+    final connectCompleter = Completer<void>();
     _socket = io.io(
       socketOrigin,
       io.OptionBuilder()
@@ -57,6 +64,18 @@ class RealtimeService {
           .enableReconnection()
           .build(),
     );
+
+    _socket!.on('connect', (_) {
+      if (!connectCompleter.isCompleted) {
+        connectCompleter.complete();
+      } else if (onReconnect != null) {
+        onReconnect();
+      }
+    });
+
+    _socket!.on('connect_error', (_) {
+      if (!connectCompleter.isCompleted) connectCompleter.complete();
+    });
 
     _socket!.on('media:sync', (data) {
       if (data is Map) {
@@ -127,9 +146,41 @@ class RealtimeService {
 
     _socket!.on('room:viewer_left', (data) {
       if (data is Map && data['userId'] != null) {
-        final peerId = data['userId'].toString();
+        final map = Map<String, dynamic>.from(data);
+        final peerId = map['userId'].toString();
         _roomPeers.remove(peerId);
         _peers.remove(peerId)?.close();
+        if (onViewerLeft != null) onViewerLeft(map);
+      }
+    });
+
+    _socket!.on('room:visitors_updated', (data) {
+      if (data is Map && onVisitorsUpdated != null) {
+        onVisitorsUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:roles_updated', (data) {
+      if (data is Map && onRolesUpdated != null) {
+        onRolesUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:admins_updated', (data) {
+      if (data is Map && onRolesUpdated != null) {
+        onRolesUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:settings_updated', (data) {
+      if (data is Map && onRoomSettingsUpdated != null) {
+        onRoomSettingsUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:seat_count_updated', (data) {
+      if (data is Map && onSeatCountUpdated != null) {
+        onSeatCountUpdated(Map<String, dynamic>.from(data));
       }
     });
 
@@ -159,6 +210,7 @@ class RealtimeService {
     });
 
     _socket!.connect();
+    await connectCompleter.future.timeout(const Duration(seconds: 6), onTimeout: () {});
   }
 
   Future<void> measureClockOffset() async {
@@ -189,31 +241,92 @@ class RealtimeService {
   }
 
   Future<Map<String, dynamic>?> emitWithAck(String event, Map<String, dynamic> payload) async {
-    if (!isConnected) return null;
+    if (!isConnected) {
+      for (var i = 0; i < 15 && !isConnected; i++) {
+        await Future.delayed(const Duration(milliseconds: 200));
+      }
+      if (!isConnected) return null;
+    }
     final completer = Completer<Map<String, dynamic>?>();
     _socket!.emitWithAck(event, payload, ack: (resp) {
       if (!completer.isCompleted) {
         completer.complete(resp is Map ? Map<String, dynamic>.from(resp) : null);
       }
     });
-    return completer.future.timeout(const Duration(seconds: 4), onTimeout: () => null);
+    return completer.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
   }
 
   // --- WebRTC P2P HD Voice (Audio-Only, completely isolated from Movie VideoPlayer) ---
-  Future<void> initLocalVoiceTrack() async {
+  Future<void> initLocalVoiceTrack({bool speakerOn = true}) async {
     if (_localVoiceStream != null) return;
     try {
       _localVoiceStream = await navigator.mediaDevices.getUserMedia({
         'audio': {
+          'sampleRate': 48000,
+          'channelCount': 1,
           'echoCancellation': true,
           'noiseSuppression': true,
           'autoGainControl': true,
         },
         'video': false,
       });
+      await Helper.setSpeakerphoneOn(speakerOn);
       setMicMuted(_micMuted);
     } catch (e) {
       debugPrint('WebRTC mic init fallback: $e');
+    }
+  }
+
+  Future<void> releaseMicHardware() async {
+    _micMuted = true;
+    for (final pc in _peers.values) {
+      try {
+        final senders = await pc.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind == 'audio') {
+            await sender.replaceTrack(null);
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      for (final track in _localVoiceStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+        await track.stop();
+      }
+      await _localVoiceStream?.dispose();
+    } catch (_) {}
+    _localVoiceStream = null;
+  }
+
+  Future<void> resumeMicHardware(String roomId, {bool speakerOn = true}) async {
+    _micMuted = false;
+    await initLocalVoiceTrack(speakerOn: speakerOn);
+    final tracks = _localVoiceStream?.getAudioTracks() ?? <MediaStreamTrack>[];
+    if (tracks.isEmpty) return;
+    final audioTrack = tracks.first;
+    audioTrack.enabled = true;
+    for (final entry in _peers.entries) {
+      try {
+        final senders = await entry.value.getSenders();
+        bool replaced = false;
+        for (final s in senders) {
+          if (s.track?.kind == 'audio' || s.track == null) {
+            await s.replaceTrack(audioTrack);
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) {
+          await entry.value.addTrack(audioTrack, _localVoiceStream!);
+          final offer = await entry.value.createOffer({'offerToReceiveAudio': true});
+          await entry.value.setLocalDescription(offer);
+          _socket?.emit('webrtc:offer', {
+            'targetUserId': entry.key,
+            'roomId': roomId,
+            'sdp': offer.toMap(),
+          });
+        }
+      } catch (_) {}
     }
   }
 
@@ -226,12 +339,16 @@ class RealtimeService {
   }
 
   Future<void> syncSeatVoicePeers(String myUserId, String roomId, List<dynamic> seatedUserIds) async {
-    if (_localVoiceStream == null) return;
-    for (final rawId in seatedUserIds) {
-      final peerId = rawId.toString();
-      if (peerId.isEmpty || peerId == myUserId || _peers.containsKey(peerId)) continue;
-      if (myUserId.compareTo(peerId) < 0) {
-        await callPeer(peerId, roomId);
+    final activeIds = seatedUserIds.map((e) => e.toString()).where((id) => id.isNotEmpty).toSet();
+    final staleIds = _peers.keys.where((k) => !activeIds.contains(k)).toList();
+    for (final stale in staleIds) {
+      await _peers.remove(stale)?.close();
+    }
+    for (final peerId in activeIds) {
+      if (peerId == myUserId || _peers.containsKey(peerId)) continue;
+      // Deterministic caller/callee tie-breaker so offers never collide; audience listeners can also receive audio
+      if (myUserId.compareTo(peerId) < 0 || !activeIds.contains(myUserId)) {
+        await callPeer(peerId, roomId, callerIsSeated: activeIds.contains(myUserId));
       }
     }
   }
@@ -241,10 +358,13 @@ class RealtimeService {
     final pc = await createPeerConnection({
       'iceServers': [
         {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
+        {'urls': 'stun:stun2.l.google.com:19302'},
+        {'urls': 'stun:stun.cloudflare.com:3478'},
       ]
     });
 
-    if (_localVoiceStream != null) {
+    if (_localVoiceStream != null && !_micMuted) {
       for (final track in _localVoiceStream!.getAudioTracks()) {
         await pc.addTrack(track, _localVoiceStream!);
       }
@@ -257,6 +377,9 @@ class RealtimeService {
           _remoteRendererInitialized = true;
         }
         remoteScreenRenderer.srcObject = event.streams.first;
+      } else if (event.track.kind == 'audio') {
+        event.track.enabled = true;
+        await Helper.setSpeakerphoneOn(true);
       }
     };
 
@@ -272,10 +395,15 @@ class RealtimeService {
     return pc;
   }
 
-  Future<void> callPeer(String remoteUserId, String roomId) async {
-    await initLocalVoiceTrack();
+  Future<void> callPeer(String remoteUserId, String roomId, {bool callerIsSeated = true}) async {
+    if (callerIsSeated && !_micMuted) {
+      await initLocalVoiceTrack();
+    }
     final pc = await _getOrCreatePeer(remoteUserId, roomId);
-    final offer = await pc.createOffer();
+    final offer = await pc.createOffer({
+      'mandatory': {'OfferToReceiveAudio': true, 'OfferToReceiveVideo': false},
+      'optional': [],
+    });
     await pc.setLocalDescription(offer);
     _socket?.emit('webrtc:offer', {
       'targetUserId': remoteUserId,
@@ -290,12 +418,22 @@ class RealtimeService {
     final sdpMap = data['sdp'] as Map?;
     if (fromUser == null || sdpMap == null) return;
 
-    await initLocalVoiceTrack();
     final pc = await _getOrCreatePeer(fromUser, roomId);
+    if (_localVoiceStream != null && !_micMuted) {
+      final existingSenders = await pc.getSenders();
+      if (!existingSenders.any((s) => s.track?.kind == 'audio')) {
+        for (final track in _localVoiceStream!.getAudioTracks()) {
+          await pc.addTrack(track, _localVoiceStream!);
+        }
+      }
+    }
     await pc.setRemoteDescription(
       RTCSessionDescription(sdpMap['sdp']?.toString(), sdpMap['type']?.toString()),
     );
-    final answer = await pc.createAnswer();
+    final answer = await pc.createAnswer({
+      'mandatory': {'OfferToReceiveAudio': true, 'OfferToReceiveVideo': false},
+      'optional': [],
+    });
     await pc.setLocalDescription(answer);
     _socket?.emit('webrtc:answer', {
       'targetUserId': fromUser,

@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.19');
+    assert.equal(updJson.latestVersionName, '1.0.20');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.19'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.20'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -558,6 +558,65 @@ test('Pro Gifting supports multipliers, Send-to-All-on-Mic, Top Contributors lea
     assert.equal(l7.reels.length, 3);
   } finally {
     s1.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Multi-user room visibility, seat move, Host SuperAdmin roles, DM live event & friend online notifications work', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const sHost = Client(baseUrl);
+  const sGuest = Client(baseUrl);
+  try {
+    const host = services.authService.loginOAuth('gmail', { token: 'tk_h1', email: 'host1@test.com', displayName: 'HostOne' }).user;
+    const guest = services.authService.loginOAuth('gmail', { token: 'tk_g1', email: 'guest1@test.com', displayName: 'GuestOne' }).user;
+    services.authService.followUser(host.id, guest.id);
+    services.authService.followUser(guest.id, host.id);
+
+    const room = services.roomManager.ensureUserPersonalRoom(host, { title: 'Friends Party' });
+
+    await new Promise((res) => sHost.on('connect', res));
+    await new Promise((res) => sGuest.on('connect', res));
+
+    await new Promise((res) => sHost.emit('user:online', { userId: host.id }, res));
+    const friendAlertPromise = new Promise((resolve) => sHost.once('friend:online_notice', resolve));
+    await new Promise((res) => sGuest.emit('user:online', { userId: guest.id }, res));
+    const friendAlert = await friendAlertPromise;
+    assert.equal(friendAlert.userId, guest.id);
+    assert.equal(friendAlert.event, 'online');
+
+    await new Promise((res) => sHost.emit('room:join', { roomId: room.id, userId: host.id }, res));
+    const joinG = await new Promise((res) => sGuest.emit('room:join', { roomId: room.id, userId: guest.id }, res));
+    assert.equal(joinG.room.viewerCount, 2);
+
+    // Guest takes Seat 2 then moves to Seat 4 cleanly
+    const seat2 = await new Promise((res) => sGuest.emit('seat:take', { roomId: room.id, userId: guest.id, seatIndex: 2 }, res));
+    assert.equal(seat2.ok, true);
+    assert.equal(seat2.seat.seatIndex, 2);
+    const seat4 = await new Promise((res) => sGuest.emit('seat:take', { roomId: room.id, userId: guest.id, seatIndex: 4 }, res));
+    assert.equal(seat4.ok, true);
+    assert.equal(seat4.seat.seatIndex, 4);
+    assert.equal(seat4.seats[2].userId, null);
+
+    // Host promotes Guest to Super Admin and emits role update
+    const roleEventPromise = new Promise((resolve) => sGuest.once('room:roles_updated', resolve));
+    const roleAck = await new Promise((res) =>
+      sHost.emit('room:assign_role', { roomId: room.id, ownerId: host.id, targetUserId: guest.id, role: 'super_admin' }, res)
+    );
+    assert.equal(roleAck.ok, true);
+    const roleEvt = await roleEventPromise;
+    assert.equal(roleEvt.superAdmins.includes(guest.id), true);
+
+    // Mutual friend sends live DM and guest receives dm:received + persists in inbox
+    const dmPromise = new Promise((resolve) => sGuest.once('dm:received', resolve));
+    const dmAck = await new Promise((res) =>
+      sHost.emit('dm:send', { fromUserId: host.id, toUserId: guest.id, text: 'Hello dost!' }, res)
+    );
+    assert.equal(dmAck.ok, true);
+    const dmEvt = await dmPromise;
+    assert.equal(dmEvt.text, 'Hello dost!');
+  } finally {
+    sHost.disconnect();
+    sGuest.disconnect();
     await new Promise((res) => server.close(res));
   }
 });

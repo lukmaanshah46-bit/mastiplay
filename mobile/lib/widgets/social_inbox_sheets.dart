@@ -235,15 +235,17 @@ void showDirectChatSheet(
   final partnerName = partner['displayName']?.toString() ?? 'User';
   final msgCtrl = TextEditingController();
   bool loaded = false;
+  int lastSeenTick = -1;
   bool isFriend = partner['isFriend'] == true;
   int? remaining = isFriend ? null : 3;
   List<Map<String, dynamic>> messages = [];
   bool recordingAudio = false;
   bool sending = false;
+  DateTime lastPoll = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> reloadThread(StateSetter setSheetState) async {
     final data = await app.fetchDirectThread(partnerId);
-    if (data != null) {
+    if (data != null && context.mounted) {
       setSheetState(() {
         isFriend = data['isFriend'] == true;
         remaining = data['remaining'] as int?;
@@ -257,8 +259,11 @@ void showDirectChatSheet(
     isScrollControlled: true,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheetState) {
-        if (!loaded) {
+        final tick = ctx.watch<AppState>().inboxUpdateTick;
+        if (!loaded || tick != lastSeenTick || DateTime.now().difference(lastPoll).inSeconds >= 4) {
           loaded = true;
+          lastSeenTick = tick;
+          lastPoll = DateTime.now();
           reloadThread(setSheetState);
         }
         final limitBlocked = !isFriend && (remaining ?? 3) <= 0;
