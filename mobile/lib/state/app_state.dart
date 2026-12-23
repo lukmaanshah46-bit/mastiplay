@@ -655,26 +655,43 @@ class AppState extends ChangeNotifier {
     if (avatarUrl != null && !isSafeContentText(avatarUrl)) {
       return 'Blocked by MastiPlay DP Filter: Explicit avatar URL is not allowed.';
     }
+    var resolvedAvatarUrl = avatarUrl ?? user!.avatarUrl;
     if (localAvatarPath != null && localAvatarPath.isNotEmpty) {
-      final safety = await native.checkImageSafety(localAvatarPath);
+      final safety = await native.encodeSafeImageBase64(localAvatarPath);
       if (safety['safe'] == false) {
         return safety['reason']?.toString() ?? 'Blocked by MastiPlay DP Filter: Inappropriate photo detected.';
       }
       skinRatio = (safety['skinRatio'] as num?)?.toDouble() ?? skinRatio;
+      final b64 = safety['base64']?.toString() ?? '';
+      final mime = safety['mime']?.toString() ?? 'image/jpeg';
+      if (b64.isNotEmpty) {
+        resolvedAvatarUrl = 'data:$mime;base64,$b64';
+      }
     }
     user = MastiUser(
       id: user!.id,
       mastiId: user!.mastiId,
+      role: user!.role,
+      sellerBadgeId: user!.sellerBadgeId,
+      sellerCoins: user!.sellerCoins,
       displayName: (displayName != null && displayName.trim().isNotEmpty) ? displayName.trim() : user!.displayName,
       provider: user!.provider,
       email: user!.email,
       phone: user!.phone,
-      avatarUrl: avatarUrl ?? user!.avatarUrl,
+      avatarUrl: resolvedAvatarUrl,
       localAvatarPath: localAvatarPath ?? user!.localAvatarPath,
       dob: dob ?? user!.dob,
       gender: gender ?? user!.gender,
       coins: user!.coins,
       earnedCoins: user!.earnedCoins,
+      rechargePoints: user!.rechargePoints,
+      rechargeLevel: user!.rechargeLevel,
+      sendingPoints: user!.sendingPoints,
+      sendingLevel: user!.sendingLevel,
+      cpPartnerId: user!.cpPartnerId,
+      cpPartnerName: user!.cpPartnerName,
+      cpPoints: user!.cpPoints,
+      cpLevel: user!.cpLevel,
       activeThemeId: user!.activeThemeId,
       unlockedThemes: user!.unlockedThemes,
       activeFrameId: activeFrameId ?? user!.activeFrameId,
@@ -697,16 +714,27 @@ class AppState extends ChangeNotifier {
         user = MastiUser(
           id: serverUser.id,
           mastiId: serverUser.mastiId,
+          role: serverUser.role,
+          sellerBadgeId: serverUser.sellerBadgeId,
+          sellerCoins: serverUser.sellerCoins,
           displayName: serverUser.displayName,
           provider: serverUser.provider,
           email: serverUser.email,
           phone: serverUser.phone,
-          avatarUrl: serverUser.avatarUrl,
+          avatarUrl: serverUser.avatarUrl.isNotEmpty ? serverUser.avatarUrl : resolvedAvatarUrl,
           localAvatarPath: localAvatarPath ?? user!.localAvatarPath,
           dob: serverUser.dob,
           gender: serverUser.gender,
           coins: serverUser.coins,
           earnedCoins: serverUser.earnedCoins,
+          rechargePoints: serverUser.rechargePoints,
+          rechargeLevel: serverUser.rechargeLevel,
+          sendingPoints: serverUser.sendingPoints,
+          sendingLevel: serverUser.sendingLevel,
+          cpPartnerId: serverUser.cpPartnerId,
+          cpPartnerName: serverUser.cpPartnerName,
+          cpPoints: serverUser.cpPoints,
+          cpLevel: serverUser.cpLevel,
           activeThemeId: serverUser.activeThemeId,
           unlockedThemes: serverUser.unlockedThemes,
           activeFrameId: serverUser.activeFrameId,
@@ -1079,7 +1107,35 @@ class AppState extends ChangeNotifier {
       });
       if (res['user'] is Map) {
         final synced = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
-        user = synced;
+        user = MastiUser(
+          id: synced.id,
+          mastiId: synced.mastiId,
+          role: synced.role,
+          sellerBadgeId: synced.sellerBadgeId,
+          sellerCoins: synced.sellerCoins,
+          displayName: synced.displayName,
+          provider: synced.provider,
+          email: synced.email,
+          phone: synced.phone,
+          avatarUrl: synced.avatarUrl.isNotEmpty ? synced.avatarUrl : currentUser.avatarUrl,
+          localAvatarPath: currentUser.localAvatarPath,
+          dob: synced.dob.isNotEmpty ? synced.dob : currentUser.dob,
+          gender: synced.gender.isNotEmpty ? synced.gender : currentUser.gender,
+          coins: synced.coins,
+          earnedCoins: synced.earnedCoins,
+          rechargePoints: synced.rechargePoints,
+          rechargeLevel: synced.rechargeLevel,
+          sendingPoints: synced.sendingPoints,
+          sendingLevel: synced.sendingLevel,
+          cpPartnerId: synced.cpPartnerId,
+          cpPartnerName: synced.cpPartnerName,
+          cpPoints: synced.cpPoints,
+          cpLevel: synced.cpLevel,
+          activeThemeId: synced.activeThemeId,
+          unlockedThemes: synced.unlockedThemes,
+          activeFrameId: synced.activeFrameId,
+          frameLevels: synced.frameLevels,
+        );
         await _saveSession();
       }
       if (res['personalRoom'] is Map) {
@@ -1089,6 +1145,39 @@ class AppState extends ChangeNotifier {
       backendOnline = true;
       notifyListeners();
     } catch (_) {}
+  }
+
+  void updateLocalRoomSummaryCache(
+    String roomId, {
+    String? title,
+    String? coverUrl,
+    String? roomThemeId,
+    String? customBgUrl,
+    bool? superAdminSeatEnabled,
+  }) {
+    rooms = rooms.map((r) {
+      if (r.id != roomId) return r;
+      return RoomSummary(
+        id: r.id,
+        title: title ?? r.title,
+        category: r.category,
+        ownerId: r.ownerId,
+        ownerMastiId: r.ownerMastiId,
+        ownerName: r.ownerName,
+        coverUrl: coverUrl ?? r.coverUrl,
+        roomThemeId: roomThemeId ?? r.roomThemeId,
+        customBgUrl: customBgUrl ?? r.customBgUrl,
+        superAdminSeatEnabled: superAdminSeatEnabled ?? r.superAdminSeatEnabled,
+        occupiedSeats: r.occupiedSeats,
+        maxSeats: r.maxSeats,
+        viewerCount: r.viewerCount,
+        isLocked: r.isLocked,
+        isPlaying: r.isPlaying,
+        maxQuality: r.maxQuality,
+        minQuality: r.minQuality,
+      );
+    }).toList();
+    notifyListeners();
   }
 
   Future<RoomSummary> getOrCreateMyRoom() async {

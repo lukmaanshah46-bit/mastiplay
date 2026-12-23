@@ -636,9 +636,17 @@ class MainActivity : FlutterActivity() {
             if (!isSafe) {
                 outMap["reason"] = "Blocked by MastiPlay DP/Photo Filter: Explicit or inappropriate image detected."
             } else if (includeBase64) {
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
-                outMap["base64"] = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                val isGif = lowerName.endsWith(".gif")
+                if (isGif && file.length() <= 5L * 1024L * 1024L) {
+                    val rawBytes = file.readBytes()
+                    outMap["mime"] = "image/gif"
+                    outMap["base64"] = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                } else {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                    outMap["mime"] = "image/jpeg"
+                    outMap["base64"] = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                }
             }
             probe.recycle()
             bmp.recycle()
@@ -684,7 +692,9 @@ class MainActivity : FlutterActivity() {
         } else if (requestCode == REQ_PICK_IMAGE && mode == "image") {
             try {
                 val bgDir = File(cacheDir, "bg").apply { mkdirs() }
-                val dest = File(bgDir, "room_bg_${System.currentTimeMillis()}.jpg")
+                val mime = (contentResolver.getType(uri) ?: "").lowercase()
+                val ext = if (mime.contains("gif") || uri.toString().lowercase().contains(".gif")) "gif" else "jpg"
+                val dest = File(bgDir, "room_bg_${System.currentTimeMillis()}.$ext")
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output -> input.copyTo(output) }
                 }
@@ -704,7 +714,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onPause() {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (::audioEngine.isInitialized) {
             audioEngine.stopDspLoopback()
         }

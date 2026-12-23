@@ -1,4 +1,36 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+
+ImageProvider? safeAvatarProvider(String? url, {String? localPath}) {
+  final lp = (localPath ?? '').trim();
+  if (lp.isNotEmpty) {
+    try {
+      final f = File(lp);
+      if (f.existsSync()) return FileImage(f);
+    } catch (_) {}
+  }
+  final raw = (url ?? '').trim();
+  if (raw.isEmpty) return null;
+  if (raw.startsWith('data:image/') && raw.contains(';base64,')) {
+    try {
+      final b64 = raw.split(';base64,').last;
+      return MemoryImage(base64Decode(b64));
+    } catch (_) {
+      return null;
+    }
+  }
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return NetworkImage(raw);
+  }
+  if (raw.startsWith('/')) {
+    try {
+      final f = File(raw);
+      if (f.existsSync()) return FileImage(f);
+    } catch (_) {}
+  }
+  return null;
+}
 
 Color parseColorHex(String? hex, Color fallback) {
   if (hex == null || hex.isEmpty) return fallback;
@@ -266,6 +298,9 @@ class RoomSummary {
   final String ownerMastiId;
   final String ownerName;
   final String coverUrl;
+  final String roomThemeId;
+  final String customBgUrl;
+  final bool superAdminSeatEnabled;
   final int occupiedSeats;
   final int maxSeats;
   final int viewerCount;
@@ -282,6 +317,9 @@ class RoomSummary {
     this.ownerMastiId = 'MP-100000',
     required this.ownerName,
     required this.coverUrl,
+    this.roomThemeId = '',
+    this.customBgUrl = '',
+    this.superAdminSeatEnabled = true,
     required this.occupiedSeats,
     required this.maxSeats,
     required this.viewerCount,
@@ -299,8 +337,11 @@ class RoomSummary {
         ownerMastiId: json['ownerMastiId']?.toString() ?? 'MP-100000',
         ownerName: json['ownerName']?.toString() ?? 'Host',
         coverUrl: json['coverUrl']?.toString() ?? '',
+        roomThemeId: json['roomThemeId']?.toString() ?? '',
+        customBgUrl: json['customBgUrl']?.toString() ?? '',
+        superAdminSeatEnabled: json['superAdminSeatEnabled'] != false,
         occupiedSeats: (json['occupiedSeats'] as num?)?.toInt() ?? 1,
-        maxSeats: (json['maxSeats'] as num?)?.toInt() ?? 10,
+        maxSeats: (json['maxSeats'] as num?)?.toInt() ?? 22,
         viewerCount: (json['viewerCount'] as num?)?.toInt() ?? 1,
         isLocked: json['isLocked'] == true,
         isPlaying: json['isPlaying'] == true,

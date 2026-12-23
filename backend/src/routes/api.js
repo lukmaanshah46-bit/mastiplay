@@ -206,7 +206,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.20',
+      serverVersion: '1.0.21',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -784,7 +784,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9022 : isArm32 ? 6022 : 7022;
+    let latestVersionCode = isX86 ? 9023 : isArm32 ? 6023 : 7023;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -805,7 +805,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7022;
+        latestVersionCode = 7023;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -815,17 +815,16 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Royal Host Throne & Top 3 Gifters Leaderboard Podium + Live Gift Marquee Ticker',
-      'VIP Entry Animation Queue (Royal Supercar, Imperial Dragon, Phoenix Wings & 2027 Chariot) + Animated Speaking Mic Wave Rings',
-      'Pro Categorized Gift Pack (Popular, Lucky 50x, Couple CP, Luxury Cars/Planes/Yacht/Galaxy) with Multipliers (x1-x520) & Send-to-All-on-Mic',
-      'Full Hello Yo Mic Seat Emojis + Randomizer Dice/RPS + 3D Stage Animations + Tap-to-Like Floating Hearts',
-      'All-Android Compatibility & Clean Vivo V50 Glass UI'
+      'Screen Keep-Awake on Foreground + Background Voice Call Mic on Screen Lock',
+      'Top Row Owner + Optional Super Admin VIP Seat (ON/OFF) + Numbered 1-10 Guest Seats',
+      'Clean Ringless New Year Glowing Icons + 5-Button Bottom Bar with Four-Dots Toolbox & Power Music Disc',
+      'Adaptive 4-Edge Rainbow Music Ring + Looping Custom GIF Room Themes + Frosted Bubble Chat + Fixed DP Sync'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.20',
+      latestVersionName: '1.0.21',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -835,7 +834,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.20`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.21`
     });
   });
 
@@ -869,7 +868,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.20.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.21.apk`);
   });
 
   router.get('/apks', (req, res) => {

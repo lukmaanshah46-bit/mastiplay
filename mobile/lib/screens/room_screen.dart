@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -18,7 +17,8 @@ import '../widgets/social_inbox_sheets.dart';
 class RoomScreen extends StatefulWidget {
   final RoomSummary roomSummary;
   final String roomPin;
-  const RoomScreen({super.key, required this.roomSummary, this.roomPin = ''});
+  final String? initialSheet;
+  const RoomScreen({super.key, required this.roomSummary, this.roomPin = '', this.initialSheet});
 
   @override
   State<RoomScreen> createState() => _RoomScreenState();
@@ -38,9 +38,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   late final AnimationController _micWaveCtrl;
   late final AnimationController _liveEmojiCtrl;
   late final AnimationController _audioDiscCtrl;
+  late final AnimationController _edgeSpectrumCtrl;
 
-  Offset _discPos = const Offset(14, 240);
-  bool _discExpanded = true;
+  double _discTop = 230.0;
+  bool _discExpanded = false;
+  Timer? _discCollapseTimer;
   List<Map<String, dynamic>> _audioPlaylist = [];
   int _audioTrackIndex = 0;
 
@@ -54,6 +56,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   late String _roomTitle;
   String _roomDpUrl = '';
   String? _customBgImagePath;
+  String _syncedRoomCustomBgUrl = '';
+  String _syncedRoomThemeId = '';
+  bool _superAdminSeatEnabled = true;
   bool _videoModeEnabled = false;
   bool _youtubeMode = false;
   String _youtubeWebUrl = 'https://m.youtube.com';
@@ -123,7 +128,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   final Set<String> _normalAdmins = {};
   final Set<String> _blockedUsers = {};
 
-  List<SeatInfo> _seats = List.generate(20, (i) => SeatInfo(seatIndex: i));
+  List<SeatInfo> _seats = List.generate(22, (i) => SeatInfo(seatIndex: i));
   final List<Map<String, dynamic>> _chat = [];
   final Set<String> _seenClientMsgIds = {};
   List<Map<String, dynamic>> _visitors = [];
@@ -205,17 +210,27 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     _roomTitle = widget.roomSummary.title;
     _roomDpUrl = widget.roomSummary.coverUrl;
+    _syncedRoomCustomBgUrl = widget.roomSummary.customBgUrl;
+    _syncedRoomThemeId = widget.roomSummary.roomThemeId;
+    _superAdminSeatEnabled = widget.roomSummary.superAdminSeatEnabled;
     _roomLocked = widget.roomSummary.isLocked;
     _entryCarCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
     _micWaveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 550))..repeat(reverse: true);
     _liveEmojiCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
     _giftAnimCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
     _audioDiscCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 4));
+    _edgeSpectrumCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 3))..repeat();
     if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) {
       _audioDiscCtrl.repeat();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _initRoom();
+      if (!mounted) return;
+      _initRoom();
+      if (widget.initialSheet == 'movies') {
+        _openOnlineMoviesSheet(_app);
+      } else if (widget.initialSheet == 'livetv') {
+        _openLiveTvModeSheet(_app);
+      }
     });
   }
 
@@ -280,6 +295,19 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       if (mounted) {
         setState(() {
           _roomTitle = roomMap['title']?.toString() ?? _roomTitle;
+          if (roomMap['coverUrl'] != null && roomMap['coverUrl'].toString().isNotEmpty) {
+            _roomDpUrl = roomMap['coverUrl'].toString();
+          }
+          if (roomMap['customBgUrl'] != null) {
+            _syncedRoomCustomBgUrl = roomMap['customBgUrl'].toString();
+            if (_syncedRoomCustomBgUrl.isNotEmpty) _customBgImagePath = null;
+          }
+          if (roomMap['roomThemeId'] != null) {
+            _syncedRoomThemeId = roomMap['roomThemeId'].toString();
+          }
+          if (roomMap['superAdminSeatEnabled'] is bool) {
+            _superAdminSeatEnabled = roomMap['superAdminSeatEnabled'] == true;
+          }
           _activeSeatCount = (roomMap['activeSeatCount'] as num?)?.toInt() ?? _activeSeatCount;
           _liveViewerCount = (roomMap['viewerCount'] as num?)?.toInt() ?? _liveViewerCount;
           _stageStyle = roomMap['stageStyle']?.toString() ?? _stageStyle;
@@ -308,7 +336,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             final parsed = (roomMap['seats'] as List)
                 .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList();
-            while (parsed.length < 20) {
+            while (parsed.length < 22) {
               parsed.add(SeatInfo(seatIndex: parsed.length));
             }
             _seats = parsed;
@@ -367,7 +395,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         if (!mounted) return;
         setState(() {
           final parsed = seatsJson.map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-          while (parsed.length < 20) {
+          while (parsed.length < 22) {
             parsed.add(SeatInfo(seatIndex: parsed.length));
           }
           _seats = parsed;
@@ -496,12 +524,30 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         setState(() {
           if (settings['title'] != null) _roomTitle = settings['title'].toString();
           if (settings['coverUrl'] != null) _roomDpUrl = settings['coverUrl'].toString();
+          if (settings['customBgUrl'] != null) {
+            _syncedRoomCustomBgUrl = settings['customBgUrl'].toString();
+            if (_syncedRoomCustomBgUrl.isNotEmpty) _customBgImagePath = null;
+          }
+          if (settings['roomThemeId'] != null) {
+            _syncedRoomThemeId = settings['roomThemeId'].toString();
+          }
+          if (settings['superAdminSeatEnabled'] is bool) {
+            _superAdminSeatEnabled = settings['superAdminSeatEnabled'] == true;
+          }
           if (settings['activeSeatCount'] != null) {
             _activeSeatCount = (settings['activeSeatCount'] as num).toInt();
           }
           if (settings['stageStyle'] != null) _stageStyle = settings['stageStyle'].toString();
           if (settings['isLocked'] is bool) _roomLocked = settings['isLocked'] == true;
         });
+        _app.updateLocalRoomSummaryCache(
+          widget.roomSummary.id,
+          title: _roomTitle,
+          coverUrl: _roomDpUrl,
+          roomThemeId: _syncedRoomThemeId,
+          customBgUrl: _syncedRoomCustomBgUrl,
+          superAdminSeatEnabled: _superAdminSeatEnabled,
+        );
       },
       onSeatCountUpdated: (data) {
         if (!mounted) return;
@@ -866,6 +912,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
     setState(() {
       _audioPlayerMode = true;
+      _discExpanded = true;
       _videoModeEnabled = false;
       _youtubeMode = false;
       _isScreenSharing = false;
@@ -873,6 +920,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       _audioTrackArtist = track['artist']?.toString() ?? 'Artist';
       _audioTrackArtUrl = track['artworkUrl']?.toString() ?? '';
     });
+    _scheduleDiscCollapse();
     await app.recordPlayedSong(track);
     await _switchMovieSource(playable, audioOnly: true);
     if (streamUrl.startsWith('http')) {
@@ -1065,12 +1113,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _previewTimer?.cancel();
     _micLevelTimer?.cancel();
     _comboResetTimer?.cancel();
+    _discCollapseTimer?.cancel();
     _micLevelNotifier.dispose();
     _entryCarCtrl.dispose();
     _micWaveCtrl.dispose();
     _liveEmojiCtrl.dispose();
     _giftAnimCtrl.dispose();
     _audioDiscCtrl.dispose();
+    _edgeSpectrumCtrl.dispose();
     _chatCtrl.dispose();
     _chatFocus.dispose();
     _chatScrollCtrl.dispose();
@@ -1209,26 +1259,38 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   icon: const Icon(Icons.tune_rounded, size: 18, color: Colors.amber),
                   onPressed: () => _openRoomSettingsSheet(app),
                 ),
-                Container(
-                  margin: const EdgeInsets.only(right: 6, left: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-                  ),
-                  child: PopupMenuButton<String>(
+                _transparentTopAction(
+                  tooltip: 'Room Power Menu (Music, Minimize, Exit)',
+                  icon: PopupMenuButton<String>(
                     padding: EdgeInsets.zero,
-                    tooltip: 'Minimize or Exit Room',
-                    icon: const Icon(Icons.power_settings_new_rounded, color: Colors.redAccent, size: 18),
+                    tooltip: 'Music Player, Minimize or Exit Room',
+                    icon: const Icon(
+                      Icons.power_settings_new_rounded,
+                      color: Colors.redAccent,
+                      size: 20,
+                      shadows: [Shadow(color: Colors.redAccent, blurRadius: 10)],
+                    ),
                     onSelected: (choice) {
-                      if (choice == 'minimize') {
+                      if (choice == 'music') {
+                        _openOnlineMusicSearchSheet(app);
+                      } else if (choice == 'minimize') {
                         _minimizeRoom();
                       } else if (choice == 'exit') {
                         _exitRoom();
                       }
                     },
-                    itemBuilder: (_) => const [
+                    itemBuilder: (_) => [
                       PopupMenuItem(
+                        value: 'music',
+                        child: Row(
+                          children: [
+                            Icon(Icons.album_rounded, color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent),
+                            const SizedBox(width: 8),
+                            const Text('Masti Music Player'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem(
                         value: 'minimize',
                         child: Row(
                           children: [
@@ -1238,7 +1300,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           ],
                         ),
                       ),
-                      PopupMenuItem(
+                      const PopupMenuItem(
                         value: 'exit',
                         child: Row(
                           children: [
@@ -1250,6 +1312,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       ),
                     ],
                   ),
+                  onPressed: () {},
                 ),
               ],
             ),
@@ -1262,30 +1325,42 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
-          image: _customBgImagePath != null
-              ? DecorationImage(
-                  image: FileImage(File(_customBgImagePath!)),
-                  fit: BoxFit.cover,
-                  colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.36), BlendMode.darken),
-                )
-              : (theme.wallpaperUrl.isNotEmpty
-                  ? DecorationImage(
-                      image: NetworkImage(theme.wallpaperUrl),
-                      fit: BoxFit.cover,
-                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.34), BlendMode.darken),
-                    )
-                  : (_useRoomDpAsWallpaper && _roomCoverProvider(_roomDpUrl) != null
-                      ? DecorationImage(
-                          image: _roomCoverProvider(_roomDpUrl)!,
-                          fit: BoxFit.cover,
-                          colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.45), BlendMode.darken),
-                        )
-                      : null)),
         ),
         child: Stack(
             children: [
+              // Synced Looping Custom GIF / Photo Theme / Room Theme Wallpaper (visible to all visitors)
+              Builder(
+                builder: (_) {
+                  final effectiveTheme = _syncedRoomThemeId.isNotEmpty
+                      ? app.themes.firstWhere((t) => t.id == _syncedRoomThemeId, orElse: () => theme)
+                      : theme;
+                  ImageProvider? bgProv;
+                  if (_syncedRoomCustomBgUrl.isNotEmpty) {
+                    bgProv = safeAvatarProvider(_syncedRoomCustomBgUrl, localPath: _customBgImagePath);
+                  } else if (_customBgImagePath != null) {
+                    bgProv = safeAvatarProvider(null, localPath: _customBgImagePath);
+                  } else if (effectiveTheme.wallpaperUrl.isNotEmpty) {
+                    bgProv = safeAvatarProvider(effectiveTheme.wallpaperUrl);
+                  } else if (_useRoomDpAsWallpaper) {
+                    bgProv = _roomCoverProvider(_roomDpUrl);
+                  }
+                  if (bgProv == null) return const SizedBox.shrink();
+                  return Positioned.fill(
+                    child: IgnorePointer(
+                      child: Image(
+                        image: bgProv,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        color: Colors.black.withValues(alpha: 0.34),
+                        colorBlendMode: BlendMode.darken,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  );
+                },
+              ),
               // Royal MastiPlay Logo & Filigree Backdrop behind seats and comments
-              if (_customBgImagePath == null && !_isFullscreen)
+              if (_customBgImagePath == null && _syncedRoomCustomBgUrl.isEmpty && !_isFullscreen)
                 Positioned.fill(
                   child: IgnorePointer(
                     child: RepaintBoundary(
@@ -1294,6 +1369,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           accent: isCoupleMode || isFemaleStyle ? const Color(0xFFFF80AB) : const Color(0xFFFFD54F),
                           appName: app.appName,
                         ),
+                      ),
+                    ),
+                  ),
+                ),
+              // Adaptive 4-Edge & 4-Corner Multi-Color Neon Light Ring while Masti Music Plays
+              if (_audioPlayerMode && _videoCtrl?.value.isPlaying == true)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _edgeSpectrumCtrl,
+                      builder: (_, _) => CustomPaint(
+                        painter: _MusicEdgeSpectrumPainter(progress: _edgeSpectrumCtrl.value),
                       ),
                     ),
                   ),
@@ -1781,41 +1868,192 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
+  void _scheduleDiscCollapse() {
+    _discCollapseTimer?.cancel();
+    _discCollapseTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _discExpanded) {
+        setState(() => _discExpanded = false);
+      }
+    });
+  }
+
   Widget _buildFloatingMusicDisc(AppState app, MastiTheme theme) {
     final ctrl = _videoCtrl;
     final isPlaying = ctrl?.value.isPlaying == true;
     final size = MediaQuery.of(context).size;
 
     return Positioned(
-      left: _discPos.dx.clamp(8.0, math.max(8.0, size.width - (_discExpanded ? 275.0 : 68.0))),
-      top: _discPos.dy.clamp(12.0, math.max(12.0, size.height - 230.0)),
+      right: 6.0,
+      top: _discTop.clamp(60.0, math.max(60.0, size.height - 230.0)),
       child: GestureDetector(
-        onPanUpdate: (d) {
+        onVerticalDragUpdate: (d) {
           setState(() {
-            _discPos = Offset(
-              (_discPos.dx + d.delta.dx).clamp(8.0, math.max(8.0, size.width - (_discExpanded ? 275.0 : 68.0))),
-              (_discPos.dy + d.delta.dy).clamp(12.0, math.max(12.0, size.height - 230.0)),
-            );
+            _discTop = (_discTop + d.delta.dy).clamp(60.0, math.max(60.0, size.height - 230.0));
           });
         },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          padding: EdgeInsets.symmetric(horizontal: _discExpanded ? 8 : 3, vertical: _discExpanded ? 6 : 3),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.black.withValues(alpha: 0.86),
-                theme.primary.withValues(alpha: 0.42),
-              ],
-            ),
+            gradient: _discExpanded
+                ? LinearGradient(
+                    colors: [
+                      Colors.black.withValues(alpha: 0.88),
+                      theme.primary.withValues(alpha: 0.48),
+                    ],
+                  )
+                : null,
+            color: _discExpanded ? null : Colors.transparent,
             borderRadius: BorderRadius.circular(32),
-            border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.65), width: 1.5),
-            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 6))],
+            border: _discExpanded ? Border.all(color: Colors.amberAccent.withValues(alpha: 0.65), width: 1.4) : null,
+            boxShadow: _discExpanded
+                ? const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 6))]
+                : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_discExpanded) ...[
+                SizedBox(
+                  width: 192,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          _LiveMicBars(level: isPlaying ? 0.85 : 0.12, anim: _micWaveCtrl),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _audioTrackTitle.isNotEmpty ? _audioTrackTitle : 'Music Playing',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11.5),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              _scheduleDiscCollapse();
+                              _openOnlineMusicSearchSheet(app);
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 3),
+                              child: Icon(Icons.library_music_rounded, color: Colors.cyanAccent, size: 16),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () async {
+                              _discCollapseTimer?.cancel();
+                              await _videoCtrl?.pause();
+                              _audioDiscCtrl.stop();
+                              if (mounted) {
+                                setState(() {
+                                  _discExpanded = false;
+                                  _audioPlayerMode = false;
+                                });
+                              }
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.only(left: 2),
+                              child: Icon(Icons.close_rounded, color: Colors.redAccent, size: 16),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          InkWell(
+                            onTap: () {
+                              _scheduleDiscCollapse();
+                              _stepAudioTrack(app, -1);
+                            },
+                            child: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 20),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              _scheduleDiscCollapse();
+                              _seekAudioBy(-10000);
+                            },
+                            child: const Icon(Icons.replay_10_rounded, color: Colors.white70, size: 18),
+                          ),
+                          InkWell(
+                            onTap: () async {
+                              _scheduleDiscCollapse();
+                              if (ctrl == null) return;
+                              if (ctrl.value.isPlaying) {
+                                await ctrl.pause();
+                                _audioDiscCtrl.stop();
+                              } else {
+                                await ctrl.play();
+                                _audioDiscCtrl.repeat();
+                              }
+                              if (mounted) setState(() {});
+                            },
+                            child: Icon(
+                              isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
+                              color: Colors.amberAccent,
+                              size: 26,
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              _scheduleDiscCollapse();
+                              _seekAudioBy(10000);
+                            },
+                            child: const Icon(Icons.forward_10_rounded, color: Colors.white70, size: 18),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              _scheduleDiscCollapse();
+                              _stepAudioTrack(app, 1);
+                            },
+                            child: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+                          ),
+                        ],
+                      ),
+                      SizedBox(
+                        height: 20,
+                        child: Row(
+                          children: [
+                            const Icon(Icons.volume_down_rounded, color: Colors.white70, size: 14),
+                            Expanded(
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 2,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                                ),
+                                child: Slider(
+                                  value: _movieVolume,
+                                  min: 0.0,
+                                  max: 1.0,
+                                  onChanged: (v) async {
+                                    _scheduleDiscCollapse();
+                                    setState(() => _movieVolume = v);
+                                    await _videoCtrl?.setVolume(v);
+                                  },
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.volume_up_rounded, color: Colors.white70, size: 14),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               GestureDetector(
-                onTap: () => setState(() => _discExpanded = !_discExpanded),
+                onTap: () {
+                  setState(() => _discExpanded = !_discExpanded);
+                  if (_discExpanded) {
+                    _scheduleDiscCollapse();
+                  } else {
+                    _discCollapseTimer?.cancel();
+                  }
+                },
                 child: AnimatedBuilder(
                   animation: _micWaveCtrl,
                   builder: (_, child) {
@@ -1826,8 +2064,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         shape: BoxShape.circle,
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.amberAccent.withValues(alpha: isPlaying ? 0.55 : 0.18),
-                            blurRadius: isPlaying ? 14 * pulse : 4,
+                            color: Colors.amberAccent.withValues(alpha: isPlaying ? 0.65 : 0.2),
+                            blurRadius: isPlaying ? 14 * pulse : 5,
                             spreadRadius: isPlaying ? 2.5 : 0,
                           ),
                         ],
@@ -1856,115 +2094,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   ),
                 ),
               ),
-              if (_discExpanded) ...[
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 192,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          _LiveMicBars(level: isPlaying ? 0.85 : 0.12, anim: _micWaveCtrl),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _audioTrackTitle.isNotEmpty ? _audioTrackTitle : 'Music Playing',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11.5),
-                            ),
-                          ),
-                          InkWell(
-                            onTap: () => _openOnlineMusicSearchSheet(app),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 3),
-                              child: Icon(Icons.library_music_rounded, color: Colors.cyanAccent, size: 16),
-                            ),
-                          ),
-                          InkWell(
-                            onTap: () async {
-                              await _videoCtrl?.pause();
-                              _audioDiscCtrl.stop();
-                              if (mounted) setState(() => _audioPlayerMode = false);
-                            },
-                            child: const Padding(
-                              padding: EdgeInsets.only(left: 2),
-                              child: Icon(Icons.close_rounded, color: Colors.redAccent, size: 16),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          InkWell(
-                            onTap: () => _stepAudioTrack(app, -1),
-                            child: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 20),
-                          ),
-                          InkWell(
-                            onTap: () => _seekAudioBy(-10000),
-                            child: const Icon(Icons.replay_10_rounded, color: Colors.white70, size: 18),
-                          ),
-                          InkWell(
-                            onTap: () async {
-                              if (ctrl == null) return;
-                              if (ctrl.value.isPlaying) {
-                                await ctrl.pause();
-                                _audioDiscCtrl.stop();
-                              } else {
-                                await ctrl.play();
-                                _audioDiscCtrl.repeat();
-                              }
-                              if (mounted) setState(() {});
-                            },
-                            child: Icon(
-                              isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
-                              color: Colors.amberAccent,
-                              size: 26,
-                            ),
-                          ),
-                          InkWell(
-                            onTap: () => _seekAudioBy(10000),
-                            child: const Icon(Icons.forward_10_rounded, color: Colors.white70, size: 18),
-                          ),
-                          InkWell(
-                            onTap: () => _stepAudioTrack(app, 1),
-                            child: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
-                          ),
-                        ],
-                      ),
-                      SizedBox(
-                        height: 20,
-                        child: Row(
-                          children: [
-                            const Icon(Icons.volume_down_rounded, color: Colors.white70, size: 14),
-                            Expanded(
-                              child: SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 2,
-                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                                ),
-                                child: Slider(
-                                  value: _movieVolume,
-                                  min: 0.0,
-                                  max: 1.0,
-                                  onChanged: (v) async {
-                                    setState(() => _movieVolume = v);
-                                    await _videoCtrl?.setVolume(v);
-                                  },
-                                ),
-                              ),
-                            ),
-                            const Icon(Icons.volume_up_rounded, color: Colors.white70, size: 14),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ),
         ),
@@ -2449,7 +2578,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     final visibleCount = _activeSeatCount.clamp(2, 20);
     final sz = MediaQuery.sizeOf(context);
     final compactRatio = sz.height < 720 ? 1.06 : (sz.width > 560 ? 1.18 : 0.98);
-    final useHostThrone = visibleCount > 2 && (_stageStyle == 'throne' || _stageStyle == 'mehfil');
 
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
@@ -2459,51 +2587,49 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         children: [
           if (visibleCount == 2)
             _buildCoupleDualSeats(app, theme, user)
-          else if (useHostThrone) ...[
-            // Elevated Royal Host Throne (Seat 0) inspired by Yalla & Poppo VIP Rooms
+          else ...[
+            // Top Row: Owner Mic (Seat 0 - unnumbered) + Optional Super Admin VIP Seat (Seat 1 - ON/OFF toggleable)
             Container(
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    Colors.amber.withValues(alpha: 0.22),
-                    theme.primary.withValues(alpha: 0.16),
-                    Colors.amber.withValues(alpha: 0.22),
+                    Colors.amber.withValues(alpha: 0.18),
+                    theme.primary.withValues(alpha: 0.14),
+                    Colors.amber.withValues(alpha: 0.18),
                   ],
                 ),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.42)),
               ),
-              child: _buildSingleSeatTile(app, theme, user, 0, large: true),
-            ),
-            GridView.builder(
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: visibleCount - 1,
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: (visibleCount - 1) <= 4 ? 4 : 5,
-                mainAxisSpacing: 4,
-                crossAxisSpacing: 6,
-                childAspectRatio: compactRatio,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _buildSingleSeatTile(app, theme, user, 0, large: true),
+                  if (_superAdminSeatEnabled) ...[
+                    const SizedBox(width: 24),
+                    _buildSingleSeatTile(app, theme, user, 1, large: true),
+                  ],
+                ],
               ),
-              itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx + 1, large: false),
             ),
-          ] else
+            // Public Numbered Guest/Admin Seats: 1 .. visibleCount (indices 2 .. 2 + visibleCount - 1)
             GridView.builder(
               shrinkWrap: true,
               padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: visibleCount,
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: visibleCount <= 2 ? 2 : 5,
+                crossAxisCount: visibleCount <= 4 ? visibleCount : 5,
                 mainAxisSpacing: 4,
                 crossAxisSpacing: 6,
                 childAspectRatio: compactRatio,
               ),
-              itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx, large: false),
+              itemBuilder: (_, idx) => _buildSingleSeatTile(app, theme, user, idx + 2, large: false),
             ),
+          ],
         ],
       ),
     );
@@ -2526,7 +2652,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ),
             ),
           ),
-          _buildSingleSeatTile(app, theme, user, 1, large: true),
+          _buildSingleSeatTile(app, theme, user, _superAdminSeatEnabled ? 1 : 2, large: true),
         ],
       ),
     );
@@ -2562,6 +2688,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           builder: (_, _) {
                             final glowSpread = 4.0 + _micWaveCtrl.value * 5.0;
                             return _buildSeatAvatarBody(
+                              idx: idx,
                               occupied: occupied,
                               large: large,
                               avatarRadius: avatarRadius,
@@ -2576,6 +2703,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           },
                         )
                       : _buildSeatAvatarBody(
+                          idx: idx,
                           occupied: occupied,
                           large: large,
                           avatarRadius: avatarRadius,
@@ -2633,14 +2761,24 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             const SizedBox(height: 3),
             Text(
               occupied
-                  ? '${seat.userId == widget.roomSummary.ownerId ? "👑 " : (_superAdmins.contains(seat.userId) ? "⭐ " : (_normalAdmins.contains(seat.userId) ? "🛡️ " : ""))}${seat.displayName ?? "User"}'
-                  : (seat.preMuted ? 'Locked ${idx + 1}' : 'Seat ${idx + 1}'),
+                  ? (idx == 0
+                      ? '👑 ${seat.displayName ?? "Owner"}'
+                      : (idx == 1
+                          ? '⭐ ${seat.displayName ?? "Super Admin"}'
+                          : '${_superAdmins.contains(seat.userId) ? "⭐ " : (_normalAdmins.contains(seat.userId) ? "🛡️ " : "")}${seat.displayName ?? "User"}'))
+                  : (idx == 0
+                      ? '👑 Owner'
+                      : (idx == 1
+                          ? '⭐ Super Admin'
+                          : (seat.preMuted ? 'Locked ${idx - 1}' : '${idx - 1}'))),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: occupied ? Colors.white : Colors.white70,
+                color: occupied
+                    ? Colors.white
+                    : (idx == 0 ? Colors.amberAccent : (idx == 1 ? Colors.cyanAccent : Colors.white70)),
                 fontSize: large ? 12 : 9.5,
-                fontWeight: occupied ? FontWeight.w600 : FontWeight.normal,
+                fontWeight: (occupied || idx <= 1) ? FontWeight.bold : FontWeight.w500,
               ),
             ),
             if (occupied && seat.mastiId != null)
@@ -2664,6 +2802,32 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _sitOnEmptySeat(AppState app, MastiUser user, int idx, SeatInfo seat) async {
+    if (idx == 0 && user.id != widget.roomSummary.ownerId) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Owner Mic is reserved exclusively for the Room Owner!')),
+        );
+      }
+      return;
+    }
+    if (idx == 1) {
+      if (!_superAdminSeatEnabled) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Super Admin VIP seat is currently turned off.')),
+          );
+        }
+        return;
+      }
+      if (!_superAdmins.contains(user.id)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Only Super Admins can sit on this VIP seat (normal Admins & guests use Seats 1-10).')),
+          );
+        }
+        return;
+      }
+    }
     final lockedMuted = seat.preMuted;
     setState(() {
       for (var i = 0; i < _seats.length; i++) {
@@ -2702,7 +2866,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final parsed = (ack['seats'] as List)
             .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
-        while (parsed.length < 20) {
+        while (parsed.length < 22) {
           parsed.add(SeatInfo(seatIndex: parsed.length));
         }
         _seats = parsed;
@@ -2837,27 +3001,47 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 10,
-                  children: dpPresets.map((url) {
-                    final selected = user.avatarUrl == url;
-                    return GestureDetector(
-                      onTap: () {
-                        app.updateProfile(avatarUrl: url);
-                        setSheetState(() {});
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ...dpPresets.map((url) {
+                      final selected = user.avatarUrl == url;
+                      return GestureDetector(
+                        onTap: () {
+                          app.updateProfile(avatarUrl: url);
+                          setSheetState(() {});
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: selected ? Colors.amber : Colors.transparent, width: 2.5),
+                          ),
+                          child: CircleAvatar(
+                            radius: 20,
+                            backgroundImage: safeAvatarProvider(url),
+                            child: url.isEmpty ? Text(user.displayName.characters.first.toUpperCase()) : null,
+                          ),
+                        ),
+                      );
+                    }),
+                    ActionChip(
+                      avatar: const Icon(Icons.photo_library_rounded, size: 16, color: Colors.amberAccent),
+                      label: const Text('Phone Photo DP', style: TextStyle(fontSize: 11)),
+                      onPressed: () async {
+                        final path = await app.native.pickLocalImagePath();
+                        if (path != null && path.isNotEmpty) {
+                          final err = await app.updateFullProfile(localAvatarPath: path);
+                          if (!mounted) return;
+                          if (err != null) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                          } else {
+                            setSheetState(() {});
+                          }
+                        }
                       },
-                      child: Container(
-                        padding: const EdgeInsets.all(2),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: selected ? Colors.amber : Colors.transparent, width: 2.5),
-                        ),
-                        child: CircleAvatar(
-                          radius: 20,
-                          backgroundImage: url.isNotEmpty ? NetworkImage(url) : null,
-                          child: url.isEmpty ? Text(user.displayName.characters.first.toUpperCase()) : null,
-                        ),
-                      ),
-                    );
-                  }).toList(),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 const Text('Change Animated DP Frame:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
@@ -2925,22 +3109,29 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     const SizedBox(width: 10),
                     Expanded(
                       child: FilledButton(
-                        onPressed: () {
-                          app.updateProfile(displayName: nameCtrl.text);
+                        onPressed: () async {
+                          await app.updateFullProfile(displayName: nameCtrl.text);
+                          if (!mounted) return;
+                          final updatedUser = app.user!;
                           setState(() {
                             _seats[idx] = SeatInfo(
                               seatIndex: idx,
-                              userId: user.id,
-                              mastiId: user.mastiId,
-                              displayName: app.user!.displayName,
-                              avatarUrl: app.user!.avatarUrl,
-                              activeFrameId: app.user!.activeFrameId,
-                              frameLevel: app.user!.frameLevels[app.user!.activeFrameId] ?? 1,
+                              userId: updatedUser.id,
+                              mastiId: updatedUser.mastiId,
+                              displayName: updatedUser.displayName,
+                              avatarUrl: updatedUser.avatarUrl,
+                              activeFrameId: updatedUser.activeFrameId,
+                              frameLevel: updatedUser.frameLevels[updatedUser.activeFrameId] ?? 1,
                               isMuted: _micMuted,
                               preMuted: _seats[idx].preMuted,
                             );
                           });
-                          Navigator.pop(ctx);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await _rt.emitWithAck('seat:take', {
+                            'roomId': widget.roomSummary.id,
+                            'userId': updatedUser.id,
+                            'seatIndex': idx,
+                          });
                         },
                         child: const Text('Save Profile'),
                       ),
@@ -3125,62 +3316,93 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Widget _buildLiveChat(MastiTheme theme) {
     if (_chat.isEmpty) {
       return Container(
-        color: Colors.transparent,
+        margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+        ),
         alignment: Alignment.bottomLeft,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: const Text(
-          'Comments open — tap any name to @mention',
-          style: TextStyle(color: Colors.white54, fontSize: 11),
+          '✨ Bubble Chat Open — Tap any name to @mention',
+          style: TextStyle(color: Colors.white70, fontSize: 11.5),
         ),
       );
     }
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 8),
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(14),
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
       ),
       child: ListView.builder(
         controller: _chatScrollCtrl,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         itemCount: _chat.length,
         itemBuilder: (_, i) {
           final msg = _chat[i];
           final name = msg['displayName']?.toString() ?? 'User';
           final rawText = msg['text']?.toString() ?? '';
+          final isSystem = msg['type'] == 'system' || msg['type'] == 'gift';
           final text = rawText.replaceFirst(RegExp(r'^\[EMOJI3D:[a-z0-9_]+\]\s*'), '');
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GestureDetector(
-                  onTap: () {
-                    setState(() => _mentionUserName = name);
-                    _chatFocus.requestFocus();
-                  },
-                  child: Text(
-                    '$name: ',
-                    style: TextStyle(
-                      color: theme.accent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12.5,
-                      shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
-                    ),
-                  ),
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: isSystem
+                    ? Colors.amberAccent.withValues(alpha: 0.14)
+                    : Colors.white.withValues(alpha: 0.11),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(4),
+                  topRight: Radius.circular(14),
+                  bottomLeft: Radius.circular(14),
+                  bottomRight: Radius.circular(14),
                 ),
-                Expanded(
-                  child: Text(
-                    text,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12.5,
-                      shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
-                    ),
-                  ),
+                border: Border.all(
+                  color: isSystem
+                      ? Colors.amberAccent.withValues(alpha: 0.35)
+                      : Colors.white.withValues(alpha: 0.18),
+                  width: 0.9,
                 ),
-              ],
+              ),
+              child: RichText(
+                text: TextSpan(
+                  children: [
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.baseline,
+                      baseline: TextBaseline.alphabetic,
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() => _mentionUserName = name);
+                          _chatFocus.requestFocus();
+                        },
+                        child: Text(
+                          '$name  ',
+                          style: TextStyle(
+                            color: isSystem ? Colors.amberAccent : theme.accent,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                            shadows: const [Shadow(color: Colors.black54, blurRadius: 4)],
+                          ),
+                        ),
+                      ),
+                    ),
+                    TextSpan(
+                      text: text,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           );
         },
@@ -3194,19 +3416,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     required Color color,
     required VoidCallback onPressed,
   }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+    return IconButton(
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 38),
+      tooltip: tooltip,
+      icon: Icon(
+        icon,
+        color: color,
+        size: 24,
+        shadows: [
+          Shadow(color: color.withValues(alpha: 0.85), blurRadius: 12),
+          const Shadow(color: Colors.black87, blurRadius: 4),
+        ],
       ),
-      child: IconButton(
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-        tooltip: tooltip,
-        icon: Icon(icon, color: color, size: 18),
-        onPressed: onPressed,
-      ),
+      onPressed: onPressed,
     );
   }
 
@@ -3283,16 +3506,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ),
               ),
               const SizedBox(height: 6),
-              // Row 2: All 8 transparent glass icons cleanly fitted across any screen width
+              // Row 2: Clean 5 Ringless Glowing Festive Icons (Mic, Speaker, Message Box, Emoji, Four Dots Toolbox)
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _transparentCtrlIcon(
-                    tooltip: 'Emoji Reactions',
-                    icon: Icons.emoji_emotions_outlined,
-                    color: Colors.amber,
-                    onPressed: () => _openEmojiPicker(app),
-                  ),
                   _transparentCtrlIcon(
                     tooltip: _isMeSeated(user.id)
                         ? (_micMuted ? 'Unmute Mic' : 'Mute Mic (Releases Hardware Mic)')
@@ -3326,43 +3543,190 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   _transparentCtrlIcon(
                     tooltip: 'Speaker',
                     icon: _speakerOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                    color: Colors.white,
+                    color: _speakerOn ? Colors.cyanAccent : Colors.white60,
                     onPressed: () async {
                       setState(() => _speakerOn = !_speakerOn);
                       await app.native.setSpeakerEnabled(_speakerOn);
                     },
                   ),
                   _transparentCtrlIcon(
-                    tooltip: 'Installed Apps (Broadcast Screen)',
-                    icon: Icons.apps_rounded,
-                    color: Colors.greenAccent,
-                    onPressed: () => _openInRoomAppsSheet(app),
-                  ),
-                  _transparentCtrlIcon(
-                    tooltip: 'Music & Online Songs',
-                    icon: Icons.album_rounded,
-                    color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent,
-                    onPressed: () => _openOnlineMusicSearchSheet(app),
-                  ),
-                  _transparentCtrlIcon(
-                    tooltip: 'Watch Video, YouTube & Screen Share',
-                    icon: _isScreenSharing ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-                    color: _isScreenSharing ? Colors.greenAccent : Colors.lightBlueAccent,
-                    onPressed: () => _openShareSheet(app),
-                  ),
-                  _transparentCtrlIcon(
-                    tooltip: 'Inbox (Followers & Friends)',
-                    icon: Icons.mail_outline_rounded,
+                    tooltip: 'Message Box (Inbox & Friends)',
+                    icon: Icons.mark_chat_unread_rounded,
                     color: Colors.amberAccent,
                     onPressed: () => showInboxThreadsSheet(context, app, screenCaptureKey: _roomCaptureKey),
                   ),
                   _transparentCtrlIcon(
-                    tooltip: 'Gifts & Lucky Gift',
-                    icon: Icons.card_giftcard_rounded,
+                    tooltip: 'Emoji Reactions',
+                    icon: Icons.emoji_emotions_rounded,
                     color: Colors.pinkAccent,
-                    onPressed: () => _openGiftSheet(app),
+                    onPressed: () => _openEmojiPicker(app),
+                  ),
+                  _transparentCtrlIcon(
+                    tooltip: 'Room Tools (Themes, GIF, Voice FX, DP, Gifts, Games)',
+                    icon: Icons.grid_view_rounded,
+                    color: const Color(0xFFFFD54F),
+                    onPressed: () => _openFourDotsMenuSheet(app),
                   ),
                 ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openFourDotsMenuSheet(AppState app) {
+    final canEdit = _isSuperAdmin(app);
+    final items = <Map<String, dynamic>>[
+      {
+        'icon': Icons.card_giftcard_rounded,
+        'label': 'NY Gifts',
+        'color': Colors.pinkAccent,
+        'onTap': () => _openGiftSheet(app),
+      },
+      {
+        'icon': Icons.palette_rounded,
+        'label': 'Themes & GIF',
+        'color': Colors.amberAccent,
+        'onTap': () => _openRoomThemeAndPhotoSheet(app),
+      },
+      {
+        'icon': Icons.record_voice_over_rounded,
+        'label': 'Voice FX',
+        'color': Colors.cyanAccent,
+        'onTap': () => _openVoiceFxSheet(app),
+      },
+      {
+        'icon': Icons.badge_rounded,
+        'label': 'Room Name/DP',
+        'color': Colors.lightGreenAccent,
+        'onTap': () => _openRoomProfileAndEditSheet(app),
+      },
+      {
+        'icon': Icons.movie_filter_rounded,
+        'label': 'Movies',
+        'color': Colors.orangeAccent,
+        'onTap': () => _openOnlineMoviesSheet(app),
+      },
+      {
+        'icon': Icons.live_tv_rounded,
+        'label': 'Live TV',
+        'color': Colors.tealAccent,
+        'onTap': () => _openLiveTvModeSheet(app),
+      },
+      {
+        'icon': Icons.sports_esports_rounded,
+        'label': 'Room Games',
+        'color': Colors.purpleAccent,
+        'onTap': () => _openInRoomArcadeSheet(app),
+      },
+      {
+        'icon': Icons.screen_share_rounded,
+        'label': 'Video / Cast',
+        'color': Colors.lightBlueAccent,
+        'onTap': () => _openShareSheet(app),
+      },
+      {
+        'icon': Icons.apps_rounded,
+        'label': 'Permitted Apps',
+        'color': Colors.greenAccent,
+        'onTap': () => _openInRoomAppsSheet(app),
+      },
+      {
+        'icon': Icons.tune_rounded,
+        'label': 'Room Settings',
+        'color': Colors.amber,
+        'onTap': () => _openRoomSettingsSheet(app),
+      },
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Container(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xEE180E30), Color(0xF50B0618)],
+            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Text('✨ New Year 2027 Room Toolbox', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 16)),
+                  const Spacer(),
+                  IconButton(icon: const Icon(Icons.close, color: Colors.white60), onPressed: () => Navigator.pop(ctx)),
+                ],
+              ),
+              if (canEdit)
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('⭐ Super Admin VIP Seat (Next to Owner)', style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Strictly reserved for Super Admins; Admins & guests cannot sit here', style: TextStyle(color: Colors.white60, fontSize: 10.5)),
+                  value: _superAdminSeatEnabled,
+                  activeThumbColor: Colors.amberAccent,
+                  onChanged: (val) async {
+                    setState(() => _superAdminSeatEnabled = val);
+                    setSheetState(() {});
+                    await _rt.emitWithAck('room:update_settings', {
+                      'roomId': widget.roomSummary.id,
+                      'actorId': app.user!.id,
+                      'superAdminSeatEnabled': val,
+                    });
+                  },
+                ),
+              const SizedBox(height: 8),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: items.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 4,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 0.95,
+                ),
+                itemBuilder: (_, i) {
+                  final item = items[i];
+                  final col = item['color'] as Color;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      (item['onTap'] as VoidCallback)();
+                    },
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          item['icon'] as IconData,
+                          color: col,
+                          size: 28,
+                          shadows: [Shadow(color: col.withValues(alpha: 0.8), blurRadius: 12)],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          item['label'].toString(),
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -4059,6 +4423,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         'title': _roomTitle,
                         'activeSeatCount': _activeSeatCount,
                         'stageStyle': _stageStyle,
+                        'superAdminSeatEnabled': _superAdminSeatEnabled,
                         'isLocked': _roomLocked,
                         'roomPin': _roomPin,
                       });
@@ -4075,6 +4440,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openRoomThemeAndPhotoSheet(AppState app) {
+    final canSyncToAll = _isSuperAdmin(app);
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF140F26),
@@ -4088,28 +4454,40 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('🎨 Room Themes & Custom Phone Background',
+                  const Text('🎨 Room Themes & Looping GIF / Photo Background',
                       style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 16)),
                   const SizedBox(height: 6),
-                  const Text('Select Night City, Emerald Jungle, Misty Woods, Starry Sky or your own phone photo:',
+                  const Text(
+                      'Select Night City, Emerald Jungle, Starry Sky or upload an animated GIF / Phone Photo (synced live for all visitors!):',
                       style: TextStyle(color: Colors.white70, fontSize: 12)),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: app.themes.map((t) {
-                      final selected = _customBgImagePath == null && app.activeTheme.id == t.id;
+                      final activeId = _syncedRoomThemeId.isNotEmpty ? _syncedRoomThemeId : app.activeTheme.id;
+                      final selected = _customBgImagePath == null && _syncedRoomCustomBgUrl.isEmpty && activeId == t.id;
                       return ChoiceChip(
                         label: Text(t.name, style: const TextStyle(fontSize: 12)),
                         selected: selected,
                         onSelected: (_) async {
                           setState(() {
                             _customBgImagePath = null;
+                            _syncedRoomCustomBgUrl = '';
+                            _syncedRoomThemeId = t.id;
                             _useRoomDpAsWallpaper = false;
                           });
                           await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
                           await app.native.savePref('room_bg_photo_global', null);
                           await app.selectOrUnlockTheme(t);
+                          if (canSyncToAll) {
+                            await _rt.emitWithAck('room:update_settings', {
+                              'roomId': widget.roomSummary.id,
+                              'actorId': app.user!.id,
+                              'roomThemeId': t.id,
+                              'customBgUrl': '',
+                            });
+                          }
                           setSheetState(() {});
                         },
                       );
@@ -4117,36 +4495,61 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   ),
                   const SizedBox(height: 16),
                   FilledButton.icon(
-                    icon: const Icon(Icons.photo_library_rounded),
-                    label: const Text('Choose Custom Background Photo from Phone'),
+                    icon: const Icon(Icons.gif_box_rounded),
+                    label: const Text('Upload Custom Animated GIF or Photo Theme'),
                     onPressed: () async {
                       final imgPath = await app.native.pickLocalImagePath();
                       if (imgPath != null && imgPath.isNotEmpty) {
-                        final safety = await app.native.checkImageSafety(imgPath);
-                        if (safety['safe'] == false) {
+                        final enc = await app.native.encodeSafeImageBase64(imgPath);
+                        if (enc['safe'] == false) {
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(safety['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
+                              SnackBar(content: Text(enc['reason']?.toString() ?? 'Blocked by Photo Safety Filter')),
                             );
                           }
                           return;
                         }
+                        final b64 = enc['base64']?.toString() ?? '';
+                        final mime = enc['mime']?.toString() ?? (imgPath.toLowerCase().endsWith('.gif') ? 'image/gif' : 'image/jpeg');
+                        final dataUri = b64.isNotEmpty ? 'data:$mime;base64,$b64' : '';
                         await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', imgPath);
-                        await app.native.savePref('room_bg_photo_global', imgPath);
-                        setState(() => _customBgImagePath = imgPath);
+                        setState(() {
+                          _customBgImagePath = imgPath;
+                          if (dataUri.isNotEmpty) _syncedRoomCustomBgUrl = dataUri;
+                        });
+                        if (canSyncToAll && dataUri.isNotEmpty) {
+                          await _rt.emitWithAck('room:update_settings', {
+                            'roomId': widget.roomSummary.id,
+                            'actorId': app.user!.id,
+                            'customBgUrl': dataUri,
+                            'roomThemeId': 'custom_gif',
+                          });
+                        }
                         setSheetState(() {});
                       }
                     },
                   ),
-                  if (_customBgImagePath != null) ...[
+                  if (_customBgImagePath != null || _syncedRoomCustomBgUrl.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.clear),
-                      label: const Text('Clear Custom Photo (Use Selected Theme)'),
+                      label: const Text('Clear Custom GIF / Photo Theme'),
                       onPressed: () async {
                         await app.native.savePref('room_bg_photo_${widget.roomSummary.id}', null);
                         await app.native.savePref('room_bg_photo_global', null);
-                        setState(() => _customBgImagePath = null);
+                        setState(() {
+                          _customBgImagePath = null;
+                          _syncedRoomCustomBgUrl = '';
+                          _syncedRoomThemeId = app.activeTheme.id;
+                        });
+                        if (canSyncToAll) {
+                          await _rt.emitWithAck('room:update_settings', {
+                            'roomId': widget.roomSummary.id,
+                            'actorId': app.user!.id,
+                            'customBgUrl': '',
+                            'roomThemeId': app.activeTheme.id,
+                          });
+                        }
                         setSheetState(() {});
                       },
                     ),
@@ -5448,6 +5851,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildSeatAvatarBody({
+    required int idx,
     required bool occupied,
     required bool large,
     required double avatarRadius,
@@ -5507,28 +5911,31 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ? const Color(0x55FF4081)
                 : (_stageStyle == 'mehfil' ? const Color(0x44FFD54F) : const Color(0x336C5CE7))),
         backgroundImage: occupied
-            ? ((isMe && user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync())
-                ? FileImage(File(user.localAvatarPath!))
-                : ((seat.avatarUrl?.isNotEmpty == true)
-                    ? NetworkImage(seat.avatarUrl!) as ImageProvider
-                    : null))
+            ? safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null)
             : null,
         child: !occupied
             ? Icon(
                 seat.preMuted
                     ? Icons.mic_off
-                    : (_stageStyle == 'couple'
-                        ? Icons.favorite
-                        : (_stageStyle == 'mehfil' ? Icons.mic_rounded : Icons.mic_none_rounded)),
+                    : (idx == 0
+                        ? Icons.workspace_premium_rounded
+                        : (idx == 1
+                            ? Icons.security_rounded
+                            : (_stageStyle == 'couple'
+                                ? Icons.favorite
+                                : (_stageStyle == 'mehfil' ? Icons.mic_rounded : Icons.mic_none_rounded)))),
                 size: large ? 24 : 15,
                 color: seat.preMuted
                     ? Colors.redAccent
-                    : (_stageStyle == 'couple'
-                        ? Colors.pinkAccent.shade100
-                        : (_stageStyle == 'mehfil' ? Colors.amber.shade200 : Colors.white)),
+                    : (idx == 0
+                        ? Colors.amberAccent
+                        : (idx == 1
+                            ? Colors.cyanAccent
+                            : (_stageStyle == 'couple'
+                                ? Colors.pinkAccent.shade100
+                                : (_stageStyle == 'mehfil' ? Colors.amber.shade200 : Colors.white)))),
               )
-            : (((isMe && user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync()) ||
-                    (seat.avatarUrl?.isNotEmpty == true))
+            : (safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null) != null
                 ? null
                 : Text(
                     (seat.displayName ?? 'U').characters.first.toUpperCase(),
@@ -5893,18 +6300,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   ImageProvider? _roomCoverProvider(String url) {
-    final clean = url.trim();
-    if (clean.isEmpty) return null;
-    if (clean.startsWith('data:image')) {
-      try {
-        final idx = clean.indexOf('base64,');
-        if (idx != -1) {
-          return MemoryImage(base64Decode(clean.substring(idx + 7)));
-        }
-      } catch (_) {}
-      return null;
-    }
-    return NetworkImage(clean);
+    return safeAvatarProvider(url);
   }
 
   Widget _transparentTopAction({
@@ -5912,20 +6308,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     required Widget icon,
     required VoidCallback onPressed,
   }) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-      ),
-      child: IconButton(
-        padding: const EdgeInsets.all(6),
-        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        tooltip: tooltip,
-        icon: icon,
-        onPressed: onPressed,
-      ),
+    return IconButton(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      tooltip: tooltip,
+      icon: icon,
+      onPressed: onPressed,
     );
   }
 
@@ -6197,6 +6585,61 @@ class _LiveMicBars extends StatelessWidget {
       },
     );
   }
+}
+
+class _MusicEdgeSpectrumPainter extends CustomPainter {
+  final double progress;
+
+  _MusicEdgeSpectrumPainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect.deflate(2.5), const Radius.circular(18));
+    final colors = const [
+      Color(0xFFFF2E93),
+      Color(0xFFFFD54F),
+      Color(0xFF00E5FF),
+      Color(0xFF69F0AE),
+      Color(0xFF9C27B0),
+      Color(0xFFFF2E93),
+    ];
+    final shader = SweepGradient(
+      colors: colors,
+      transform: GradientRotation(progress * math.pi * 2),
+    ).createShader(rect);
+
+    final outerGlow = Paint()
+      ..shader = shader
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 7.0
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9);
+    canvas.drawRRect(rrect, outerGlow);
+
+    final crispLine = Paint()
+      ..shader = shader
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.6;
+    canvas.drawRRect(rrect, crispLine);
+
+    final cornerRadius = 18.0 + math.sin(progress * math.pi * 4) * 5.0;
+    final corners = [
+      Offset(8, 8),
+      Offset(size.width - 8, 8),
+      Offset(8, size.height - 8),
+      Offset(size.width - 8, size.height - 8),
+    ];
+    for (var i = 0; i < corners.length; i++) {
+      final cornerPaint = Paint()
+        ..color = colors[(i + (progress * 5).floor()) % colors.length].withValues(alpha: 0.55)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14);
+      canvas.drawCircle(corners[i], cornerRadius, cornerPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MusicEdgeSpectrumPainter oldDelegate) => oldDelegate.progress != progress;
 }
 
 class _RoyalRoomBackdropPainter extends CustomPainter {

@@ -1,6 +1,6 @@
 const { v4: uuidv4 } = require('uuid');
 
-const MAX_SEATS = 20;
+const MAX_SEATS = 22; // Seat 0 = Owner, Seat 1 = Super Admin VIP Seat, Seats 2..21 = Public Seats 1..20
 const MAX_SUPER_ADMINS = 4;
 const MAX_NORMAL_ADMINS = 30;
 const FREE_PREVIEW_SECONDS = 180; // 3-minute free preview
@@ -193,6 +193,9 @@ class RoomManager {
       coverUrl: coverUrl || 'https://picsum.photos/seed/mastiplay/640/360',
       maxSeats: MAX_SEATS,
       activeSeatCount: 10, // Presets: 2 (Couple), 5, 10, 15, or 20 seats
+      superAdminSeatEnabled: true,
+      roomThemeId: '',
+      customBgUrl: '',
       stageStyle: 'mehfil', // 'couple' | 'mehfil' | 'party'
       isLocked: false,
       roomPin: '',
@@ -256,6 +259,9 @@ class RoomManager {
           ownerOnline,
           ownerIsDemo,
           coverUrl: r.coverUrl,
+          roomThemeId: r.roomThemeId || '',
+          customBgUrl: r.customBgUrl || '',
+          superAdminSeatEnabled: r.superAdminSeatEnabled !== false,
           occupiedSeats: r.seats.filter((s) => s.userId !== null).length,
           maxSeats: r.maxSeats,
           viewerCount: r.viewers.size,
@@ -360,13 +366,34 @@ class RoomManager {
     }
     if (!user) throw new Error('User not found');
 
+    const hasPreferred = preferredSeatIndex !== null && preferredSeatIndex !== undefined;
+    const targetIdx = hasPreferred ? Number(preferredSeatIndex) : null;
+
+    const validateSeatAccess = (idx) => {
+      if (idx === 0 && room.ownerId !== userId) {
+        throw new Error('Seat 0 is reserved exclusively for Room Owner');
+      }
+      if (idx === 1) {
+        if (room.superAdminSeatEnabled === false) {
+          throw new Error('Super Admin seat is currently turned off');
+        }
+        if (!room.superAdmins.has(userId)) {
+          throw new Error('This VIP seat is reserved exclusively for Super Admins');
+        }
+      }
+    };
+
+    if (hasPreferred) {
+      validateSeatAccess(targetIdx);
+    }
+
     // Already seated? Move smoothly if user tapped a different free seat
     const existing = room.seats.find((s) => s.userId === userId);
     if (existing) {
-      if (preferredSeatIndex === null || preferredSeatIndex === undefined || existing.seatIndex === Number(preferredSeatIndex)) {
+      if (!hasPreferred || existing.seatIndex === targetIdx) {
         return existing;
       }
-      const nextSeat = room.seats[Number(preferredSeatIndex)];
+      const nextSeat = room.seats[targetIdx];
       if (!nextSeat) throw new Error('Seat index out of range');
       if (nextSeat.userId !== null && nextSeat.userId !== userId) {
         throw new Error('Seat is already occupied');
@@ -381,17 +408,17 @@ class RoomManager {
     }
 
     let targetSeat = null;
-    if (preferredSeatIndex !== null && preferredSeatIndex !== undefined) {
-      const candidate = room.seats[Number(preferredSeatIndex)];
+    if (hasPreferred) {
+      const candidate = room.seats[targetIdx];
       if (!candidate) throw new Error('Seat index out of range');
       if (candidate.userId !== null) throw new Error('Seat is already occupied');
       targetSeat = candidate;
     } else {
-      targetSeat = room.seats.find((s) => s.userId === null);
+      targetSeat = room.seats.slice(2).find((s) => s.userId === null);
     }
 
     if (!targetSeat) {
-      throw new Error(`Room is full (maximum ${MAX_SEATS} seats occupied)`);
+      throw new Error(`Room is full (maximum ${MAX_SEATS - 2} guest seats occupied)`);
     }
 
     targetSeat.userId = user.id;
@@ -546,6 +573,16 @@ class RoomManager {
       room.admins.add(targetUserId);
     }
 
+    if (role !== 'super_admin' && room.seats[1]?.userId === targetUserId) {
+      room.seats[1].userId = null;
+      room.seats[1].mastiId = null;
+      room.seats[1].displayName = null;
+      room.seats[1].avatarUrl = null;
+      room.seats[1].isMuted = false;
+      room.seats[1].isSpeaking = false;
+      room.seats[1].voiceChanger = 'normal';
+    }
+
     return {
       roomId,
       superAdmins: Array.from(room.superAdmins),
@@ -557,7 +594,11 @@ class RoomManager {
     return this.assignRole(roomId, ownerId, targetUserId, makeAdmin ? 'admin' : 'none');
   }
 
-  updateRoomSettings(roomId, actorId, { title, coverUrl, activeSeatCount, stageStyle, isLocked, roomPin }) {
+  updateRoomSettings(
+    roomId,
+    actorId,
+    { title, coverUrl, activeSeatCount, stageStyle, isLocked, roomPin, superAdminSeatEnabled, roomThemeId, customBgUrl }
+  ) {
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
     if (!this.isSuperAdmin(room, actorId)) {
@@ -568,6 +609,24 @@ class RoomManager {
     }
     if (typeof coverUrl === 'string' && coverUrl.trim()) {
       room.coverUrl = coverUrl.trim();
+    }
+    if (typeof roomThemeId === 'string') {
+      room.roomThemeId = roomThemeId.trim().slice(0, 80);
+    }
+    if (typeof customBgUrl === 'string') {
+      room.customBgUrl = customBgUrl.trim();
+    }
+    if (typeof superAdminSeatEnabled === 'boolean') {
+      room.superAdminSeatEnabled = superAdminSeatEnabled;
+      if (!superAdminSeatEnabled && room.seats[1]?.userId) {
+        room.seats[1].userId = null;
+        room.seats[1].mastiId = null;
+        room.seats[1].displayName = null;
+        room.seats[1].avatarUrl = null;
+        room.seats[1].isMuted = false;
+        room.seats[1].isSpeaking = false;
+        room.seats[1].voiceChanger = 'normal';
+      }
     }
     if ([2, 5, 10, 15, 20].includes(Number(activeSeatCount))) {
       room.activeSeatCount = Number(activeSeatCount);
@@ -586,6 +645,9 @@ class RoomManager {
       roomId,
       title: room.title,
       coverUrl: room.coverUrl,
+      roomThemeId: room.roomThemeId || '',
+      customBgUrl: room.customBgUrl || '',
+      superAdminSeatEnabled: room.superAdminSeatEnabled !== false,
       activeSeatCount: room.activeSeatCount,
       stageStyle: room.stageStyle,
       isLocked: Boolean(room.isLocked)
@@ -778,6 +840,9 @@ class RoomManager {
       ownerMastiId: room.ownerMastiId || 'MP-100000',
       ownerName: room.ownerName,
       coverUrl: room.coverUrl,
+      roomThemeId: room.roomThemeId || '',
+      customBgUrl: room.customBgUrl || '',
+      superAdminSeatEnabled: room.superAdminSeatEnabled !== false,
       maxSeats: room.maxSeats,
       activeSeatCount: room.activeSeatCount || 10,
       stageStyle: room.stageStyle || 'mehfil',

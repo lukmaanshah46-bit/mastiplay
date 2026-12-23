@@ -50,14 +50,14 @@ test('SyncEngine handles play, pause, seek, drift tolerance, and 720p-144p ABR l
   assert.equal(syncEngine.recommendQuality({ bandwidthKbps: 160, rttMs: 300 }).label, '144p');
 });
 
-test('Room enforces max 20 seats and 3-minute free preview unlock via owner approval or gift', () => {
+test('Room enforces max 20 guest seats (plus Owner & SuperAdmin VIP seats) and 3-minute free preview unlock', () => {
   const { services } = createMastiPlayApp({ rng: () => 0.99 });
   const { authService, roomManager, monetizationService } = services;
   const roomId = 'room_bollywood_live';
 
-  // Occupy remaining 19 seats (seat 0 is owner)
+  // Occupy remaining 20 guest seats (seat 0 is owner, seat 1 is VIP Super Admin)
   const viewers = [];
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 21; i++) {
     const { user } = authService.loginOAuth('gmail', {
       providerId: `v_${i}`,
       displayName: `Viewer ${i}`
@@ -66,12 +66,12 @@ test('Room enforces max 20 seats and 3-minute free preview unlock via owner appr
     roomManager.joinRoom(roomId, user.id, 1000);
   }
 
-  for (let i = 0; i < 19; i++) {
+  for (let i = 0; i < 20; i++) {
     const seat = roomManager.takeSeat(roomId, viewers[i].id);
-    assert.equal(seat.seatIndex, i + 1);
+    assert.equal(seat.seatIndex, i + 2);
   }
 
-  assert.throws(() => roomManager.takeSeat(roomId, viewers[19].id), /maximum 20 seats/);
+  assert.throws(() => roomManager.takeSeat(roomId, viewers[20].id), /maximum 20 guest seats/);
 
   // Super Admin limit = 4, Normal Admin limit = 30
   for (let i = 0; i < 4; i++) {
@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.20');
+    assert.equal(updJson.latestVersionName, '1.0.21');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.20'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.21'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -617,6 +617,68 @@ test('Multi-user room visibility, seat move, Host SuperAdmin roles, DM live even
   } finally {
     sHost.disconnect();
     sGuest.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('SuperAdmin-only seat 1 access, toggle ON/OFF, and custom GIF theme sync to joining viewers', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const sHost = Client(baseUrl);
+  const sViewer = Client(baseUrl);
+  try {
+    const host = services.authService.loginOAuth('gmail', { token: 'tk_h2', email: 'host2@test.com', displayName: 'OwnerTwo' }).user;
+    const adminUser = services.authService.loginOAuth('gmail', { token: 'tk_a2', email: 'admin2@test.com', displayName: 'NormalAdmin' }).user;
+    const superUser = services.authService.loginOAuth('gmail', { token: 'tk_s2', email: 'super2@test.com', displayName: 'SuperVIP' }).user;
+    const lateViewer = services.authService.loginOAuth('gmail', { token: 'tk_v2', email: 'viewer2@test.com', displayName: 'LateViewer' }).user;
+
+    const room = services.roomManager.ensureUserPersonalRoom(host, { title: 'GIF VIP Room' });
+    services.roomManager.joinRoom(room.id, adminUser.id);
+    services.roomManager.joinRoom(room.id, superUser.id);
+    services.roomManager.assignRole(room.id, host.id, adminUser.id, 'admin');
+    services.roomManager.assignRole(room.id, host.id, superUser.id, 'super_admin');
+
+    // Seat 0 only for owner; Seat 1 only for super_admin (not normal admin!)
+    assert.throws(() => services.roomManager.takeSeat(room.id, superUser.id, 0), /reserved exclusively for Room Owner/);
+    assert.throws(() => services.roomManager.takeSeat(room.id, adminUser.id, 1), /reserved exclusively for Super Admins/);
+    const vipSeat = services.roomManager.takeSeat(room.id, superUser.id, 1);
+    assert.equal(vipSeat.seatIndex, 1);
+
+    await new Promise((res) => sHost.on('connect', res));
+    await new Promise((res) => sViewer.on('connect', res));
+    await new Promise((res) => sHost.emit('room:join', { roomId: room.id, userId: host.id }, res));
+
+    // Host sets looping custom GIF background and turns Super Admin VIP seat OFF
+    const gifData = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
+    const settingsAck = await new Promise((res) =>
+      sHost.emit(
+        'room:update_settings',
+        {
+          roomId: room.id,
+          actorId: host.id,
+          customBgUrl: gifData,
+          roomThemeId: 'custom_gif_party',
+          superAdminSeatEnabled: false
+        },
+        res
+      )
+    );
+    assert.equal(settingsAck.ok, true);
+    assert.equal(settingsAck.customBgUrl, gifData);
+    assert.equal(settingsAck.superAdminSeatEnabled, false);
+
+    // Super Admin was vacated from Seat 1 and cannot retake it while OFF
+    assert.equal(services.roomManager.getRoom(room.id).seats[1].userId, null);
+    assert.throws(() => services.roomManager.takeSeat(room.id, superUser.id, 1), /currently turned off/);
+
+    // Late viewer joins and receives synced custom GIF background & superAdminSeatEnabled flag
+    const joinRes = await new Promise((res) => sViewer.emit('room:join', { roomId: room.id, userId: lateViewer.id }, res));
+    assert.equal(joinRes.ok, true);
+    assert.equal(joinRes.room.customBgUrl, gifData);
+    assert.equal(joinRes.room.roomThemeId, 'custom_gif_party');
+    assert.equal(joinRes.room.superAdminSeatEnabled, false);
+  } finally {
+    sHost.disconnect();
+    sViewer.disconnect();
     await new Promise((res) => server.close(res));
   }
 });

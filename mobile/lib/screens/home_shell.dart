@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -136,28 +135,14 @@ class _HomeShellState extends State<HomeShell> {
           Container(
             margin: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
-              color: theme.accent.withValues(alpha: 0.14),
+              color: Colors.amberAccent.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: theme.accent.withValues(alpha: 0.32)),
+              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
             ),
             child: IconButton(
-              tooltip: 'Masti AI Framework (Search, Tasks, Memory & Device)',
-              icon: Badge(
-                isLabelVisible: app.aiPendingTasksCount > 0,
-                label: Text('${app.aiPendingTasksCount}', style: const TextStyle(fontSize: 9)),
-                child: Icon(Icons.auto_awesome_rounded, color: theme.accent, size: 20),
-              ),
-              onPressed: () => showMastiAiSheet(
-                context,
-                onJoinRoom: (roomId) async {
-                  final match = app.rooms.where((r) => r.id == roomId).toList();
-                  if (match.isNotEmpty && mounted) {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: match.first)),
-                    );
-                  }
-                },
-              ),
+              tooltip: 'Online Movies & Live TV',
+              icon: const Icon(Icons.movie_filter_rounded, color: Colors.amberAccent, size: 21),
+              onPressed: () => _openMoviesAndTvQuickLauncher(app, theme),
             ),
           ),
           const SizedBox(width: 6),
@@ -309,7 +294,7 @@ class _HomeShellState extends State<HomeShell> {
                 _visitedTabs.contains(0) ? _buildHomeTab(app, theme) : const SizedBox.shrink(),
                 _visitedTabs.contains(1) ? _buildDiscoverTab(app, theme) : const SizedBox.shrink(),
                 _visitedTabs.contains(2) ? _buildMyRoomTab(app, theme, user) : const SizedBox.shrink(),
-                _visitedTabs.contains(3) ? _buildGamingTab(app, theme) : const SizedBox.shrink(),
+                _visitedTabs.contains(3) ? _buildMessagesTab(app, theme) : const SizedBox.shrink(),
                 _visitedTabs.contains(4) ? _buildMeTab(app, theme, user) : const SizedBox.shrink(),
               ],
             ),
@@ -339,25 +324,7 @@ class _HomeShellState extends State<HomeShell> {
               elevation: 0,
               indicatorColor: theme.accent.withValues(alpha: 0.22),
         selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) async {
-          if (idx == 2) {
-            if (_openingMyRoom) return;
-            _openingMyRoom = true;
-            try {
-              final navigator = Navigator.of(context);
-              final myRoom = await app.getOrCreateMyRoom();
-              if (!mounted) return;
-              await navigator.push(
-                MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
-              );
-            } catch (e) {
-              app.recordDiagnostic('My Room open failed: $e');
-              _showSnack('Could not open My Room: $e');
-            } finally {
-              _openingMyRoom = false;
-            }
-            return;
-          }
+        onDestinationSelected: (idx) {
           setState(() {
             _tabIndex = idx;
             _visitedTabs.add(idx);
@@ -365,8 +332,13 @@ class _HomeShellState extends State<HomeShell> {
           if (idx == 1) {
             app.refreshRooms();
             app.refreshLiveUsers();
-          } else if (idx == 3) {
+          } else if (idx == 2) {
+            app.refreshRooms();
+            app.refreshInbox();
             app.refreshDeviceApks();
+          } else if (idx == 3) {
+            app.refreshSocial();
+            app.refreshInbox();
           } else if (idx == 4) {
             app.refreshSocial();
             app.refreshInbox();
@@ -389,10 +361,14 @@ class _HomeShellState extends State<HomeShell> {
             selectedIcon: Icon(Icons.meeting_room),
             label: 'My Room',
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.sports_esports_outlined),
-            selectedIcon: Icon(Icons.sports_esports),
-            label: 'Gaming',
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: app.inboxThreads.isNotEmpty,
+              label: Text('${app.inboxThreads.length}', style: const TextStyle(fontSize: 9)),
+              child: const Icon(Icons.mark_chat_unread_outlined),
+            ),
+            selectedIcon: const Icon(Icons.mark_chat_unread_rounded),
+            label: 'Messages',
           ),
           NavigationDestination(
             icon: Badge(
@@ -890,8 +866,10 @@ class _HomeShellState extends State<HomeShell> {
                             CircleAvatar(
                               radius: 14,
                               backgroundColor: theme.primary,
-                              backgroundImage: avatar.isNotEmpty ? NetworkImage(avatar) : null,
-                              child: avatar.isEmpty ? Text(name.characters.first.toUpperCase(), style: const TextStyle(fontSize: 12)) : null,
+                              backgroundImage: safeAvatarProvider(avatar),
+                              child: safeAvatarProvider(avatar) == null
+                                  ? Text(name.characters.first.toUpperCase(), style: const TextStyle(fontSize: 12))
+                                  : null,
                             ),
                             const SizedBox(width: 6),
                             Expanded(
@@ -1039,10 +1017,8 @@ class _HomeShellState extends State<HomeShell> {
                         dense: true,
                         leading: CircleAvatar(
                           backgroundColor: theme.primary,
-                          backgroundImage: (u['avatarUrl']?.toString().isNotEmpty == true)
-                              ? NetworkImage(u['avatarUrl'].toString())
-                              : null,
-                          child: (u['avatarUrl']?.toString().isNotEmpty == true)
+                          backgroundImage: safeAvatarProvider(u['avatarUrl']?.toString()),
+                          child: safeAvatarProvider(u['avatarUrl']?.toString()) != null
                               ? null
                               : const Icon(Icons.person, color: Colors.white),
                         ),
@@ -1131,18 +1107,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   ImageProvider? _coverProvider(String url) {
-    final clean = url.trim();
-    if (clean.isEmpty) return null;
-    if (clean.startsWith('data:image')) {
-      try {
-        final idx = clean.indexOf('base64,');
-        if (idx != -1) {
-          return MemoryImage(base64Decode(clean.substring(idx + 7)));
-        }
-      } catch (_) {}
-      return null;
-    }
-    return NetworkImage(clean);
+    return safeAvatarProvider(url);
   }
 
   void _openExternalRoomProfileSheet(AppState app, RoomSummary room) {
@@ -1589,50 +1554,298 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  Widget _buildMyRoomTab(AppState app, MastiTheme theme, MastiUser user) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Card(
-          color: theme.surface,
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+  void _openMoviesAndTvQuickLauncher(AppState app, MastiTheme theme) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: theme.surface.withValues(alpha: 0.94),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
               children: [
-                Icon(Icons.meeting_room_rounded, size: 56, color: theme.accent),
-                const SizedBox(height: 12),
-                Text("${user.displayName}'s Room", style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                Text('Host ID: ${user.mastiId}', style: TextStyle(color: theme.accent, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: theme.background,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                const Icon(Icons.movie_filter_rounded, color: Colors.amberAccent),
+                const SizedBox(width: 8),
+                const Expanded(
                   child: Text(
-                    'Pre-flight: ${app.aiPendingTasksCount} scheduled task(s) • Shield ${app.aiPrivacyMask ? "ON" : "OFF"}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                    'Movies & Live TV Theater',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
                   ),
                 ),
-                const SizedBox(height: 16),
+                IconButton(icon: const Icon(Icons.close, color: Colors.white54), onPressed: () => Navigator.pop(ctx)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Launch cinema streaming directly inside your room — watch together with HD voice.',
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.amberAccent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    icon: const Icon(Icons.search_rounded),
+                    label: const Text('Online Movies', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final myRoom = await app.getOrCreateMyRoom();
+                      if (!mounted) return;
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom, initialSheet: 'movies')),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.tealAccent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    icon: const Icon(Icons.live_tv_rounded),
+                    label: const Text('57+ Live TV', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final myRoom = await app.getOrCreateMyRoom();
+                      if (!mounted) return;
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom, initialSheet: 'livetv')),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessagesTab(AppState app, MastiTheme theme) {
+    final threads = app.inboxThreads;
+    final friends = app.friendUsers;
+    final followers = app.followerUsers;
+    final following = app.followingUsers;
+    return RefreshIndicator(
+      onRefresh: () async {
+        await app.refreshInbox();
+        await app.refreshSocial();
+      },
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [theme.primary.withValues(alpha: 0.25), theme.surface.withValues(alpha: 0.8)],
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.mark_chat_unread_rounded, color: Colors.amberAccent, size: 30),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Message Box & Friends Inbox', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                      Text('Mutual Friends: Unlimited DM, Photos & Voice Notes • Others: 3 msg limit', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Open Friends & Followers List',
+                  icon: const Icon(Icons.people_alt_rounded, color: Colors.cyanAccent),
+                  onPressed: () => showSocialListsSheet(context, app, initialTab: 2),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _socialStatChip('Following ${following.length}', Colors.cyanAccent, () => showSocialListsSheet(context, app, initialTab: 0)),
+              const SizedBox(width: 6),
+              _socialStatChip('Followers ${followers.length}', Colors.amberAccent, () => showSocialListsSheet(context, app, initialTab: 1)),
+              const SizedBox(width: 6),
+              _socialStatChip('Friends ${friends.length}', Colors.greenAccent, () => showSocialListsSheet(context, app, initialTab: 2)),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('Recent Conversations', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 13)),
+          const SizedBox(height: 8),
+          if (threads.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: theme.surface.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Column(
+                children: [
+                  const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white38, size: 40),
+                  const SizedBox(height: 8),
+                  const Text('No messages yet. Search a User ID in Discover or tap a friend!', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12)),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: () => showSocialListsSheet(context, app, initialTab: 2),
+                    icon: const Icon(Icons.person_search_rounded, size: 18),
+                    label: const Text('Find Friends to Chat'),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...threads.map((t) {
+              final partner = Map<String, dynamic>.from((t['partner'] as Map?) ?? {});
+              final last = (t['lastMessage'] as Map?) ?? {};
+              final isFriend = t['isFriend'] == true;
+              final rem = t['remaining'];
+              final type = last['type']?.toString() ?? 'text';
+              final preview = type == 'image'
+                  ? '📷 Photo'
+                  : (type == 'screenshot'
+                      ? '📸 Screenshot'
+                      : (type == 'audio' ? '🎤 Voice Audio' : (last['text']?.toString() ?? '')));
+              final avatar = partner['avatarUrl']?.toString() ?? '';
+              final name = partner['displayName']?.toString() ?? 'User';
+              final prov = safeAvatarProvider(avatar);
+              return Card(
+                color: theme.surface.withValues(alpha: 0.72),
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: theme.primary,
+                    backgroundImage: prov,
+                    child: prov == null ? Text(name.characters.first.toUpperCase()) : null,
+                  ),
+                  title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+                  subtitle: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                  trailing: Chip(
+                    label: Text(isFriend ? 'Unlimited' : '${rem ?? 3}/3 left', style: const TextStyle(fontSize: 10)),
+                    backgroundColor: isFriend ? Colors.green.withValues(alpha: 0.25) : Colors.amber.withValues(alpha: 0.25),
+                  ),
+                  onTap: () => showDirectChatSheet(context, app, partner),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _socialStatChip(String label, Color color, VoidCallback onTap) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: color.withValues(alpha: 0.4)),
+          ),
+          alignment: Alignment.center,
+          child: Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.bold)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMyRoomTab(AppState app, MastiTheme theme, MastiUser user) {
+    return DefaultTabController(
+      length: 2,
+      child: Column(
+        children: [
+          Container(
+            margin: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [theme.primary.withValues(alpha: 0.34), theme.surface.withValues(alpha: 0.85)],
+              ),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: theme.primary,
+                  backgroundImage: safeAvatarProvider(user.avatarUrl, localPath: user.localAvatarPath),
+                  child: safeAvatarProvider(user.avatarUrl, localPath: user.localAvatarPath) == null
+                      ? Icon(Icons.meeting_room_rounded, color: theme.accent)
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("${user.displayName}'s Room",
+                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis),
+                      Text('Host ID: ${user.mastiId}', style: TextStyle(color: theme.accent, fontSize: 11, fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
                 FilledButton.icon(
-                  icon: const Icon(Icons.live_tv),
-                  label: const Text('Enter My Room Now'),
+                  style: FilledButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
+                  icon: const Icon(Icons.live_tv, size: 18),
+                  label: const Text('Go Live', style: TextStyle(fontWeight: FontWeight.bold)),
                   onPressed: () async {
-                    final myRoom = await app.getOrCreateMyRoom();
-                    if (!mounted) return;
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
-                    );
+                    if (_openingMyRoom) return;
+                    _openingMyRoom = true;
+                    try {
+                      final myRoom = await app.getOrCreateMyRoom();
+                      if (!mounted) return;
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RoomScreen(roomSummary: myRoom)),
+                      );
+                    } finally {
+                      _openingMyRoom = false;
+                    }
                   },
                 ),
               ],
             ),
           ),
-        ),
+          TabBar(
+            labelColor: Colors.amberAccent,
+            unselectedLabelColor: Colors.white60,
+            indicatorColor: Colors.amberAccent,
+            tabs: const [
+              Tab(icon: Icon(Icons.sports_esports_rounded, size: 18), text: 'Room Gaming'),
+              Tab(icon: Icon(Icons.mark_chat_unread_rounded, size: 18), text: 'Message Box'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _buildGamingTab(app, theme),
+                _buildMessagesTab(app, theme),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1660,10 +1873,8 @@ class _HomeShellState extends State<HomeShell> {
                   child: CircleAvatar(
                     radius: 30,
                     backgroundColor: theme.primary,
-                    backgroundImage: (user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync())
-                        ? FileImage(File(user.localAvatarPath!))
-                        : (user.avatarUrl.isNotEmpty ? NetworkImage(user.avatarUrl) as ImageProvider : null),
-                    child: (user.localAvatarPath?.isNotEmpty == true && File(user.localAvatarPath!).existsSync()) || user.avatarUrl.isNotEmpty
+                    backgroundImage: safeAvatarProvider(user.avatarUrl, localPath: user.localAvatarPath),
+                    child: safeAvatarProvider(user.avatarUrl, localPath: user.localAvatarPath) != null
                         ? null
                         : Text(user.displayName.characters.first.toUpperCase(), style: const TextStyle(fontSize: 24, color: Colors.white)),
                   ),

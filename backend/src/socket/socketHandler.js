@@ -383,31 +383,58 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       try {
         const targetRoomId = roomId || currentRoomId;
         const result = roomManager.assignRole(targetRoomId, ownerId || currentUserId, targetUserId, role);
+        const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:roles_updated', result);
+        if (room) io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
         if (typeof ack === 'function') ack({ ok: true, ...result });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
     });
 
-    socket.on('room:update_settings', ({ roomId, actorId, title, coverUrl, activeSeatCount, stageStyle, isLocked, roomPin }, ack) => {
-      try {
-        const targetRoomId = roomId || currentRoomId;
-        const result = roomManager.updateRoomSettings(targetRoomId, actorId || currentUserId, {
+    socket.on(
+      'room:update_settings',
+      (
+        {
+          roomId,
+          actorId,
           title,
           coverUrl,
           activeSeatCount,
           stageStyle,
           isLocked,
-          roomPin
-        });
-        io.to(targetRoomId).emit('room:settings_updated', result);
-        io.emit('rooms:updated', { reason: 'settings_updated', roomId: targetRoomId });
-        if (typeof ack === 'function') ack({ ok: true, ...result });
-      } catch (err) {
-        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+          roomPin,
+          superAdminSeatEnabled,
+          roomThemeId,
+          customBgUrl
+        },
+        ack
+      ) => {
+        try {
+          const targetRoomId = roomId || currentRoomId;
+          const result = roomManager.updateRoomSettings(targetRoomId, actorId || currentUserId, {
+            title,
+            coverUrl,
+            activeSeatCount,
+            stageStyle,
+            isLocked,
+            roomPin,
+            superAdminSeatEnabled,
+            roomThemeId,
+            customBgUrl
+          });
+          const room = roomManager.getRoom(targetRoomId);
+          io.to(targetRoomId).emit('room:settings_updated', result);
+          if (room && typeof superAdminSeatEnabled === 'boolean') {
+            io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+          }
+          io.emit('rooms:updated', { reason: 'settings_updated', roomId: targetRoomId });
+          if (typeof ack === 'function') ack({ ok: true, ...result });
+        } catch (err) {
+          if (typeof ack === 'function') ack({ ok: false, error: err.message });
+        }
       }
-    });
+    );
 
     socket.on('room:assign_admin', ({ roomId, ownerId, targetUserId, makeAdmin }, ack) => {
       try {

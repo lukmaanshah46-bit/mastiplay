@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
+import '../models/masti_models.dart';
 import '../state/app_state.dart';
 
 void showSocialListsSheet(BuildContext context, AppState app, {int initialTab = 0}) {
@@ -73,11 +74,12 @@ void showSocialListsSheet(BuildContext context, AppState app, {int initialTab = 
                             final iFollow = state.isFollowingUser(uid) || (u['iFollow'] == true);
                             final isFriend = state.isFriendUser(uid) || (u['isFriend'] == true);
                             final avatarUrl = u['avatarUrl']?.toString() ?? '';
+                            final avatarProv = safeAvatarProvider(avatarUrl);
                             final name = u['displayName']?.toString() ?? 'User';
                             return ListTile(
                               leading: CircleAvatar(
-                                backgroundImage: avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
-                                child: avatarUrl.isEmpty ? Text(name.characters.first.toUpperCase()) : null,
+                                backgroundImage: avatarProv,
+                                child: avatarProv == null ? Text(name.characters.first.toUpperCase()) : null,
                               ),
                               title: Text('$name (${u['mastiId'] ?? uid})', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold)),
                               subtitle: Text(
@@ -191,11 +193,12 @@ void showInboxThreadsSheet(BuildContext context, AppState app, {GlobalKey? scree
                                     ? '📸 Screenshot'
                                     : (type == 'audio' ? '🎤 Voice Audio' : (last['text']?.toString() ?? '')));
                             final avatar = partner['avatarUrl']?.toString() ?? '';
+                            final avatarProv = safeAvatarProvider(avatar);
                             final name = partner['displayName']?.toString() ?? 'User';
                             return ListTile(
                               leading: CircleAvatar(
-                                backgroundImage: avatar.isNotEmpty ? NetworkImage(avatar) : null,
-                                child: avatar.isEmpty ? Text(name.characters.first.toUpperCase()) : null,
+                                backgroundImage: avatarProv,
+                                child: avatarProv == null ? Text(name.characters.first.toUpperCase()) : null,
                               ),
                               title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                               subtitle: Text(preview, maxLines: 1, overflow: TextOverflow.ellipsis),
