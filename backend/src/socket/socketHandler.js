@@ -1,6 +1,17 @@
 const { checkContentSafety } = require('../services/inboxService');
 
 function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService, inboxService }) {
+  const pendingDisconnectTimers = new Map();
+  const clearPendingLeave = (rId, uId) => {
+    if (!rId || !uId) return;
+    const key = `${rId}::${uId}`;
+    const timer = pendingDisconnectTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      pendingDisconnectTimers.delete(key);
+    }
+  };
+
   function notifyFollowersAndFriends(actorUser, payload) {
     if (!authService || !actorUser) return;
     try {
@@ -104,7 +115,8 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
 
     socket.on('room:join', ({ roomId, userId, roomPin }, ack) => {
       try {
-        if (currentRoomId) {
+        clearPendingLeave(roomId, userId);
+        if (currentRoomId && currentRoomId !== roomId) {
           socket.leave(currentRoomId);
           roomManager.leaveRoom(currentRoomId, currentUserId);
         }
@@ -240,6 +252,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     socket.on('seat:take', ({ roomId, userId, seatIndex }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
+        clearPendingLeave(targetRoomId, userId || currentUserId);
         if (targetRoomId && !socket.rooms.has(targetRoomId)) {
           socket.join(targetRoomId);
           currentRoomId = targetRoomId;
@@ -633,13 +646,22 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         }
       }
       if (currentRoomId && currentUserId) {
-        roomManager.leaveRoom(currentRoomId, currentUserId);
-        socket.to(currentRoomId).emit('room:viewer_left', { userId: currentUserId });
-        const room = roomManager.getRoom(currentRoomId);
-        if (room) {
-          io.to(currentRoomId).emit('room:seats_updated', { seats: room.seats });
-        }
-        io.emit('rooms:updated', { reason: 'presence_changed', roomId: currentRoomId });
+        const leftRoomId = currentRoomId;
+        const leftUserId = currentUserId;
+        clearPendingLeave(leftRoomId, leftUserId);
+        const timer = setTimeout(() => {
+          pendingDisconnectTimers.delete(`${leftRoomId}::${leftUserId}`);
+          if (authService && authService.isUserOnline(leftUserId)) return;
+          roomManager.leaveRoom(leftRoomId, leftUserId);
+          io.to(leftRoomId).emit('room:viewer_left', { userId: leftUserId });
+          const room = roomManager.getRoom(leftRoomId);
+          if (room) {
+            io.to(leftRoomId).emit('room:seats_updated', { seats: room.seats });
+          }
+          io.emit('rooms:updated', { reason: 'presence_changed', roomId: leftRoomId });
+        }, 18000);
+        if (typeof timer.unref === 'function') timer.unref();
+        pendingDisconnectTimers.set(`${leftRoomId}::${leftUserId}`, timer);
       }
     });
   });

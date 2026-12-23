@@ -1407,6 +1407,31 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       }
     });
+    _presenceSocket!.on('branding:updated', (_) async {
+      try {
+        final cfg = await api.getJson('/config', timeout: const Duration(seconds: 6));
+        final brand = cfg['branding'] as Map<String, dynamic>?;
+        if (brand != null) {
+          appName = brand['appName']?.toString() ?? appName;
+          tagline = brand['tagline']?.toString() ?? tagline;
+          launcherAlias = brand['launcherAlias']?.toString() ?? launcherAlias;
+        }
+        if (cfg['themes'] is List) {
+          themes = (cfg['themes'] as List).map((e) => MastiTheme.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        }
+        if (cfg['dpFrames'] is List) {
+          dpFrames = (cfg['dpFrames'] as List).map((e) => DpFrame.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        }
+        if (cfg['entryEffects'] is List) {
+          entryEffects = (cfg['entryEffects'] as List).map((e) => EntryEffectItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        }
+        if (cfg['micRings'] is List) {
+          micRings = (cfg['micRings'] as List).map((e) => MicRingItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        }
+        await refreshRooms();
+        notifyListeners();
+      } catch (_) {}
+    });
     _presenceSocket!.on('user:updated', (data) {
       if (data is Map && user != null) {
         final updated = MastiUser.fromJson(Map<String, dynamic>.from(data));

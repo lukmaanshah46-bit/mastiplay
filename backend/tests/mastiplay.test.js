@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.22');
+    assert.equal(updJson.latestVersionName, '1.0.23');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.22'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.23'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -831,12 +831,59 @@ test('Room stays live after owner leaves with seated guest, and 7-day trial / le
     services.roomManager.takeSeat(room.id, guest.id, 3);
     services.roomManager.leaveRoom(room.id, host.id);
 
-    const liveRoom = services.roomManager.listRooms().find((r) => r.id === room.id);
-    assert.ok(liveRoom);
-    assert.equal(liveRoom.occupiedSeats, 1);
-    assert.equal(liveRoom.isLive, true);
-    assert.equal(services.roomManager.getRoom(room.id).seats[3].userId, guest.id);
+  const liveRoom = services.roomManager.listRooms().find((r) => r.id === room.id);
+  assert.ok(liveRoom);
+  assert.equal(liveRoom.occupiedSeats, 1);
+  assert.equal(liveRoom.isLive, true);
+  assert.equal(services.roomManager.getRoom(room.id).seats[3].userId, guest.id);
+} finally {
+  await new Promise((res) => server.close(res));
+}
+});
+
+test('Delta lite room snapshot, REST seat fallback & socket same-room reconnect preserve seat cleanly', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const s1 = Client(baseUrl);
+  try {
+    const u = services.authService.upsertSyncedUser({
+      id: 'usr_realme_persist',
+      mastiId: 'MP-778899',
+      displayName: 'RealmeUser'
+    });
+    const host = services.authService.upsertSyncedUser({
+      id: 'usr_host_delta',
+      mastiId: 'MP-778800',
+      displayName: 'HostDelta'
+    });
+    const room = services.roomManager.ensureUserPersonalRoom(host);
+
+    await new Promise((res) => s1.on('connect', res));
+    await new Promise((res) => s1.emit('room:join', { roomId: room.id, userId: u.id }, res));
+
+    // REST fallback seat take succeeds and moves user cleanly
+    const restRes = await fetch(`${baseUrl}/api/rooms/${room.id}/seats/take`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u.id, seatIndex: 4 })
+    });
+    assert.equal(restRes.status, 200);
+    const restBody = await restRes.json();
+    assert.equal(restBody.ok, true);
+    assert.equal(restBody.seat.seatIndex, 4);
+
+    // Same-room reconnect (e.g. Realme 1 background resume) preserves seat 4
+    const rejoin = await new Promise((res) => s1.emit('room:join', { roomId: room.id, userId: u.id }, res));
+    assert.equal(rejoin.ok, true);
+    assert.equal(rejoin.room.seats[4].userId, u.id);
+
+    // Lite delta poll returns unchanged:true when syncVersion matches
+    const v = rejoin.room.syncVersion;
+    const liteRes = await fetch(`${baseUrl}/api/rooms/${room.id}?lite=1&sinceVersion=${v}`);
+    const liteBody = await liteRes.json();
+    assert.equal(liteBody.room.unchanged, true);
+    assert.equal(liteBody.room.syncVersion, v);
   } finally {
+    s1.disconnect();
     await new Promise((res) => server.close(res));
   }
 });

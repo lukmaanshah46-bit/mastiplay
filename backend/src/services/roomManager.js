@@ -226,6 +226,7 @@ class RoomManager {
       stageStyle: 'mehfil', // 'couple' | 'mehfil' | 'party'
       isLocked: false,
       roomPin: '',
+      syncVersion: 1,
       freePreviewSeconds: FREE_PREVIEW_SECONDS,
       accessMode: 'preview_3m', // 'preview_3m' | 'open_all' | 'approved_only'
       seats,
@@ -363,6 +364,7 @@ class RoomManager {
       room.seats[0].avatarUrl = user.avatarUrl || room.coverUrl;
       room.seats[0].activeFrameId = user.activeFrameId || 'frame_starter_glow';
     }
+    this._bumpSyncVersion(room);
 
     // Record visitor entry so room owner/users can see every ID that visited
     room.visitorHistory.unshift({
@@ -394,6 +396,13 @@ class RoomManager {
         seat.voiceChanger = 'normal';
       }
     }
+    this._bumpSyncVersion(room);
+  }
+
+  _bumpSyncVersion(room) {
+    if (!room) return 1;
+    room.syncVersion = (room.syncVersion || 1) + 1;
+    return room.syncVersion;
   }
 
   takeSeat(roomId, userId, preferredSeatIndex = null) {
@@ -470,6 +479,7 @@ class RoomManager {
     targetSeat.isSpeakerOn = true;
     targetSeat.voiceChanger = 'normal';
     targetSeat.noiseCancellation = true;
+    this._bumpSyncVersion(room);
     return targetSeat;
   }
 
@@ -484,6 +494,7 @@ class RoomManager {
     seat.isMuted = false;
     seat.isSpeaking = false;
     seat.voiceChanger = 'normal';
+    this._bumpSyncVersion(room);
     return seat;
   }
 
@@ -622,6 +633,7 @@ class RoomManager {
       room.seats[1].voiceChanger = 'normal';
     }
 
+    this._bumpSyncVersion(room);
     this._notifyChange();
     return {
       roomId,
@@ -707,6 +719,7 @@ class RoomManager {
     if (typeof roomPin === 'string' && roomPin.trim()) {
       room.roomPin = roomPin.trim().slice(0, 8);
     }
+    this._bumpSyncVersion(room);
 
     const actor = this.authService.getUserById(actorId);
     const updatedByName = actor?.displayName || 'Moderator';
@@ -952,11 +965,22 @@ class RoomManager {
       .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
   }
 
-  getRoomSnapshot(roomId, viewerUserId = null, nowMs = Date.now()) {
+  getRoomSnapshot(roomId, viewerUserId = null, nowMs = Date.now(), { lite = false, sinceVersion = 0 } = {}) {
     const room = this.rooms.get(roomId);
     if (!room) return null;
+    const ver = room.syncVersion || 1;
+    if (lite && sinceVersion > 0 && sinceVersion === ver) {
+      return {
+        id: room.id,
+        unchanged: true,
+        syncVersion: ver,
+        viewerCount: room.viewers.size,
+        media: this.syncEngine.snapshot(room.media, nowMs)
+      };
+    }
     return {
       id: room.id,
+      syncVersion: ver,
       title: room.title,
       category: room.category,
       ownerId: room.ownerId,
@@ -977,7 +1001,7 @@ class RoomManager {
       superAdmins: Array.from(room.superAdmins),
       admins: Array.from(room.admins),
       blockedViewers: Array.from(room.blockedViewers),
-      visitorHistory: room.visitorHistory.slice(0, 30),
+      visitorHistory: lite ? [] : room.visitorHistory.slice(0, 30),
       topContributors: this.getTopContributors(roomId),
       pendingApprovals: Array.from(room.pendingApprovals),
       chatMessages: room.chatMessages.slice(-40),

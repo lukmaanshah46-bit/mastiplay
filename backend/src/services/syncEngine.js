@@ -16,7 +16,7 @@ class SyncEngine {
     durationMs = 596000,
     maxQuality = '720p',
     minQuality = '144p',
-    selectedQuality = 'auto'
+    selectedQuality = '360p'
   } = {}) {
     return {
       mediaUrl,

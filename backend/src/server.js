@@ -26,7 +26,10 @@ function createMastiPlayApp(options = {}) {
   const server = http.createServer(app);
   const io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST', 'PUT'] },
-    maxHttpBufferSize: 8 * 1024 * 1024
+    maxHttpBufferSize: 8 * 1024 * 1024,
+    pingTimeout: 45000,
+    pingInterval: 15000,
+    connectTimeout: 20000
   });
 
   const brandingStore = new BrandingStore();

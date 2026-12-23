@@ -221,7 +221,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.22',
+      serverVersion: '1.0.23',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -556,9 +556,27 @@ function createApiRouter({
   });
 
   router.get('/rooms/:roomId', (req, res) => {
-    const snapshot = roomManager.getRoomSnapshot(req.params.roomId, req.query.userId || null);
+    const snapshot = roomManager.getRoomSnapshot(req.params.roomId, req.query.userId || null, Date.now(), {
+      lite: req.query.lite === '1',
+      sinceVersion: Number(req.query.sinceVersion || 0)
+    });
     if (!snapshot) return res.status(404).json({ error: 'Room not found' });
     res.json({ room: snapshot });
+  });
+
+  router.post('/rooms/:roomId/seats/take', (req, res) => {
+    try {
+      const { userId, seatIndex } = req.body || {};
+      const seat = roomManager.takeSeat(req.params.roomId, userId, seatIndex);
+      const room = roomManager.getRoom(req.params.roomId);
+      if (io && room) {
+        io.to(room.id).emit('room:seats_updated', { seats: room.seats });
+        io.emit('rooms:updated', { reason: 'seat_taken', roomId: room.id });
+      }
+      res.json({ ok: true, seat, seats: room?.seats || [] });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
   });
 
   router.post('/abr/recommend', (req, res) => {
@@ -732,17 +750,17 @@ function createApiRouter({
         ).then((r) => r.json())
       ]);
 
-      if (audiusRes.status === 'fulfilled' && Array.isArray(audiusRes.value?.data)) {
-        for (const t of audiusRes.value.data.slice(0, 8)) {
-          if (!t?.id || !t?.title) continue;
+      if (itunesInRes.status === 'fulfilled' && Array.isArray(itunesInRes.value?.results)) {
+        for (const item of itunesInRes.value.results) {
+          if (!item?.previewUrl) continue;
           pushTrack({
-            id: `aud_${t.id}`,
-            title: String(t.title),
-            artist: String(t.user?.name || 'Artist'),
-            artworkUrl: String(t.artwork?.['150x150'] || t.artwork?.['480x480'] || ''),
-            streamUrl: `https://discoveryprovider.audius.co/v1/tracks/${encodeURIComponent(t.id)}/stream?app_name=MastiPlay`,
-            durationSec: Number(t.duration || 180),
-            badge: 'Full Track'
+            id: `it_${item.trackId}`,
+            title: String(item.trackName || 'Track'),
+            artist: String(item.artistName || 'Artist'),
+            artworkUrl: String(item.artworkUrl100 || ''),
+            streamUrl: String(item.previewUrl),
+            durationSec: Math.round(Number(item.trackTimeMillis || 30000) / 1000),
+            badge: 'Low-Data AAC'
           });
         }
       }
@@ -757,22 +775,22 @@ function createApiRouter({
             artworkUrl: String(d.album?.cover_medium || d.album?.cover || ''),
             streamUrl: String(d.preview),
             durationSec: Number(d.duration || 30),
-            badge: 'Deezer Global'
+            badge: 'Low-Data MP3'
           });
         }
       }
 
-      if (itunesInRes.status === 'fulfilled' && Array.isArray(itunesInRes.value?.results)) {
-        for (const item of itunesInRes.value.results) {
-          if (!item?.previewUrl) continue;
+      if (audiusRes.status === 'fulfilled' && Array.isArray(audiusRes.value?.data)) {
+        for (const t of audiusRes.value.data.slice(0, 8)) {
+          if (!t?.id || !t?.title) continue;
           pushTrack({
-            id: `it_${item.trackId}`,
-            title: String(item.trackName || 'Track'),
-            artist: String(item.artistName || 'Artist'),
-            artworkUrl: String(item.artworkUrl100 || ''),
-            streamUrl: String(item.previewUrl),
-            durationSec: Math.round(Number(item.trackTimeMillis || 30000) / 1000),
-            badge: 'India / Global'
+            id: `aud_${t.id}`,
+            title: String(t.title),
+            artist: String(t.user?.name || 'Artist'),
+            artworkUrl: String(t.artwork?.['150x150'] || t.artwork?.['480x480'] || ''),
+            streamUrl: `https://discoveryprovider.audius.co/v1/tracks/${encodeURIComponent(t.id)}/stream?app_name=MastiPlay`,
+            durationSec: Number(t.duration || 180),
+            badge: 'Full Track'
           });
         }
       }
@@ -837,7 +855,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9024 : isArm32 ? 6024 : 7024;
+    let latestVersionCode = isX86 ? 9025 : isArm32 ? 6025 : 7025;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -858,7 +876,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7024;
+        latestVersionCode = 7025;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -868,16 +886,16 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Fixed 2-Way WebRTC HD Voice Renegotiation (Audience -> Seat SendRecv Upgrade, ICE Queue & Glare Rollback)',
-      'Fixed User DP Live Sync Across All Rooms, Seats, Visitors & Safety Filter Base64 Support',
-      'Screen Keep-Awake on Foreground + Background Voice Call Mic on Screen Lock',
-      'Top Row Owner + Optional Super Admin VIP Seat (ON/OFF) + Looping Custom GIF Room Themes + Bubble Chat'
+      'Ultra-Low Data Mode: 95% Less Room Poll Data (Delta syncVersion) + 18kbps Opus DTX Voice + Song Local Cache',
+      'Dynamic Server Config Sync: Themes, Gifts, Frames, Banners & Feature Rules Update Without Rebuilding APKs',
+      'Expanded Crystal-Transparent Bubble-Free Chat + App-Wide Gaming Wins Ticker & 7-Day Free Pass',
+      'Smooth RepaintBoundary Rendering, Cached GIF Loops (0KB Re-fetch), and Full Room Name Display'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.22',
+      latestVersionName: '1.0.23',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -887,7 +905,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.22`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.23`
     });
   });
 
@@ -921,7 +939,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.22.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.23.apk`);
   });
 
   router.get('/apks', (req, res) => {

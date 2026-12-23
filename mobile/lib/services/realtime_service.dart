@@ -276,21 +276,45 @@ class RealtimeService {
 
   Future<Map<String, dynamic>?> emitWithAck(String event, Map<String, dynamic> payload) async {
     if (!isConnected) {
-      for (var i = 0; i < 15 && !isConnected; i++) {
+      try {
+        _socket?.connect();
+      } catch (_) {}
+      for (var i = 0; i < 40 && !isConnected; i++) {
         await Future.delayed(const Duration(milliseconds: 200));
       }
       if (!isConnected) return null;
     }
     final completer = Completer<Map<String, dynamic>?>();
     _socket!.emitWithAck(event, payload, ack: (resp) {
+      final raw = (resp is List && resp.isNotEmpty) ? resp.first : resp;
       if (!completer.isCompleted) {
-        completer.complete(resp is Map ? Map<String, dynamic>.from(resp) : null);
+        completer.complete(raw is Map ? Map<String, dynamic>.from(raw) : null);
       }
     });
-    return completer.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
+    return completer.future.timeout(const Duration(seconds: 12), onTimeout: () => null);
   }
 
-  // --- WebRTC P2P HD Voice (Audio-Only, completely isolated from Movie VideoPlayer) ---
+  String _optimizeVoiceSdp(String sdp) {
+    // Low-data wideband voice: Opus 18 kbps VBR + Discontinuous Transmission (near-0 bytes during silence)
+    final lines = sdp.split('\r\n');
+    final out = <String>[];
+    for (final line in lines) {
+      if (line.startsWith('a=fmtp:') && line.contains('minptime=')) {
+        var patched = line;
+        if (!patched.contains('usedtx=')) patched = '$patched;usedtx=1';
+        if (!patched.contains('cbr=')) patched = '$patched;cbr=0';
+        if (!patched.contains('stereo=')) patched = '$patched;stereo=0';
+        if (!patched.contains('maxplaybackrate=')) patched = '$patched;maxplaybackrate=16000';
+        if (!patched.contains('maxaveragebitrate=')) patched = '$patched;maxaveragebitrate=18000';
+        out.add(patched);
+      } else {
+        out.add(line);
+      }
+    }
+    return out.join('\r\n');
+  }
+
+  // --- WebRTC P2P HD Voice (Audio-Only, Ultra-Low Data, completely isolated from Movie VideoPlayer) ---
   Future<void> initLocalVoiceTrack({bool speakerOn = true}) async {
     _speakerEnabled = speakerOn;
     if (_localVoiceStream != null) {
@@ -307,8 +331,6 @@ class RealtimeService {
     try {
       _localVoiceStream = await navigator.mediaDevices.getUserMedia({
         'audio': {
-          'sampleRate': 48000,
-          'channelCount': 1,
           'echoCancellation': true,
           'noiseSuppression': true,
           'autoGainControl': true,
@@ -316,9 +338,21 @@ class RealtimeService {
         'video': false,
       });
       await Helper.setSpeakerphoneOn(speakerOn);
+      final tracks = _localVoiceStream?.getAudioTracks() ?? [];
+      if (tracks.isNotEmpty) {
+        try {
+          await Helper.setMicrophoneMute(_micMuted, tracks.first);
+        } catch (_) {}
+      }
       setMicMuted(_micMuted);
     } catch (e) {
-      debugPrint('WebRTC mic init fallback: $e');
+      try {
+        _localVoiceStream = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+        await Helper.setSpeakerphoneOn(speakerOn);
+        setMicMuted(_micMuted);
+      } catch (e2) {
+        debugPrint('WebRTC mic init fallback: $e / $e2');
+      }
     }
   }
 
@@ -331,9 +365,8 @@ class RealtimeService {
         try {
           final transceivers = await pc.getTransceivers();
           for (final t in transceivers) {
-            if (t.sender.track?.kind == 'audio' || t.receiver.track?.kind == 'audio') {
+            if (t.sender.track?.kind == 'audio') {
               await t.sender.replaceTrack(null);
-              await t.setDirection(TransceiverDirection.RecvOnly);
             }
           }
           final senders = await pc.getSenders();
@@ -362,6 +395,9 @@ class RealtimeService {
     if (tracks.isEmpty) return;
     final audioTrack = tracks.first;
     audioTrack.enabled = true;
+    try {
+      await Helper.setMicrophoneMute(false, audioTrack);
+    } catch (_) {}
     for (final entry in _peers.entries) {
       final peerId = entry.key;
       final pc = entry.value;
@@ -400,6 +436,9 @@ class RealtimeService {
   Future<void> syncSeatVoicePeers(String myUserId, String roomId, List<dynamic> seatedUserIds) async {
     _selfUserId = myUserId;
     final activeIds = seatedUserIds.map((e) => e.toString()).where((id) => id.isNotEmpty).toSet();
+    _roomPeers
+      ..clear()
+      ..addAll(activeIds);
     final staleIds = _peers.keys.where((k) => !activeIds.contains(k)).toList();
     for (final stale in staleIds) {
       _pendingIce.remove(stale);
@@ -410,9 +449,15 @@ class RealtimeService {
       if (peerId == myUserId) continue;
       await _enqueuePeerOp(peerId, () async {
         if (_peers.containsKey(peerId)) return;
-        // Polite tie-breaker avoids glare; audience listeners always initiate receive-only peer if absent
+        // Polite tie-breaker avoids glare; schedule 1.5s safety initiation so 2-way voice never stalls
         if (myUserId.compareTo(peerId) < 0 || !iAmSeated) {
           await _callPeerInternal(peerId, roomId, callerIsSeated: iAmSeated);
+        } else {
+          Future.delayed(const Duration(milliseconds: 1500), () {
+            if (_roomPeers.contains(peerId) && !_peers.containsKey(peerId)) {
+              callPeer(peerId, roomId, callerIsSeated: iAmSeated);
+            }
+          });
         }
       });
     }
@@ -425,9 +470,16 @@ class RealtimeService {
         {'urls': 'stun:stun.l.google.com:19302'},
         {'urls': 'stun:stun1.l.google.com:19302'},
         {'urls': 'stun:stun2.l.google.com:19302'},
-        {'urls': 'stun:stun3.l.google.com:19302'},
-        {'urls': 'stun:stun4.l.google.com:19302'},
         {'urls': 'stun:stun.cloudflare.com:3478'},
+        {
+          'urls': [
+            'turn:openrelay.metered.ca:80',
+            'turn:openrelay.metered.ca:443',
+            'turn:openrelay.metered.ca:443?transport=tcp',
+          ],
+          'username': 'openrelayproject',
+          'credential': 'openrelayproject',
+        },
       ],
       'sdpSemantics': 'unified-plan',
       'iceCandidatePoolSize': 4,
@@ -496,11 +548,12 @@ class RealtimeService {
         'optional': [],
       });
       if (pc.signalingState != RTCSignalingState.RTCSignalingStateStable) return;
-      await pc.setLocalDescription(offer);
+      final optOffer = RTCSessionDescription(_optimizeVoiceSdp(offer.sdp ?? ''), offer.type);
+      await pc.setLocalDescription(optOffer);
       _socket?.emit('webrtc:offer', {
         'targetUserId': remoteUserId,
         'roomId': roomId,
-        'sdp': (await pc.getLocalDescription())?.toMap() ?? offer.toMap(),
+        'sdp': (await pc.getLocalDescription())?.toMap() ?? optOffer.toMap(),
       });
     } finally {
       _makingOffer.remove(remoteUserId);
@@ -578,14 +631,15 @@ class RealtimeService {
         'mandatory': {'OfferToReceiveAudio': true, 'OfferToReceiveVideo': false},
         'optional': [],
       });
-      await pc.setLocalDescription(answer);
+      final optAnswer = RTCSessionDescription(_optimizeVoiceSdp(answer.sdp ?? ''), answer.type);
+      await pc.setLocalDescription(optAnswer);
       try {
         await Helper.setSpeakerphoneOn(_speakerEnabled);
       } catch (_) {}
       _socket?.emit('webrtc:answer', {
         'targetUserId': fromUser,
         'roomId': roomId,
-        'sdp': answer.toMap(),
+        'sdp': optAnswer.toMap(),
       });
     });
   }

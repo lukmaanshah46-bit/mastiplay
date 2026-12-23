@@ -98,7 +98,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   final ValueNotifier<double> _micLevelNotifier = ValueNotifier<double>(0.0);
   bool _resumedFromMinimize = false;
   String _voiceChanger = 'normal';
-  String _selectedQuality = 'auto';
+  String _selectedQuality = '360p';
+  bool _dataSaverEnabled = true;
+  int _lastRoomSyncVersion = 0;
 
   int _previewRemainingSec = 180;
   bool _previewUnlocked = false;
@@ -371,8 +373,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (user == null) return;
     _previewUnlocked = user.id == widget.roomSummary.ownerId;
 
-    // Load local Room DP fallback cleanly; background themes follow live server state
+    // Load cached Room DP, Data Saver preference & global gaming wins without pulling bulky base64 every poll
     try {
+      final ds = await app.native.loadPref('data_saver_enabled');
+      if (ds == '0' && mounted) {
+        setState(() {
+          _dataSaverEnabled = false;
+          _selectedQuality = 'auto';
+        });
+      }
       final savedDp = await app.native.loadPref('room_dp_${widget.roomSummary.id}');
       if (savedDp != null && savedDp.isNotEmpty && (_roomDpUrl.isEmpty || _roomDpUrl.contains('picsum.photos')) && mounted) {
         setState(() => _roomDpUrl = savedDp);
@@ -404,17 +413,35 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       gender: user.gender,
     );
 
-    // Background 2-second live sync pulse so seat shifts, DPs, GIF themes & roles stay synced with near-zero delay
-    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    // Lightweight 8-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
+    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 8), (_) async {
       if (!mounted) return;
       try {
         final snap = await app.api.getJson(
-          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}?userId=${Uri.encodeComponent(user.id)}&t=${DateTime.now().millisecondsSinceEpoch}',
+          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}?userId=${Uri.encodeComponent(user.id)}&lite=1&sinceVersion=$_lastRoomSyncVersion&t=${DateTime.now().millisecondsSinceEpoch}',
           timeout: const Duration(seconds: 5),
         );
         final roomMap = snap['room'];
         if (roomMap is Map && mounted) {
           final rm = Map<String, dynamic>.from(roomMap);
+          if (rm['syncVersion'] != null) {
+            _lastRoomSyncVersion = (rm['syncVersion'] as num).toInt();
+          }
+          if (rm['unchanged'] == true) {
+            if (rm['viewerCount'] != null) {
+              final nextC = (rm['viewerCount'] as num).toInt();
+              if (nextC != _liveViewerCount) setState(() => _liveViewerCount = nextC);
+            }
+            if (rm['media'] is Map) {
+              final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
+              final incomingUrl = syncedMedia['mediaUrl']?.toString() ?? '';
+              if (incomingUrl.isNotEmpty &&
+                  (incomingUrl != _currentMediaUrl || (syncedMedia['isPlaying'] == true && !_videoModeEnabled && !_audioPlayerMode))) {
+                await _applySyncedMedia(syncedMedia);
+              }
+            }
+            return;
+          }
           final nextTitle = rm['title']?.toString() ?? _roomTitle;
           final nextDp = (rm['coverUrl'] != null && rm['coverUrl'].toString().isNotEmpty)
               ? rm['coverUrl'].toString()
@@ -916,6 +943,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Future<void> _applySyncedMedia(Map<String, dynamic> media) async {
     final incomingUrl = media['mediaUrl']?.toString().trim() ?? '';
+    final isAudioMedia = media['mediaType']?.toString() == 'audio';
+    if (isAudioMedia && incomingUrl.isNotEmpty) {
+      if (incomingUrl != _currentMediaUrl || !_audioPlayerMode) {
+        if (mounted) {
+          setState(() {
+            _audioPlayerMode = true;
+            _videoModeEnabled = false;
+            _youtubeMode = false;
+            _liveTvMode = false;
+            _audioTrackTitle = media['title']?.toString() ?? _audioTrackTitle;
+          });
+        }
+        await _switchMovieSource(incomingUrl, audioOnly: true);
+      }
+      return;
+    }
     if (incomingUrl.isEmpty) {
       if (_youtubeMode || _liveTvMode || _audioPlayerMode) return;
     } else if (_isDirectMediaUrl(incomingUrl)) {
@@ -1128,7 +1171,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     final localPath = track['localPath']?.toString() ?? '';
     final streamUrl = track['streamUrl']?.toString() ?? '';
-    final playable = (localPath.isNotEmpty && File(localPath).existsSync()) ? localPath : streamUrl;
+    final cachedMatch = app.downloadedSongs.firstWhere(
+      (s) => s['streamUrl']?.toString() == streamUrl && (s['localPath']?.toString().isNotEmpty == true),
+      orElse: () => {},
+    );
+    final cachedPath = cachedMatch['localPath']?.toString() ?? '';
+    final playable = (localPath.isNotEmpty && File(localPath).existsSync())
+        ? localPath
+        : ((cachedPath.isNotEmpty && File(cachedPath).existsSync()) ? cachedPath : streamUrl);
     if (playable.isEmpty) return;
 
     setState(() {
@@ -1144,11 +1194,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _scheduleDiscCollapse();
     await app.recordPlayedSong(track);
     await _switchMovieSource(playable, audioOnly: true);
+    if (_dataSaverEnabled && streamUrl.startsWith('http') && playable == streamUrl) {
+      // Cache audio track on disk once so replays/loops consume 0 KB mobile data
+      unawaited(app.downloadSongOffline(track));
+    }
     if (streamUrl.startsWith('http')) {
       _rt.emitWithAck('media:action', {
         'roomId': widget.roomSummary.id,
         'action': 'play',
         'mediaUrl': streamUrl,
+        'mediaType': 'audio',
         'title': _audioTrackTitle,
       });
     }
@@ -3128,14 +3183,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     } else {
       await _activateSeatMicHardware(app, user);
     }
-    final ack = await _rt.emitWithAck('seat:take', {
+    var ack = await _rt.emitWithAck('seat:take', {
       'roomId': widget.roomSummary.id,
       'userId': user.id,
       'seatIndex': idx,
     });
-    if (ack != null && ack['ok'] == true && ack['seats'] is List && mounted) {
+    if (ack == null) {
+      try {
+        final rest = await app.api.postJson(
+          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/seats/take',
+          {'userId': user.id, 'seatIndex': idx},
+        );
+        ack = Map<String, dynamic>.from(rest);
+        unawaited(_syncRoomPresenceAndJoin(app, user));
+      } catch (_) {}
+    }
+    final resolvedAck = ack;
+    if (resolvedAck != null && resolvedAck['ok'] == true && resolvedAck['seats'] is List && mounted) {
       setState(() {
-        final parsed = (ack['seats'] as List)
+        final parsed = (resolvedAck['seats'] as List)
             .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
         while (parsed.length < 22) {
@@ -3153,7 +3219,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ack?['error']?.toString() ?? 'Seat shift did not reach server — try again')),
+          SnackBar(content: Text(resolvedAck?['error']?.toString() ?? 'Seat shift did not reach server — try again')),
         );
       }
     }
@@ -4501,8 +4567,28 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  canEditRoom ? 'Room Settings (Owner / Super Admin)' : 'Room Theme & Background Settings',
+                  canEditRoom ? 'Room Settings (Owner / Super Admin)' : 'Room Theme & Data Saver Settings',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Ultra Data Saver (Low-Data Audio/Video)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    _dataSaverEnabled
+                        ? 'ON: 18kbps DTX Voice, 360p Video, Song Auto-Cache & Delta Sync'
+                        : 'OFF: Full HD Video & Uncapped Audio Bitrate',
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                  value: _dataSaverEnabled,
+                  onChanged: (v) async {
+                    setState(() {
+                      _dataSaverEnabled = v;
+                      _selectedQuality = v ? '360p' : 'auto';
+                    });
+                    await app.native.savePref('data_saver_enabled', v ? '1' : '0');
+                    setSheetState(() {});
+                  },
                 ),
                 const SizedBox(height: 10),
                 const Text('🎨 Room Theme (Night City, Jungle, Starry) & Custom Photo:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
@@ -5408,6 +5494,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       url = 'https://$url';
     }
     final isDirectMedia = _isDirectMediaUrl(url);
+    if (!isDirectMedia && _dataSaverEnabled && !url.contains('vq=')) {
+      url = url.contains('?') ? '$url&vq=small' : '$url?vq=small';
+    }
     if (isDirectMedia) {
       setState(() {
         _liveTvMode = false;
