@@ -318,7 +318,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     } catch (_) {}
   }
 
-  Future<void> _syncRoomPresenceAndJoin(AppState app, MastiUser user) async {
+  Future<void> _syncRoomPresenceAndJoin(AppState app, MastiUser fallbackUser) async {
+    final user = app.user ?? fallbackUser;
+    final prevSeatedIdx = _seats.indexWhere((s) => s.userId == user.id);
+    final prevUnmuted = prevSeatedIdx >= 0 && !_micMuted;
     await _rt.emitWithAck('user:online', {
       'userId': user.id,
       'mastiId': user.mastiId,
@@ -408,13 +411,41 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+        if (!_isMeSeated(user.id) && prevSeatedIdx >= 0) {
+          // Auto-reclaim previous seat seamlessly after reconnect/app-switch/DP pick
+          final reclaimAck = await _rt.emitWithAck('seat:take', {
+            'roomId': widget.roomSummary.id,
+            'userId': user.id,
+            'seatIndex': prevSeatedIdx,
+            'mastiId': user.mastiId,
+            'displayName': user.displayName,
+            'avatarUrl': user.avatarUrl,
+            'deviceId': app.deviceId,
+          });
+          if (reclaimAck != null && reclaimAck['ok'] == true && reclaimAck['seats'] is List && mounted) {
+            setState(() {
+              final parsed = (reclaimAck['seats'] as List)
+                  .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+                  .toList();
+              while (parsed.length < 22) {
+                parsed.add(SeatInfo(seatIndex: parsed.length));
+              }
+              _seats = parsed;
+            });
+          }
+        }
         if (_isMeSeated(user.id)) {
           final mySeat = _seats.firstWhere((s) => s.userId == user.id);
-          final serverMuted = mySeat.preMuted || mySeat.isMuted;
+          final serverMuted = mySeat.preMuted || (prevSeatedIdx >= 0 ? !prevUnmuted : mySeat.isMuted);
           if (mounted) setState(() => _micMuted = serverMuted);
           if (!serverMuted) {
             final activated = await _activateSeatMicHardware(app, user);
             if (!activated && mounted) setState(() => _micMuted = true);
+            await _rt.emitWithAck('seat:audio_state', {
+              'roomId': widget.roomSummary.id,
+              'userId': user.id,
+              'isMuted': !activated,
+            });
           } else {
             await _releaseMicCompletely(app);
           }
@@ -592,7 +623,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
             final incomingUrl = syncedMedia['mediaUrl']?.toString() ?? '';
             if (incomingUrl.isNotEmpty &&
-                (incomingUrl != _currentMediaUrl || syncedMedia['isPlaying'] == true && !_videoModeEnabled)) {
+                (incomingUrl != _currentMediaUrl || (syncedMedia['isPlaying'] == true && !_videoModeEnabled && !_audioPlayerMode))) {
               await _applySyncedMedia(syncedMedia);
             }
           }
@@ -894,7 +925,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         }
       },
       onReconnect: () {
-        if (mounted) _syncRoomPresenceAndJoin(app, user);
+        if (mounted) _syncRoomPresenceAndJoin(app, _app.user ?? user);
       },
       onLikeHeartBurst: (data) {
         if (!mounted) return;
@@ -1123,7 +1154,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Future<void> _applySyncedMedia(Map<String, dynamic> media) async {
     final incomingUrl = media['mediaUrl']?.toString().trim() ?? '';
-    final isAudioMedia = media['mediaType']?.toString() == 'audio';
+    final lowUrl = incomingUrl.toLowerCase();
+    final isAudioMedia = media['mediaType']?.toString() == 'audio' ||
+        lowUrl.endsWith('.mp3') ||
+        lowUrl.endsWith('.m4a') ||
+        lowUrl.endsWith('.aac') ||
+        lowUrl.endsWith('.ogg') ||
+        lowUrl.endsWith('.flac') ||
+        lowUrl.contains('itunes.apple.com');
+    if (media['isPlaying'] != true && _audioPlayerMode && !isAudioMedia) {
+      return;
+    }
     if (isAudioMedia && incomingUrl.isNotEmpty) {
       if (incomingUrl != _currentMediaUrl || !_audioPlayerMode) {
         if (mounted) {
@@ -1557,6 +1598,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _controlsHideTimer?.cancel();
     _progressSaveTimer?.cancel();
     _minimizedOnExit = false;
+    try {
+      await _rt.emitWithAck('room:leave', {
+        'roomId': widget.roomSummary.id,
+        'userId': _app.user?.id,
+      }).timeout(const Duration(seconds: 2));
+    } catch (_) {}
     await _app.exitActiveRoom();
     if (mounted) Navigator.of(context).pop();
   }
@@ -1841,7 +1888,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ),
                 child: Column(
                   children: [
-                    if (_videoModeEnabled)
+                    if (_videoModeEnabled && !_audioPlayerMode)
                       (_isFullscreen
                           ? Expanded(child: RepaintBoundary(child: _buildVideoSection(app, theme)))
                           : RepaintBoundary(child: _buildVideoSection(app, theme))),
@@ -2783,7 +2830,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             if (!initialized) {
               initialized = true;
               runSearch(setSheetState, 'hindi bollywood hits');
-              Permission.audio.request().then((_) => state.refreshPhoneMusicLibrary()).catchError((_) {});
+              () async {
+                try {
+                  final a = await Permission.audio.request();
+                  if (!a.isGranted) {
+                    await Permission.storage.request();
+                  }
+                } catch (_) {
+                  try {
+                    await Permission.storage.request();
+                  } catch (_) {}
+                }
+                await state.refreshPhoneMusicLibrary();
+                if (ctx.mounted) setSheetState(() {});
+              }();
             }
             return SizedBox(
               height: MediaQuery.of(ctx).size.height * 0.78,
@@ -2880,8 +2940,39 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                     icon: const Icon(Icons.refresh, size: 16),
                                     label: const Text('Scan'),
                                     onPressed: () async {
-                                      await Permission.audio.request();
+                                      bool granted = false;
+                                      try {
+                                        final a = await Permission.audio.request();
+                                        granted = a.isGranted;
+                                        if (!granted) {
+                                          final s = await Permission.storage.request();
+                                          granted = s.isGranted;
+                                        }
+                                      } catch (_) {
+                                        try {
+                                          final s = await Permission.storage.request();
+                                          granted = s.isGranted;
+                                        } catch (_) {}
+                                      }
                                       await state.refreshPhoneMusicLibrary();
+                                      if (ctx.mounted) setSheetState(() {});
+                                      if (mounted && state.phoneLibrarySongs.isEmpty) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              granted
+                                                  ? 'No MP3/audio songs found in Music or Downloads folders.'
+                                                  : 'Please allow Audio/Storage permission to view Phone Music.',
+                                            ),
+                                            action: granted
+                                                ? null
+                                                : SnackBarAction(
+                                                    label: 'Settings',
+                                                    onPressed: () => openAppSettings(),
+                                                  ),
+                                          ),
+                                        );
+                                      }
                                     },
                                   ),
                                 ],
@@ -3602,16 +3693,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               frameLevel: updated.frameLevels[updated.activeFrameId] ?? 1,
                               isMuted: _micMuted,
                               preMuted: _seats[idx].preMuted,
+                              isSpeakerOn: _speakerOn,
+                              voiceChanger: _voiceChanger,
+                              noiseCancellation: _noiseCancellation,
                             );
                           });
-                          await _rt.emitWithAck('seat:take', {
-                            'roomId': widget.roomSummary.id,
+                          await _rt.emitWithAck('user:online', {
                             'userId': updated.id,
-                            'seatIndex': idx,
                             'mastiId': updated.mastiId,
                             'displayName': updated.displayName,
                             'avatarUrl': updated.avatarUrl,
-                            'deviceId': app.deviceId,
+                            'userProfile': {
+                              'id': updated.id,
+                              'mastiId': updated.mastiId,
+                              'displayName': updated.displayName,
+                              'avatarUrl': updated.avatarUrl,
+                              'activeFrameId': updated.activeFrameId,
+                              'activeThemeId': updated.activeThemeId,
+                              'deviceId': app.deviceId,
+                            },
                           });
                           if (ctx.mounted) setSheetState(() {});
                         },
@@ -3640,7 +3740,39 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           if (err != null) {
                             ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
                           } else {
-                            setSheetState(() {});
+                            final updated = app.user!;
+                            setState(() {
+                              _seats[idx] = SeatInfo(
+                                seatIndex: idx,
+                                userId: updated.id,
+                                mastiId: updated.mastiId,
+                                displayName: updated.displayName,
+                                avatarUrl: updated.avatarUrl,
+                                activeFrameId: updated.activeFrameId,
+                                frameLevel: updated.frameLevels[updated.activeFrameId] ?? 1,
+                                isMuted: _micMuted,
+                                preMuted: _seats[idx].preMuted,
+                                isSpeakerOn: _speakerOn,
+                                voiceChanger: _voiceChanger,
+                                noiseCancellation: _noiseCancellation,
+                              );
+                            });
+                            await _rt.emitWithAck('user:online', {
+                              'userId': updated.id,
+                              'mastiId': updated.mastiId,
+                              'displayName': updated.displayName,
+                              'avatarUrl': updated.avatarUrl,
+                              'userProfile': {
+                                'id': updated.id,
+                                'mastiId': updated.mastiId,
+                                'displayName': updated.displayName,
+                                'avatarUrl': updated.avatarUrl,
+                                'activeFrameId': updated.activeFrameId,
+                                'activeThemeId': updated.activeThemeId,
+                                'deviceId': app.deviceId,
+                              },
+                            });
+                            if (ctx.mounted) setSheetState(() {});
                           }
                         }
                       },
@@ -3728,17 +3860,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               frameLevel: updatedUser.frameLevels[updatedUser.activeFrameId] ?? 1,
                               isMuted: _micMuted,
                               preMuted: _seats[idx].preMuted,
+                              isSpeakerOn: _speakerOn,
+                              voiceChanger: _voiceChanger,
+                              noiseCancellation: _noiseCancellation,
                             );
                           });
                           if (ctx.mounted) Navigator.pop(ctx);
-                          await _rt.emitWithAck('seat:take', {
-                            'roomId': widget.roomSummary.id,
+                          await _rt.emitWithAck('user:online', {
                             'userId': updatedUser.id,
-                            'seatIndex': idx,
                             'mastiId': updatedUser.mastiId,
                             'displayName': updatedUser.displayName,
                             'avatarUrl': updatedUser.avatarUrl,
-                            'deviceId': app.deviceId,
+                            'userProfile': {
+                              'id': updatedUser.id,
+                              'mastiId': updatedUser.mastiId,
+                              'displayName': updatedUser.displayName,
+                              'avatarUrl': updatedUser.avatarUrl,
+                              'activeFrameId': updatedUser.activeFrameId,
+                              'activeThemeId': updatedUser.activeThemeId,
+                              'deviceId': app.deviceId,
+                            },
                           });
                         },
                         child: const Text('Save Profile'),
@@ -3762,159 +3903,199 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundImage: safeAvatarProvider(seat.avatarUrl),
-                  child: safeAvatarProvider(seat.avatarUrl) != null ? null : Text(targetName.characters.first.toUpperCase()),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                    backgroundImage: safeAvatarProvider(seat.avatarUrl),
+                    child: safeAvatarProvider(seat.avatarUrl) != null ? null : Text(targetName.characters.first.toUpperCase()),
+                  ),
+                  title: Text(targetName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text('ID: ${seat.mastiId ?? targetId} • Seat ${idx + 1}'),
                 ),
-                title: Text(targetName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('ID: ${seat.mastiId ?? targetId} • Seat ${idx + 1}'),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    icon: const Icon(Icons.alternate_email),
-                    label: Text('Mention @$targetName'),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      setState(() => _mentionUserName = targetName);
-                      _chatFocus.requestFocus();
-                    },
-                  ),
-                  FilledButton.tonalIcon(
-                    icon: const Icon(Icons.card_giftcard),
-                    label: const Text('Send Gift'),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _openGiftSheet(app, recipientId: targetId);
-                    },
-                  ),
-                  FilledButton.tonalIcon(
-                    icon: Icon(app.isFriendUser(targetId)
-                        ? Icons.how_to_reg_rounded
-                        : (app.isFollowingUser(targetId) ? Icons.person_remove : Icons.person_add_alt_1_rounded)),
-                    label: Text(app.isFriendUser(targetId) ? 'Friend' : (app.isFollowingUser(targetId) ? 'Following' : 'Follow')),
-                    onPressed: () async {
-                      final msg = await app.toggleFollowUser(targetId);
-                      if (mounted && msg != null) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-                      }
-                    },
-                  ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.mail_outline_rounded, color: Colors.amber),
-                    label: const Text('Inbox DM'),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      showDirectChatSheet(
-                        context,
-                        app,
-                        {
-                          'id': targetId,
-                          'mastiId': seat.mastiId ?? targetId,
-                          'displayName': targetName,
-                          'avatarUrl': seat.avatarUrl ?? '',
-                          'isFriend': app.isFriendUser(targetId),
-                        },
-                        screenCaptureKey: _roomCaptureKey,
-                      );
-                    },
-                  ),
-                  if (canMod) ...[
-                    OutlinedButton.icon(
-                      icon: Icon(seat.isMuted ? Icons.mic : Icons.mic_off),
-                      label: Text(seat.isMuted ? 'Unmute' : 'Mute'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.tonalIcon(
+                      icon: Icon(app.isFriendUser(targetId)
+                          ? Icons.how_to_reg_rounded
+                          : (app.isFollowingUser(targetId) ? Icons.person_remove : Icons.person_add_alt_1_rounded)),
+                      label: Text(app.isFriendUser(targetId)
+                          ? 'Friends'
+                          : (app.isFollowingUser(targetId) ? 'Friend Request Sent' : 'Add Friend')),
                       onPressed: () async {
-                        Navigator.pop(ctx);
-                        await _onMicBadgeTapped(app, seat, idx);
+                        final msg = await app.toggleFollowUser(targetId);
+                        if (ctx.mounted) setSheetState(() {});
+                        if (mounted && msg != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                        }
                       },
                     ),
                     OutlinedButton.icon(
-                      icon: Icon(isTargetBlocked ? Icons.lock_open : Icons.block, color: Colors.redAccent),
-                      label: Text(isTargetBlocked ? 'Unblock' : 'Block'),
-                      onPressed: () async {
+                      icon: const Icon(Icons.mail_outline_rounded, color: Colors.amber),
+                      label: const Text('Message'),
+                      onPressed: () {
                         Navigator.pop(ctx);
-                        setState(() {
-                          if (isTargetBlocked) {
-                            _blockedUsers.remove(targetId);
-                          } else {
-                            _blockedUsers.add(targetId);
-                          }
-                        });
-                        await _rt.emitWithAck('room:viewer_control', {
-                          'roomId': widget.roomSummary.id,
-                          'ownerId': app.user!.id,
-                          'targetUserId': targetId,
-                          'decision': isTargetBlocked ? 'continue' : 'block',
-                        });
+                        showDirectChatSheet(
+                          context,
+                          app,
+                          {
+                            'id': targetId,
+                            'mastiId': seat.mastiId ?? targetId,
+                            'displayName': targetName,
+                            'avatarUrl': seat.avatarUrl ?? '',
+                            'isFriend': app.isFriendUser(targetId),
+                          },
+                          screenCaptureKey: _roomCaptureKey,
+                        );
                       },
                     ),
-                    for (final hrs in [1, 2, 3])
-                      OutlinedButton(
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.card_giftcard),
+                      label: const Text('Send Gift'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _openGiftSheet(app, recipientId: targetId);
+                      },
+                    ),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.alternate_email),
+                      label: Text('@$targetName'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        setState(() => _mentionUserName = targetName);
+                        _chatFocus.requestFocus();
+                      },
+                    ),
+                  ],
+                ),
+                if (canMod) ...[
+                  const Divider(height: 20),
+                  const Text('Moderation Controls:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.arrow_downward_rounded, color: Colors.orangeAccent),
+                        label: const Text('Drop Down (Off Seat)'),
                         onPressed: () async {
                           Navigator.pop(ctx);
                           setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
-                          await _rt.emitWithAck('room:kick_user', {
+                          await _rt.emitWithAck('seat:leave', {
                             'roomId': widget.roomSummary.id,
-                            'actorId': app.user!.id,
                             'targetUserId': targetId,
-                            'hours': hrs,
+                            'actorId': app.user!.id,
                           });
                         },
-                        child: Text('Kick ${hrs}h'),
                       ),
-                  ],
-                  if (_isOwner(app)) ...[
-                    ActionChip(
-                      label: Text(_superAdmins.contains(targetId) ? 'Remove Super Admin' : 'Make Super Admin (${_superAdmins.length}/4)'),
-                      onPressed: () async {
-                        Navigator.pop(ctx);
-                        final make = !_superAdmins.contains(targetId);
-                        await _rt.emitWithAck('room:assign_role', {
-                          'roomId': widget.roomSummary.id,
-                          'ownerId': app.user!.id,
-                          'targetUserId': targetId,
-                          'role': make ? 'super_admin' : 'none',
-                        });
-                        if (make && _superAdmins.length < 4) {
-                          setState(() => _superAdmins.add(targetId));
-                        } else {
-                          setState(() => _superAdmins.remove(targetId));
-                        }
-                      },
-                    ),
-                    ActionChip(
-                      label: Text(_normalAdmins.contains(targetId) ? 'Remove Admin' : 'Make Admin (${_normalAdmins.length}/30)'),
-                      onPressed: () async {
-                        Navigator.pop(ctx);
-                        final make = !_normalAdmins.contains(targetId);
-                        await _rt.emitWithAck('room:assign_role', {
-                          'roomId': widget.roomSummary.id,
-                          'ownerId': app.user!.id,
-                          'targetUserId': targetId,
-                          'role': make ? 'admin' : 'none',
-                        });
-                        if (make && _normalAdmins.length < 30) {
-                          setState(() => _normalAdmins.add(targetId));
-                        } else {
-                          setState(() => _normalAdmins.remove(targetId));
-                        }
-                      },
-                    ),
-                  ],
+                      OutlinedButton.icon(
+                        icon: Icon(seat.isMuted ? Icons.mic : Icons.mic_off),
+                        label: Text(seat.isMuted ? 'Unmute Mic' : 'Mute Mic'),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _onMicBadgeTapped(app, seat, idx);
+                        },
+                      ),
+                      for (final hrs in [1, 2, 24])
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.logout_rounded, size: 16, color: Colors.redAccent),
+                          onPressed: () async {
+                            Navigator.pop(ctx);
+                            setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
+                            await _rt.emitWithAck('room:kick_user', {
+                              'roomId': widget.roomSummary.id,
+                              'actorId': app.user!.id,
+                              'targetUserId': targetId,
+                              'hours': hrs,
+                            });
+                          },
+                          label: Text('Kick ${hrs}h'),
+                        ),
+                      OutlinedButton.icon(
+                        icon: Icon(isTargetBlocked ? Icons.lock_open : Icons.block, color: Colors.redAccent),
+                        label: Text(isTargetBlocked ? 'Unblock' : 'Block'),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          setState(() {
+                            if (isTargetBlocked) {
+                              _blockedUsers.remove(targetId);
+                            } else {
+                              _blockedUsers.add(targetId);
+                            }
+                          });
+                          await _rt.emitWithAck('room:viewer_control', {
+                            'roomId': widget.roomSummary.id,
+                            'ownerId': app.user!.id,
+                            'targetUserId': targetId,
+                            'decision': isTargetBlocked ? 'continue' : 'block',
+                          });
+                        },
+                      ),
+                    ],
+                  ),
                 ],
-              ),
-            ],
+                if (_isOwner(app)) ...[
+                  const Divider(height: 20),
+                  const Text('Admin Role Assignment:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.cyanAccent)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ActionChip(
+                        avatar: const Icon(Icons.security_rounded, size: 16, color: Colors.cyanAccent),
+                        label: Text(_normalAdmins.contains(targetId) ? 'Remove Admin' : 'Make Admin (${_normalAdmins.length}/30)'),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final make = !_normalAdmins.contains(targetId);
+                          await _rt.emitWithAck('room:assign_role', {
+                            'roomId': widget.roomSummary.id,
+                            'ownerId': app.user!.id,
+                            'targetUserId': targetId,
+                            'role': make ? 'admin' : 'none',
+                          });
+                          if (make && _normalAdmins.length < 30) {
+                            setState(() => _normalAdmins.add(targetId));
+                          } else {
+                            setState(() => _normalAdmins.remove(targetId));
+                          }
+                        },
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.star_rounded, size: 16, color: Colors.amberAccent),
+                        label: Text(_superAdmins.contains(targetId) ? 'Remove Super Admin' : 'Make Super Admin (${_superAdmins.length}/4)'),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final make = !_superAdmins.contains(targetId);
+                          await _rt.emitWithAck('room:assign_role', {
+                            'roomId': widget.roomSummary.id,
+                            'ownerId': app.user!.id,
+                            'targetUserId': targetId,
+                            'role': make ? 'super_admin' : 'none',
+                          });
+                          if (make && _superAdmins.length < 4) {
+                            setState(() => _superAdmins.add(targetId));
+                          } else {
+                            setState(() => _superAdmins.remove(targetId));
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -5160,6 +5341,32 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     setSheetState(() {});
                   },
                 ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    _noiseCancellation ? 'Clean Voice (Noise Cancel ON)' : 'Super Mic (Full Background ON)',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.cyanAccent),
+                  ),
+                  subtitle: Text(
+                    _noiseCancellation
+                        ? 'ON: Cancels fan/traffic noise for crystal clear voice (Tap OFF for Super Mic)'
+                        : 'Super Mic Active: Captures full raw background audio & music without filtering',
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                  value: _noiseCancellation,
+                  onChanged: (v) async {
+                    setState(() => _noiseCancellation = v);
+                    setSheetState(() {});
+                    await app.native.setNoiseCancellation(v);
+                    if (_isMeSeated(app.user?.id ?? '')) {
+                      await _rt.emitWithAck('seat:audio_state', {
+                        'roomId': widget.roomSummary.id,
+                        'userId': app.user!.id,
+                        'noiseCancellation': v,
+                      });
+                    }
+                  },
+                ),
                 const SizedBox(height: 10),
                 const Text('🎨 Room Theme (Night City, Jungle, Starry) & Custom Photo:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
                 const SizedBox(height: 6),
@@ -5746,7 +5953,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             children: [
               const Text('Multi-Threaded Voice DSP & Noise Cancellation', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               SwitchListTile(
-                title: const Text('Hardware Noise Cancellation & Echo Suppressor'),
+                title: Text(_noiseCancellation ? 'Clean Voice (Noise Cancellation ON)' : 'Super Mic (Raw HD + Background)'),
+                subtitle: Text(
+                  _noiseCancellation
+                      ? 'Cancels ambient fan/hiss noise for clear speech'
+                      : 'Captures all background audio & ambience with zero filtering',
+                  style: const TextStyle(fontSize: 11),
+                ),
                 value: _noiseCancellation,
                 onChanged: (v) async {
                   setState(() => _noiseCancellation = v);

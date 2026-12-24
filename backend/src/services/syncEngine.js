@@ -12,6 +12,7 @@ class SyncEngine {
 
   createInitialMediaState({
     mediaUrl = 'https://media.w3.org/2010/05/bunny/movie.mp4',
+    mediaType = 'video',
     title = 'MastiPlay Live Cinema',
     durationMs = 596000,
     maxQuality = '720p',
@@ -20,6 +21,7 @@ class SyncEngine {
   } = {}) {
     return {
       mediaUrl,
+      mediaType,
       title,
       durationMs,
       isPlaying: false,
@@ -46,7 +48,7 @@ class SyncEngine {
     return Math.max(0, Math.round(nextPos));
   }
 
-  applyAction(state, { action, positionMs, playbackRate, quality, mediaUrl, title, nowMs = Date.now() }) {
+  applyAction(state, { action, positionMs, playbackRate, quality, mediaUrl, mediaType, title, nowMs = Date.now() }) {
     const currentPos = this.computeLivePositionMs(state, nowMs);
     const nextRate = typeof playbackRate === 'number' && playbackRate > 0 ? playbackRate : state.playbackRate;
 
@@ -58,12 +60,22 @@ class SyncEngine {
         if (typeof title === 'string' && title.trim()) {
           state.title = title.trim();
         }
+        state.mediaType = mediaType === 'audio' ? 'audio' : 'video';
         state.positionMs = 0;
         state.isPlaying = true;
         state.anchorServerTimeMs = nowMs;
         break;
       }
       case 'play': {
+        if (typeof mediaUrl === 'string' && mediaUrl.trim()) {
+          state.mediaUrl = mediaUrl.trim();
+        }
+        if (typeof title === 'string' && title.trim()) {
+          state.title = title.trim();
+        }
+        if (mediaType === 'audio' || mediaType === 'video') {
+          state.mediaType = mediaType;
+        }
         state.positionMs = typeof positionMs === 'number' ? Math.max(0, positionMs) : currentPos;
         state.isPlaying = true;
         state.playbackRate = nextRate;

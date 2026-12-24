@@ -87,6 +87,8 @@ class MastiAudioEngine(private val context: Context) {
 
     private val speakerQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<ShortArray>>()
     private val speakerLastActiveMs = ConcurrentHashMap<String, Long>()
+    private val speakerPrebuffering = ConcurrentHashMap<String, Boolean>()
+    private val speakerLastChunk = ConcurrentHashMap<String, ShortArray>()
     @Volatile
     private var lastRemoteAudioMs: Long = 0L
 
@@ -403,26 +405,55 @@ class MastiAudioEngine(private val context: Context) {
                     mixed.fill(0)
                     val now = System.currentTimeMillis()
                     for ((uid, q) in speakerQueues) {
+                        val last = speakerLastActiveMs[uid] ?: 0L
+                        val isBuffering = speakerPrebuffering[uid] ?: true
+                        if (isBuffering) {
+                            if (q.size >= 2 || (q.isNotEmpty() && now - last > 120L)) {
+                                speakerPrebuffering[uid] = false
+                            } else {
+                                if (now - last > 20000L && q.isEmpty()) {
+                                    speakerQueues.remove(uid)
+                                    speakerLastActiveMs.remove(uid)
+                                    speakerPrebuffering.remove(uid)
+                                    speakerLastChunk.remove(uid)
+                                }
+                                continue
+                            }
+                        }
                         val chunk = q.poll()
                         if (chunk != null) {
                             activeSpeakers++
+                            speakerLastChunk[uid] = chunk
                             val limit = chunk.size.coerceAtMost(FRAME_SAMPLES)
                             for (i in 0 until limit) {
                                 val sum = mixed[i].toInt() + chunk[i].toInt()
                                 mixed[i] = sum.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                             }
                         } else {
-                            val last = speakerLastActiveMs[uid] ?: 0L
-                            if (now - last > 20000L) {
-                                speakerQueues.remove(uid)
-                                speakerLastActiveMs.remove(uid)
+                            val prev = speakerLastChunk.remove(uid)
+                            if (prev != null && now - last <= 120L) {
+                                activeSpeakers++
+                                val limit = prev.size.coerceAtMost(FRAME_SAMPLES)
+                                for (i in 0 until limit) {
+                                    val decayed = (prev[i] * 35) / 100
+                                    val sum = mixed[i].toInt() + decayed
+                                    mixed[i] = sum.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                }
+                            } else {
+                                speakerPrebuffering[uid] = true
+                                if (now - last > 20000L) {
+                                    speakerQueues.remove(uid)
+                                    speakerLastActiveMs.remove(uid)
+                                    speakerPrebuffering.remove(uid)
+                                    speakerLastChunk.remove(uid)
+                                }
                             }
                         }
                     }
                     if (activeSpeakers > 0) {
                         track.write(mixed, 0, FRAME_SAMPLES)
                     } else {
-                        Thread.sleep(20)
+                        Thread.sleep(16)
                     }
                 }
             } catch (t: Throwable) {
@@ -449,8 +480,11 @@ class MastiAudioEngine(private val context: Context) {
             val pcm = decodeImaAdpcm(raw) ?: return
             lastRemoteAudioMs = System.currentTimeMillis()
             rxFramesCount.incrementAndGet()
-            val q = speakerQueues.getOrPut(fromUserId) { ConcurrentLinkedQueue() }
-            while (q.size >= 6) {
+            val q = speakerQueues.getOrPut(fromUserId) {
+                speakerPrebuffering[fromUserId] = true
+                ConcurrentLinkedQueue()
+            }
+            while (q.size >= 10) {
                 q.poll()
             }
             q.offer(pcm)
@@ -554,6 +588,8 @@ class MastiAudioEngine(private val context: Context) {
                 val delayBuffer = ShortArray(1024)
                 val delayCursorRef = intArrayOf(0)
                 var hangFrames = 15
+                var hpPrevIn = 0f
+                var hpPrevOut = 0f
 
                 openedRecord.startRecording()
                 while (isCapturing.get()) {
@@ -570,6 +606,18 @@ class MastiAudioEngine(private val context: Context) {
                     }
                     if (!isCapturing.get() || totalRead <= 0) break
 
+                    val ncOn = noiseCancellationEnabled.get()
+                    if (ncOn) {
+                        // 120Hz High-Pass Filter cuts fan/AC rumble cleanly while keeping voice crisp
+                        for (i in 0 until totalRead) {
+                            val x = pcm[i].toFloat()
+                            val y = 0.94f * (hpPrevOut + x - hpPrevIn)
+                            hpPrevIn = x
+                            hpPrevOut = y
+                            pcm[i] = y.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        }
+                    }
+
                     var sumSq = 0.0
                     for (i in 0 until totalRead) {
                         val s = pcm[i].toDouble()
@@ -579,8 +627,15 @@ class MastiAudioEngine(private val context: Context) {
                     val clampedLevel = rms.coerceIn(0.0, 1.0)
                     currentMicLevel = clampedLevel
 
-                    if (clampedLevel > 0.001) {
-                        hangFrames = 25
+                    if (ncOn && clampedLevel < 0.007) {
+                        // Soft ambient noise attenuation during quiet background pauses
+                        for (i in 0 until totalRead) {
+                            pcm[i] = ((pcm[i].toInt() * 15) / 100).toShort()
+                        }
+                    }
+
+                    if (!ncOn || clampedLevel > 0.001) {
+                        hangFrames = 28
                     } else if (hangFrames > 0) {
                         hangFrames--
                     }

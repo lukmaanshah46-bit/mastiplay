@@ -706,14 +706,27 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await api.putJson('/users/${user!.id}/profile', {
-        'displayName': user!.displayName,
-        'avatarUrl': user!.avatarUrl,
-        'dob': user!.dob,
-        'gender': user!.gender,
-        'skinRatio': skinRatio,
-        if (newPassword != null && newPassword.trim().isNotEmpty) 'newPassword': newPassword.trim(),
-      });
+      Map<String, dynamic>? res;
+      try {
+        res = await api.putJson('/users/${user!.id}/profile', {
+          'displayName': user!.displayName,
+          'avatarUrl': user!.avatarUrl,
+          'dob': user!.dob,
+          'gender': user!.gender,
+          'skinRatio': skinRatio,
+          if (newPassword != null && newPassword.trim().isNotEmpty) 'newPassword': newPassword.trim(),
+        });
+      } catch (_) {
+        await syncUserToServer();
+        res = await api.putJson('/users/${user!.id}/profile', {
+          'displayName': user!.displayName,
+          'avatarUrl': user!.avatarUrl,
+          'dob': user!.dob,
+          'gender': user!.gender,
+          'skinRatio': skinRatio,
+          if (newPassword != null && newPassword.trim().isNotEmpty) 'newPassword': newPassword.trim(),
+        });
+      }
       if (res['user'] is Map) {
         final serverUser = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
         user = MastiUser(
@@ -749,6 +762,25 @@ class AppState extends ChangeNotifier {
         );
         await _saveSession();
         notifyListeners();
+        final uNow = user!;
+        _presenceSocket?.emit('user:online', {
+          'userId': uNow.id,
+          'mastiId': uNow.mastiId,
+          'displayName': uNow.displayName,
+          'avatarUrl': uNow.avatarUrl,
+          'userProfile': {
+            'id': uNow.id,
+            'mastiId': uNow.mastiId,
+            'displayName': uNow.displayName,
+            'provider': uNow.provider,
+            'email': uNow.email,
+            'phone': uNow.phone,
+            'avatarUrl': uNow.avatarUrl,
+            'activeFrameId': uNow.activeFrameId,
+            'activeThemeId': uNow.activeThemeId,
+            'deviceId': deviceId,
+          },
+        });
       }
       return null;
     } catch (_) {
@@ -1373,7 +1405,6 @@ class AppState extends ChangeNotifier {
 
   void connectPresenceSocket() {
     if (user == null) return;
-    final currentUser = user!;
     _presenceSocket?.dispose();
     _presenceSocket = sio.io(
       api.socketOrigin,
@@ -1384,21 +1415,23 @@ class AppState extends ChangeNotifier {
           .build(),
     );
     _presenceSocket!.on('connect', (_) {
+      final liveUser = user;
+      if (liveUser == null) return;
       _presenceSocket?.emit('user:online', {
-        'userId': currentUser.id,
-        'mastiId': currentUser.mastiId,
-        'displayName': currentUser.displayName,
-        'avatarUrl': currentUser.avatarUrl,
+        'userId': liveUser.id,
+        'mastiId': liveUser.mastiId,
+        'displayName': liveUser.displayName,
+        'avatarUrl': liveUser.avatarUrl,
         'userProfile': {
-          'id': currentUser.id,
-          'mastiId': currentUser.mastiId,
-          'displayName': currentUser.displayName,
-          'provider': currentUser.provider,
-          'email': currentUser.email,
-          'phone': currentUser.phone,
-          'avatarUrl': currentUser.avatarUrl,
-          'activeFrameId': currentUser.activeFrameId,
-          'activeThemeId': currentUser.activeThemeId,
+          'id': liveUser.id,
+          'mastiId': liveUser.mastiId,
+          'displayName': liveUser.displayName,
+          'provider': liveUser.provider,
+          'email': liveUser.email,
+          'phone': liveUser.phone,
+          'avatarUrl': liveUser.avatarUrl,
+          'activeFrameId': liveUser.activeFrameId,
+          'activeThemeId': liveUser.activeThemeId,
           'deviceId': deviceId,
         },
       });

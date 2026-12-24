@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.32');
+    assert.equal(updJson.latestVersionName, '1.0.33');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.32'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.33'));
 
-    // Cross-ABI build (e.g. arm32 6034 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6034&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6035 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6035&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
   } finally {
@@ -1027,6 +1027,44 @@ test('Cloud Voice Relay broadcasts ADPCM audio frames to other room users withou
     const statsRes = await fetch(`${baseUrl}/api/rooms/${room.id}/voice-stats`).then((r) => r.json());
     assert.equal(statsRes.ok, true);
     assert.ok(statsRes.voiceRelayStats.totalFrames >= 1);
+
+    // Playing audio track preserves mediaType: 'audio' instead of launching video player
+    const audioAck = await new Promise((res) =>
+      s1.emit(
+        'media:action',
+        {
+          roomId: room.id,
+          userId: u1.id,
+          action: 'play',
+          mediaUrl: 'https://audio-ssl.itunes.apple.com/test/song.m4a',
+          mediaType: 'audio',
+          title: 'Smooth Hindi Hit'
+        },
+        res
+      )
+    );
+    assert.equal(audioAck.ok, true);
+    assert.equal(audioAck.media.mediaType, 'audio');
+    assert.equal(audioAck.media.mediaUrl, 'https://audio-ssl.itunes.apple.com/test/song.m4a');
+    assert.equal(audioAck.media.title, 'Smooth Hindi Hit');
+
+    // Moderator can drop a user off seat & kick for 24h; leaveAllRooms removes offline seats cleanly
+    services.roomManager.takeSeat(room.id, u2.id, 4);
+    assert.equal(room.seats[4].userId, u2.id);
+    const dropAck = await new Promise((res) =>
+      s1.emit('seat:leave', { roomId: room.id, targetUserId: u2.id, actorId: u1.id }, res)
+    );
+    assert.equal(dropAck.ok, true);
+    assert.equal(room.seats[4].userId, null);
+
+    const kick24 = services.roomManager.kickViewer(room.id, u1.id, u2.id, 24);
+    assert.equal(kick24.hours, 24);
+    services.roomManager.unblockViewer(room.id, u1.id, u2.id);
+    services.roomManager.joinRoom(room.id, u2.id);
+    services.roomManager.takeSeat(room.id, u2.id, 5);
+    const cleaned = services.roomManager.leaveAllRooms(u2.id);
+    assert.equal(cleaned.length >= 1, true);
+    assert.equal(room.seats[5].userId, null);
   } finally {
     s1.disconnect();
     s2.disconnect();

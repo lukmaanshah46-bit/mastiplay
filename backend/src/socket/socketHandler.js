@@ -194,7 +194,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     });
 
     // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync
-    socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, title }, ack) => {
+    socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, mediaType, title }, ack) => {
       try {
         const room = roomManager.getRoom(roomId || currentRoomId);
         if (!room) throw new Error('Room not found');
@@ -209,6 +209,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           playbackRate,
           quality,
           mediaUrl,
+          mediaType,
           title
         });
         io.to(room.id).emit('media:sync', {
@@ -273,6 +274,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           deviceId,
           clientIp: socketIp
         });
+        const clearedElsewhere = roomManager.leaveOtherRoomSeats(targetRoomId, effectiveUid, deviceId);
+        for (const other of clearedElsewhere) {
+          io.to(other.id).emit('room:seats_updated', { seats: other.seats });
+        }
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
         io.emit('rooms:updated', { reason: 'seat_taken', roomId: targetRoomId });
@@ -305,16 +310,23 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       }
     });
 
-    socket.on('seat:leave', ({ roomId, userId }, ack) => {
+    socket.on('seat:leave', ({ roomId, userId, targetUserId, actorId } = {}, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
         if (targetRoomId && !socket.rooms.has(targetRoomId)) {
           socket.join(targetRoomId);
           currentRoomId = targetRoomId;
         }
-        roomManager.leaveSeat(targetRoomId, userId || currentUserId);
         const room = roomManager.getRoom(targetRoomId);
-        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        const dropUid = targetUserId || userId || currentUserId;
+        if (targetUserId && targetUserId !== (actorId || currentUserId) && room && !roomManager.isModerator(room, actorId || currentUserId)) {
+          throw new Error('Only room owner or admin can drop users from mic seat');
+        }
+        roomManager.leaveSeat(targetRoomId, dropUid);
+        if (room) {
+          io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        }
+        io.emit('rooms:updated', { reason: 'seat_left', roomId: targetRoomId });
         if (typeof ack === 'function') ack({ ok: true });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
@@ -368,11 +380,18 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       const targetRoomId = roomId || currentRoomId;
       if (!targetRoomId || !data) return;
       const room = roomManager?.getRoom(targetRoomId);
+      const senderId = userId || currentUserId || 'unknown';
+      if (senderId !== 'unknown') {
+        clearPendingLeave(targetRoomId, senderId);
+        if (!currentUserId) currentUserId = senderId;
+        if (authService && !authService.isUserOnline(senderId)) {
+          authService.markUserOnline(senderId, socket.id, socketIp);
+        }
+      }
       if (room && !socket.rooms.has(targetRoomId)) {
         socket.join(targetRoomId);
         currentRoomId = targetRoomId;
       }
-      const senderId = userId || currentUserId || 'unknown';
       if (room) {
         if (!room.voiceRelayStats) {
           room.voiceRelayStats = { totalFrames: 0, lastFrameAt: 0, byUser: {} };
@@ -685,29 +704,30 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     });
 
     socket.on('disconnect', () => {
+      let offlineUserId = null;
       if (authService) {
         const offline = authService.markSocketOffline(socket.id);
         if (offline && !offline.isOnline) {
+          offlineUserId = offline.userId;
           io.emit('users:presence', { userId: offline.userId, isOnline: false });
         }
       }
-      if (currentRoomId && currentUserId) {
-        const leftRoomId = currentRoomId;
-        const leftUserId = currentUserId;
-        clearPendingLeave(leftRoomId, leftUserId);
+      const targetUserId = currentUserId || offlineUserId;
+      if (targetUserId) {
+        const leftRoomId = currentRoomId || 'all';
+        clearPendingLeave(leftRoomId, targetUserId);
         const timer = setTimeout(() => {
-          pendingDisconnectTimers.delete(`${leftRoomId}::${leftUserId}`);
-          if (authService && authService.isUserOnline(leftUserId)) return;
-          roomManager.leaveRoom(leftRoomId, leftUserId);
-          io.to(leftRoomId).emit('room:viewer_left', { userId: leftUserId });
-          const room = roomManager.getRoom(leftRoomId);
-          if (room) {
-            io.to(leftRoomId).emit('room:seats_updated', { seats: room.seats });
+          pendingDisconnectTimers.delete(`${leftRoomId}::${targetUserId}`);
+          if (authService && authService.isUserOnline(targetUserId)) return;
+          const touched = roomManager.leaveAllRooms(targetUserId);
+          for (const room of touched) {
+            io.to(room.id).emit('room:viewer_left', { userId: targetUserId });
+            io.to(room.id).emit('room:seats_updated', { seats: room.seats });
+            io.emit('rooms:updated', { reason: 'presence_changed', roomId: room.id });
           }
-          io.emit('rooms:updated', { reason: 'presence_changed', roomId: leftRoomId });
         }, 18000);
         if (typeof timer.unref === 'function') timer.unref();
-        pendingDisconnectTimers.set(`${leftRoomId}::${leftUserId}`, timer);
+        pendingDisconnectTimers.set(`${leftRoomId}::${targetUserId}`, timer);
       }
     });
   });

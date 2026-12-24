@@ -14,6 +14,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
@@ -618,24 +619,29 @@ class MainActivity : FlutterActivity() {
 
     private fun scanSafePhoneMusicFolders(): List<Map<String, Any>> {
         val out = mutableListOf<Map<String, Any>>()
+        val seenPaths = HashSet<String>()
         val blockedSegments = listOf(
             "call", "recording", "recordings", "voicerecorder", "sound_recorder",
-            "whatsapp", "telegram", "notifications", "alarms", "ringtones", "record"
+            "whatsapp", "telegram", "notifications", "alarms", "ringtones", "/record/", "/rec/"
         )
-        val allowedExts = listOf(".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac")
+        val safeFolderTokens = listOf(
+            "/music", "/download", "/downloads", "/audio", "/songs", "/mp3",
+            "/bluetooth", "/shareit", "/snaptube", "/vidmate", "/media"
+        )
+        val allowedExts = listOf(".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac", ".opus")
         try {
             val projection = arrayOf(
                 MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.TITLE,
                 MediaStore.Audio.Media.ARTIST,
                 MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DATA
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.IS_MUSIC
             )
-            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
             contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                selection,
+                null,
                 null,
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
@@ -644,31 +650,71 @@ class MainActivity : FlutterActivity() {
                 val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                while (cursor.moveToNext() && out.size < 120) {
+                val isMusicCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_MUSIC)
+                while (cursor.moveToNext() && out.size < 160) {
                     val path = cursor.getString(dataCol) ?: continue
                     val lower = path.lowercase()
-                    val inSafeFolder = lower.contains("/music/") || lower.contains("/download/") || lower.contains("/downloads/")
-                    if (!inSafeFolder) continue
                     if (blockedSegments.any { lower.contains(it) }) continue
                     if (!allowedExts.any { lower.endsWith(it) }) continue
+                    val isMusic = cursor.getInt(isMusicCol) != 0
+                    val inSafeFolder = safeFolderTokens.any { lower.contains(it) }
+                    if (!isMusic && !inSafeFolder) continue
                     val file = File(path)
-                    if (!file.exists()) continue
+                    if (!file.exists() || !file.canRead()) continue
+                    val durSec = (cursor.getLong(durCol) / 1000L).toInt()
+                    if (durSec in 1..4) continue
+                    if (!seenPaths.add(path)) continue
                     val title = (cursor.getString(titleCol) ?: file.nameWithoutExtension).trim()
                     val artist = (cursor.getString(artistCol) ?: "Local Library").trim()
-                    val durSec = (cursor.getLong(durCol) / 1000L).toInt().coerceAtLeast(1)
                     out.add(
                         mapOf(
                             "id" to "local_${cursor.getLong(idCol)}",
-                            "title" to title,
-                            "artist" to artist,
+                            "title" to title.ifEmpty { file.nameWithoutExtension },
+                            "artist" to artist.ifEmpty { "Phone Music" },
                             "artworkUrl" to "",
                             "streamUrl" to path,
                             "localPath" to path,
-                            "durationSec" to durSec,
+                            "durationSec" to durSec.coerceAtLeast(1),
                             "badge" to "Phone Music"
                         )
                     )
                 }
+            }
+        } catch (_: Throwable) {}
+
+        // Direct folder scan fallback for unindexed downloads/Music on Android 6-17
+        try {
+            val roots = listOf(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            )
+            fun scanDir(dir: File, depth: Int) {
+                if (out.size >= 160 || depth > 2 || !dir.exists() || !dir.isDirectory) return
+                val entries = dir.listFiles() ?: return
+                for (f in entries) {
+                    if (out.size >= 160) break
+                    val lower = f.absolutePath.lowercase()
+                    if (blockedSegments.any { lower.contains(it) }) continue
+                    if (f.isDirectory) {
+                        scanDir(f, depth + 1)
+                    } else if (f.isFile && f.canRead() && allowedExts.any { lower.endsWith(it) } && seenPaths.add(f.absolutePath)) {
+                        out.add(
+                            mapOf(
+                                "id" to "file_${f.absolutePath.hashCode()}",
+                                "title" to f.nameWithoutExtension,
+                                "artist" to "Phone Music",
+                                "artworkUrl" to "",
+                                "streamUrl" to f.absolutePath,
+                                "localPath" to f.absolutePath,
+                                "durationSec" to 180,
+                                "badge" to "Phone Music"
+                            )
+                        )
+                    }
+                }
+            }
+            for (r in roots) {
+                if (r != null) scanDir(r, 0)
             }
         } catch (_: Throwable) {}
         return out

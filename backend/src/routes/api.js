@@ -958,7 +958,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9034 : isArm32 ? 6034 : 7034;
+    let latestVersionCode = isX86 ? 9035 : isArm32 ? 6035 : 7035;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -982,7 +982,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7034;
+        latestVersionCode = 7035;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -992,12 +992,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Fixed Android 6-17 2-Way Voice Playback (API 23 AudioTrack + Bluetooth SCO Headset Routing)',
-      'Permanent Per-Device & Per-Number Unique IDs + Eliminated Duplicate Seats on Seat Change',
-      'Live In-Room Voice Packet Diagnostics (TX/RX Telemetry) & Real-Time Seat Sync',
-      'Max 4 Accounts Per Device/IP Policy (1 Gmail, 1 Facebook, 2 Mobile OTP)'
+      'Smooth Anti-Jitter Cloud Voice Relay (~8 KB/s Ultra-Low Data, 0 KB Silence DTX)',
+      'Separated Audio MP3 Player & Video Player Modes (Audio Only Stays Audio, Sync Preserved)',
+      'Fixed Android 6-17 Phone Music Library Scan (Audio + Storage Permissions & Downloads Fallback)',
+      'Android 6-17 Bluetooth SCO Routing, Permanent Device/Number IDs & No Duplicate Seats'
     ];
-    const latestVersionName = '1.0.32';
+    const latestVersionName = '1.0.33';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
@@ -1022,13 +1022,14 @@ function createApiRouter({
     });
   });
 
-  router.get('/app-update/apk', (req, res) => {
+  const serveApkDownload = (req, res) => {
     res.set({
       'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
       Pragma: 'no-cache',
       Expires: '0'
     });
-    const abiRaw = String(req.query.abi || 'arm64-v8a').toLowerCase();
+    const ua = String(req.headers['user-agent'] || '').toLowerCase();
+    const abiRaw = String(req.query.abi || (ua.includes('armv7') || ua.includes('armeabi') || ua.includes('android 6.') || ua.includes('cph1859') ? 'armeabi-v7a' : 'arm64-v8a')).toLowerCase();
     const isX86 = abiRaw.includes('x86_64') || abiRaw.includes('x86');
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
     const candidates = isX86
@@ -1056,8 +1057,11 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.30.apk`);
-  });
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.33.apk`);
+  };
+
+  router.get('/app-update/apk', serveApkDownload);
+  router.get('/app-update/download-latest', serveApkDownload);
 
   router.get('/apks', (req, res) => {
     res.json({ apks: apkCatalogService.listApks() });

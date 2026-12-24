@@ -397,6 +397,52 @@ class RoomManager {
     return this.getRoomSnapshot(roomId, userId, nowMs);
   }
 
+  leaveOtherRoomSeats(keepRoomId, userId, deviceId = null) {
+    if (!userId) return [];
+    const touchedRooms = [];
+    for (const [rId, room] of this.rooms.entries()) {
+      if (rId === keepRoomId) continue;
+      let changed = false;
+      for (const seat of room.seats || []) {
+        if (seat.userId === userId || (deviceId && seat.deviceId && seat.deviceId === deviceId)) {
+          this._clearSeat(seat);
+          changed = true;
+        }
+      }
+      if (room.viewers.delete(userId)) changed = true;
+      if (changed) {
+        this._bumpSyncVersion(room);
+        touchedRooms.push(room);
+      }
+    }
+    if (touchedRooms.length > 0) this._notifyChange();
+    return touchedRooms;
+  }
+
+  leaveAllRooms(userId) {
+    if (!userId) return [];
+    const user = this.authService.getUserById(userId);
+    const deviceId = user?.deviceId || null;
+    const touchedRooms = [];
+    for (const room of this.rooms.values()) {
+      let changed = false;
+      if (room.viewers.delete(userId)) changed = true;
+      if (room.pendingApprovals.delete(userId)) changed = true;
+      for (const seat of room.seats || []) {
+        if (seat.userId === userId || (deviceId && seat.deviceId && seat.deviceId === deviceId)) {
+          this._clearSeat(seat);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this._bumpSyncVersion(room);
+        touchedRooms.push(room);
+      }
+    }
+    if (touchedRooms.length > 0) this._notifyChange();
+    return touchedRooms;
+  }
+
   _clearSeat(seat) {
     if (!seat) return;
     seat.userId = null;
@@ -847,6 +893,7 @@ class RoomManager {
         }
       }
       if (changed) {
+        this._bumpSyncVersion(room);
         touchedRooms.push(room);
       }
     }
@@ -859,7 +906,7 @@ class RoomManager {
     if (!room) throw new Error('Room not found');
     if (!this.isModerator(room, actorId)) throw new Error('Only owner or admin can kick users');
     if (targetUserId === room.ownerId) throw new Error('Cannot kick room owner');
-    const validHours = [1, 2, 3].includes(Number(hours)) ? Number(hours) : 1;
+    const validHours = [1, 2, 3, 24].includes(Number(hours)) ? Number(hours) : 1;
     const untilMs = nowMs + validHours * 3600 * 1000;
     room.kickedViewers.set(targetUserId, untilMs);
     this.leaveRoom(roomId, targetUserId);
