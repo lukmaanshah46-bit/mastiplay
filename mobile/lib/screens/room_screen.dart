@@ -247,7 +247,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _isModerator(AppState app) => _isSuperAdmin(app) || (app.user != null && _normalAdmins.contains(app.user!.id));
   bool _isMeSeated(String uid) => _seats.any((s) => s.userId == uid);
 
-  Future<void> _activateSeatMicHardware(AppState app, MastiUser user) async {
+  Future<bool> _activateSeatMicHardware(AppState app, MastiUser user) async {
     try {
       var micStatus = await Permission.microphone.status;
       if (!micStatus.isGranted) {
@@ -264,7 +264,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             ),
           ),
         );
-        return;
+        return false;
       }
       try {
         await Permission.bluetoothConnect.request();
@@ -272,9 +272,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     } catch (_) {}
     try {
       await app.native.configureAudioSession(speakerOn: _speakerOn);
+      await app.native.setMicMuted(false);
       await app.native.startVoiceDsp(localMonitor: false);
     } catch (_) {}
-    await _rt.resumeMicHardware(widget.roomSummary.id, speakerOn: _speakerOn);
+    final ok = await _rt.resumeMicHardware(widget.roomSummary.id, speakerOn: _speakerOn);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open phone microphone — check mic permission or close other voice apps.')),
+      );
+    }
+    return ok;
   }
 
   Future<void> _releaseMicCompletely(AppState app) async {
@@ -371,8 +378,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
         if (_isMeSeated(user.id)) {
-          if (!_micMuted) {
-            await _activateSeatMicHardware(app, user);
+          final mySeat = _seats.firstWhere((s) => s.userId == user.id);
+          final serverMuted = mySeat.preMuted || mySeat.isMuted;
+          if (mounted) setState(() => _micMuted = serverMuted);
+          if (!serverMuted) {
+            final activated = await _activateSeatMicHardware(app, user);
+            if (!activated && mounted) setState(() => _micMuted = true);
           } else {
             await _releaseMicCompletely(app);
           }
@@ -524,6 +535,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ..addAll(nextAdmins);
               _seats = nextSeats;
             });
+            if (seatsSig != curSeatsSig) {
+              final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+              if (!_isMeSeated(user.id)) {
+                await _releaseMicCompletely(app);
+              }
+              await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+            }
           }
           if (rm['media'] is Map) {
             final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
@@ -3246,7 +3264,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (lockedMuted || _micMuted) {
       await _releaseMicCompletely(app);
     } else {
-      await _activateSeatMicHardware(app, user);
+      final ok = await _activateSeatMicHardware(app, user);
+      if (!ok && mounted) {
+        setState(() {
+          _micMuted = true;
+          _seats[idx] = SeatInfo(
+            seatIndex: idx,
+            userId: user.id,
+            mastiId: user.mastiId,
+            displayName: user.displayName,
+            avatarUrl: user.avatarUrl,
+            activeFrameId: user.activeFrameId,
+            frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
+            isMuted: true,
+            preMuted: lockedMuted,
+            isSpeakerOn: _speakerOn,
+            voiceChanger: _voiceChanger,
+            noiseCancellation: _noiseCancellation,
+          );
+        });
+      }
     }
     var ack = await _rt.emitWithAck('seat:take', {
       'roomId': widget.roomSummary.id,
@@ -3339,7 +3376,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       if (_micMuted) {
         await _releaseMicCompletely(app);
       } else {
-        await _activateSeatMicHardware(app, app.user!);
+        final ok = await _activateSeatMicHardware(app, app.user!);
+        if (!ok && mounted) {
+          setState(() {
+            _micMuted = true;
+            _seats[idx] = SeatInfo(
+              seatIndex: idx,
+              userId: seat.userId,
+              mastiId: seat.mastiId,
+              displayName: seat.displayName,
+              avatarUrl: seat.avatarUrl,
+              activeFrameId: seat.activeFrameId,
+              frameLevel: seat.frameLevel,
+              isMuted: true,
+              preMuted: seat.preMuted,
+              isSpeakerOn: _speakerOn,
+              voiceChanger: _voiceChanger,
+              noiseCancellation: _noiseCancellation,
+            );
+          });
+        }
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
         await _rt.syncSeatVoicePeers(app.user!.id, widget.roomSummary.id, seatedIds);
       }
@@ -4046,7 +4102,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       if (_micMuted) {
                         await _releaseMicCompletely(app);
                       } else {
-                        await _activateSeatMicHardware(app, user);
+                        final ok = await _activateSeatMicHardware(app, user);
+                        if (!ok && mounted) setState(() => _micMuted = true);
                         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
                         await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
                       }

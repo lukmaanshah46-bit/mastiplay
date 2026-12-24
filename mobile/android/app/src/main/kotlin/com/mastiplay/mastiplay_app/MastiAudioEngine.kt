@@ -134,21 +134,19 @@ class MastiAudioEngine(private val context: Context) {
                 audioManager.isSpeakerphoneOn = isSpeakerEnabled.get()
             } else {
                 audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.isMicrophoneMute = false
                 val wantSpeaker = isSpeakerEnabled.get()
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = wantSpeaker
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wantSpeaker) {
-                    val spk = audioManager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
-                    if (spk != null) audioManager.setCommunicationDevice(spk)
-                }
             }
         } catch (_: Throwable) {}
     }
 
     fun configureVoiceSession(speakerOn: Boolean) {
         isSpeakerEnabled.set(speakerOn)
+        try {
+            audioManager.isMicrophoneMute = false
+        } catch (_: Throwable) {}
         applySmartRouting()
     }
 
@@ -193,6 +191,11 @@ class MastiAudioEngine(private val context: Context) {
         if (!hasMicPerm) {
             return statusSnapshot()
         }
+        // Always unmute native capture state whenever starting a live seat voice session
+        isMicMuted.set(false)
+        try {
+            audioManager.isMicrophoneMute = false
+        } catch (_: Throwable) {}
         if (isRunning.getAndSet(true)) {
             applySmartRouting()
             return statusSnapshot()

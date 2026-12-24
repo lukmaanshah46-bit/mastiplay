@@ -926,7 +926,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9028 : isArm32 ? 6028 : 7028;
+    let latestVersionCode = isX86 ? 9029 : isArm32 ? 6029 : 7029;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -950,7 +950,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7028;
+        latestVersionCode = 7029;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -960,16 +960,16 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Google Play Store Compliance: Target SDK 36, Play App Bundle (.aab) Channel, Privacy Policy & In-App Account Deletion',
+      'Fixed 2-Way WebRTC Voice & Mic Hardware Routing (Cleared Stuck Native Mute, SendRecv Negotiation & Vivo/Realme Audio Fix)',
+      'Google Play Store Compliance Ready: Target SDK 36, Play/Direct Channels, Privacy Policy & Account Deletion',
       'Four-Dot Masti Store (Entries, DP Frames, Chat Bubbles, Mic Rings) & Room Themes Menu',
-      'Bugatti Neon Drift + Upper-Right Golden Wings Glowing DP Entry Animation',
-      'Startup Native Mic Permission + 2-Way WebRTC Voice (TURN Relay) & 18s Realme Seat Grace'
+      'Bugatti Neon Drift + Upper-Right Golden Wings Glowing DP Entry Animation'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.26',
+      latestVersionName: '1.0.27',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -979,7 +979,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.26`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.27`
     });
   });
 
@@ -1017,7 +1017,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.26.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.27.apk`);
   });
 
   router.get('/apks', (req, res) => {

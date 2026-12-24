@@ -315,15 +315,16 @@ class RealtimeService {
   }
 
   // --- WebRTC P2P HD Voice (Audio-Only, Ultra-Low Data, completely isolated from Movie VideoPlayer) ---
-  Future<void> initLocalVoiceTrack({bool speakerOn = true}) async {
+  Future<bool> initLocalVoiceTrack({bool speakerOn = true}) async {
     _speakerEnabled = speakerOn;
     if (_localVoiceStream != null) {
       final existing = _localVoiceStream!.getAudioTracks();
       if (existing.isNotEmpty) {
+        existing.first.enabled = !_micMuted;
         try {
           await Helper.setSpeakerphoneOn(speakerOn);
         } catch (_) {}
-        return;
+        return true;
       }
       await _localVoiceStream?.dispose();
       _localVoiceStream = null;
@@ -338,20 +339,17 @@ class RealtimeService {
         'video': false,
       });
       await Helper.setSpeakerphoneOn(speakerOn);
-      final tracks = _localVoiceStream?.getAudioTracks() ?? [];
-      if (tracks.isNotEmpty) {
-        try {
-          await Helper.setMicrophoneMute(_micMuted, tracks.first);
-        } catch (_) {}
-      }
       setMicMuted(_micMuted);
+      return (_localVoiceStream?.getAudioTracks() ?? []).isNotEmpty;
     } catch (e) {
       try {
         _localVoiceStream = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
         await Helper.setSpeakerphoneOn(speakerOn);
         setMicMuted(_micMuted);
+        return (_localVoiceStream?.getAudioTracks() ?? []).isNotEmpty;
       } catch (e2) {
         debugPrint('WebRTC mic init fallback: $e / $e2');
+        return false;
       }
     }
   }
@@ -387,17 +385,14 @@ class RealtimeService {
     _localVoiceStream = null;
   }
 
-  Future<void> resumeMicHardware(String roomId, {bool speakerOn = true}) async {
+  Future<bool> resumeMicHardware(String roomId, {bool speakerOn = true}) async {
     _micMuted = false;
     _speakerEnabled = speakerOn;
-    await initLocalVoiceTrack(speakerOn: speakerOn);
+    final hasMic = await initLocalVoiceTrack(speakerOn: speakerOn);
     final tracks = _localVoiceStream?.getAudioTracks() ?? <MediaStreamTrack>[];
-    if (tracks.isEmpty) return;
+    if (!hasMic || tracks.isEmpty) return false;
     final audioTrack = tracks.first;
     audioTrack.enabled = true;
-    try {
-      await Helper.setMicrophoneMute(false, audioTrack);
-    } catch (_) {}
     for (final entry in _peers.entries) {
       final peerId = entry.key;
       final pc = entry.value;
@@ -411,18 +406,33 @@ class RealtimeService {
               break;
             }
           }
+          if (audioTr == null && transceivers.isNotEmpty) {
+            audioTr = transceivers.first;
+          }
           if (audioTr != null) {
-            await audioTr.setDirection(TransceiverDirection.SendRecv);
+            try {
+              await audioTr.setDirection(TransceiverDirection.SendRecv);
+            } catch (_) {}
             await audioTr.sender.replaceTrack(audioTrack);
           } else {
             await pc.addTrack(audioTrack, _localVoiceStream!);
           }
-          await _sendOfferForPeer(pc, peerId, roomId);
+          if (pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+            await _sendOfferForPeer(pc, peerId, roomId);
+          } else {
+            Future.delayed(const Duration(milliseconds: 450), () {
+              final p = _peers[peerId];
+              if (p != null && !_micMuted && p.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+                _enqueuePeerOp(peerId, () => _sendOfferForPeer(p, peerId, roomId));
+              }
+            });
+          }
         } catch (e) {
           debugPrint('resumeMicHardware($peerId) error: $e');
         }
       });
     }
+    return true;
   }
 
   void setMicMuted(bool muted) {
@@ -448,7 +458,17 @@ class RealtimeService {
     for (final peerId in activeIds) {
       if (peerId == myUserId) continue;
       await _enqueuePeerOp(peerId, () async {
-        if (_peers.containsKey(peerId)) return;
+        final existing = _peers[peerId];
+        if (existing != null) {
+          final st = existing.iceConnectionState;
+          if (st == RTCIceConnectionState.RTCIceConnectionStateFailed ||
+              st == RTCIceConnectionState.RTCIceConnectionStateClosed) {
+            _peers.remove(peerId);
+            await existing.close();
+          } else {
+            return;
+          }
+        }
         // Polite tie-breaker avoids glare; schedule 1.5s safety initiation so 2-way voice never stalls
         if (myUserId.compareTo(peerId) < 0 || !iAmSeated) {
           await _callPeerInternal(peerId, roomId, callerIsSeated: iAmSeated);
@@ -476,6 +496,7 @@ class RealtimeService {
             'turn:openrelay.metered.ca:80',
             'turn:openrelay.metered.ca:443',
             'turn:openrelay.metered.ca:443?transport=tcp',
+            'turns:openrelay.metered.ca:443?transport=tcp',
           ],
           'username': 'openrelayproject',
           'credential': 'openrelayproject',
@@ -492,7 +513,7 @@ class RealtimeService {
     } else {
       await pc.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
       );
     }
 
@@ -632,8 +653,13 @@ class RealtimeService {
             break;
           }
         }
+        if (audioTr == null && transceivers.isNotEmpty) {
+          audioTr = transceivers.first;
+        }
         if (audioTr != null) {
-          await audioTr.setDirection(TransceiverDirection.SendRecv);
+          try {
+            await audioTr.setDirection(TransceiverDirection.SendRecv);
+          } catch (_) {}
           await audioTr.sender.replaceTrack(audioTrack);
         } else {
           await pc.addTrack(audioTrack, _localVoiceStream!);
