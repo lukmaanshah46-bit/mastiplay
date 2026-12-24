@@ -348,6 +348,19 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       });
     });
 
+    // Built-in 16kHz IMA-ADPCM Cloud Voice Relay (works behind symmetric Jio/Airtel NATs & Vivo/Android 15)
+    socket.on('voice:relay_frame', ({ roomId, userId, seq, codec, data } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (!targetRoomId || !data) return;
+      socket.to(targetRoomId).emit('voice:relay_frame', {
+        roomId: targetRoomId,
+        fromUserId: userId || currentUserId,
+        seq: Number(seq || 0),
+        codec: codec || 'adpcm16k',
+        data
+      });
+    });
+
     // 3-Minute Preview Enforcement & Owner Approval / Gift Unlock
     socket.on('room:preview_check', ({ roomId, userId }, ack) => {
       try {

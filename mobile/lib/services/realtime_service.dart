@@ -75,6 +75,7 @@ class RealtimeService {
     MapEventCallback? onSeatEmojiBurst,
     MapEventCallback? onSeatAudioUpdated,
     MapEventCallback? onGamingWinTicker,
+    MapEventCallback? onVoiceRelayFrame,
     VoidCallback? onReconnect,
   }) async {
     disconnect();
@@ -243,6 +244,12 @@ class RealtimeService {
       if (data is Map) await _handleIce(Map<String, dynamic>.from(data));
     });
 
+    _socket!.on('voice:relay_frame', (data) {
+      if (data is Map && onVoiceRelayFrame != null) {
+        onVoiceRelayFrame(Map<String, dynamic>.from(data));
+      }
+    });
+
     _socket!.connect();
     await connectCompleter.future.timeout(const Duration(seconds: 6), onTimeout: () {});
   }
@@ -314,6 +321,19 @@ class RealtimeService {
     return out.join('\r\n');
   }
 
+  int _voiceRelaySeq = 0;
+
+  void emitVoiceRelayFrame(String roomId, String userId, String data) {
+    if (!isConnected || roomId.isEmpty || data.isEmpty) return;
+    _socket!.emit('voice:relay_frame', {
+      'roomId': roomId,
+      'userId': userId,
+      'seq': _voiceRelaySeq++,
+      'codec': 'adpcm16k',
+      'data': data,
+    });
+  }
+
   // --- WebRTC P2P HD Voice (Audio-Only, Ultra-Low Data, completely isolated from Movie VideoPlayer) ---
   Future<bool> initLocalVoiceTrack({bool speakerOn = true}) async {
     _speakerEnabled = speakerOn;
@@ -328,6 +348,18 @@ class RealtimeService {
       }
       await _localVoiceStream?.dispose();
       _localVoiceStream = null;
+    }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await Helper.setAndroidAudioConfiguration(
+          AndroidAudioConfiguration(
+            manageAudioFocus: true,
+            androidAudioMode: AndroidAudioMode.inCommunication,
+            androidAudioStreamType: AndroidAudioStreamType.voiceCall,
+            forceHandleAudioRouting: true,
+          ),
+        );
+      } catch (_) {}
     }
     try {
       _localVoiceStream = await navigator.mediaDevices.getUserMedia({
@@ -491,16 +523,6 @@ class RealtimeService {
         {'urls': 'stun:stun1.l.google.com:19302'},
         {'urls': 'stun:stun2.l.google.com:19302'},
         {'urls': 'stun:stun.cloudflare.com:3478'},
-        {
-          'urls': [
-            'turn:openrelay.metered.ca:80',
-            'turn:openrelay.metered.ca:443',
-            'turn:openrelay.metered.ca:443?transport=tcp',
-            'turns:openrelay.metered.ca:443?transport=tcp',
-          ],
-          'username': 'openrelayproject',
-          'credential': 'openrelayproject',
-        },
       ],
       'sdpSemantics': 'unified-plan',
       'iceCandidatePoolSize': 4,

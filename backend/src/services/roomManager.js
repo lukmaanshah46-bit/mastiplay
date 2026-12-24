@@ -471,6 +471,8 @@ class RoomManager {
 
     targetSeat.userId = user.id;
     targetSeat.mastiId = user.mastiId || 'MP-GUEST';
+    targetSeat.deviceId = user.deviceId || null;
+    targetSeat.deviceModel = user.deviceModel || null;
     targetSeat.displayName = user.displayName;
     targetSeat.avatarUrl = user.avatarUrl;
     targetSeat.activeFrameId = user.activeFrameId;

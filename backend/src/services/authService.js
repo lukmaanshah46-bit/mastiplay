@@ -155,7 +155,7 @@ class AuthService {
     };
   }
 
-  verifyMobileOtp(phone, code, displayName, deviceId) {
+  verifyMobileOtp(phone, code, displayName, deviceId, meta = {}) {
     const normalized = String(phone || '').replace(/[\s\-()]/g, '');
     const challenge = this.otpChallenges.get(normalized);
     if (!challenge || challenge.expiresAt < Date.now()) {
@@ -165,36 +165,66 @@ class AuthService {
       throw new Error('Invalid OTP code');
     }
     this.otpChallenges.delete(normalized);
+    const cleanDeviceId = deviceId ? String(deviceId).trim() : '';
+    const isDemoPhone = normalized === '+919876543210' || normalized === '9876543210';
     return this.createOrLoginUser({
       provider: 'mobile_otp',
-      providerId: normalized,
-      phone: normalized,
-      displayName: displayName || `Player ${normalized.slice(-4)}`,
-      deviceId
+      providerId: isDemoPhone && cleanDeviceId ? `mobile_otp:demo:${cleanDeviceId}` : normalized,
+      phone: isDemoPhone && cleanDeviceId ? `${normalized}#${cleanDeviceId.slice(-6)}` : normalized,
+      displayName: displayName || (meta.deviceModel ? `${meta.deviceModel}` : `Player ${normalized.slice(-4)}`),
+      deviceId: cleanDeviceId || deviceId,
+      deviceModel: meta.deviceModel,
+      androidRelease: meta.androidRelease,
+      deviceAbi: meta.deviceAbi
     });
   }
 
-  loginOAuth(provider, { token, email, displayName, providerId, avatarUrl, deviceId } = {}) {
+  loginOAuth(provider, { token, email, displayName, providerId, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi } = {}) {
     if (!['facebook', 'gmail'].includes(provider)) {
       throw new Error('Unsupported OAuth provider');
     }
     if (!token && !email && !providerId) {
       throw new Error('OAuth token or profile identifier required');
     }
-    const key = providerId || email || crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 12);
+    const cleanDeviceId = deviceId ? String(deviceId).trim() : '';
+    const rawEmail = String(email || '').trim().toLowerCase();
+    const isSharedPlaceholder = !rawEmail || rawEmail === 'player@gmail.com' || rawEmail === 'player@fb.com';
+    const key = isSharedPlaceholder && cleanDeviceId
+      ? cleanDeviceId
+      : (providerId || rawEmail || crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 12));
+    const effectiveEmail = isSharedPlaceholder && cleanDeviceId
+      ? `${provider}_${cleanDeviceId.replace(/[^a-zA-Z0-9_-]/g, '')}@mastiplay.app`
+      : (email || `${key}@${provider}.oauth.mastiplay`);
     return this.createOrLoginUser({
       provider,
       providerId: `${provider}:${key}`,
-      email: email || `${key}@${provider}.oauth.mastiplay`,
-      displayName: displayName || (provider === 'facebook' ? 'FB Streamer' : 'Google Viewer'),
+      email: effectiveEmail,
+      displayName: displayName || deviceModel || (provider === 'facebook' ? 'FB Streamer' : 'Google Viewer'),
       avatarUrl,
-      deviceId
+      deviceId: cleanDeviceId || deviceId,
+      deviceModel,
+      androidRelease,
+      deviceAbi
     });
   }
 
-  createOrLoginUser({ provider, providerId, email, phone, displayName, avatarUrl, deviceId }) {
-    let user = Array.from(this.users.values()).find((u) => u.providerId === providerId || (email && u.email === email));
+  createOrLoginUser({ provider, providerId, email, phone, displayName, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi }) {
     const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
+    let user = Array.from(this.users.values()).find((u) => {
+      if (u.providerId === providerId) {
+        if (cleanDeviceId && u.deviceId && u.deviceId !== cleanDeviceId && String(providerId || '').includes('demo')) {
+          return false;
+        }
+        return true;
+      }
+      if (email && u.email === email) {
+        if (cleanDeviceId && u.deviceId && u.deviceId !== cleanDeviceId && (email === 'player@gmail.com' || email === 'player@fb.com')) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    });
     if (!user) {
       if (cleanDeviceId) {
         const deviceUsers = Array.from(this.users.values()).filter((u) => u.deviceId === cleanDeviceId);
@@ -210,6 +240,9 @@ class AuthService {
         sellerBadgeId: null,
         sellerCoins: 0,
         deviceId: cleanDeviceId,
+        deviceModel: deviceModel ? String(deviceModel).trim().slice(0, 64) : null,
+        androidRelease: androidRelease ? String(androidRelease).trim().slice(0, 24) : null,
+        deviceAbi: deviceAbi ? String(deviceAbi).trim().slice(0, 24) : null,
         provider,
         providerId,
         email: email || null,
@@ -239,8 +272,11 @@ class AuthService {
         createdAt: Date.now()
       };
       this.users.set(user.id, user);
-    } else if (cleanDeviceId && !user.deviceId) {
-      user.deviceId = cleanDeviceId;
+    } else {
+      if (cleanDeviceId && !user.deviceId) user.deviceId = cleanDeviceId;
+      if (deviceModel) user.deviceModel = String(deviceModel).trim().slice(0, 64);
+      if (androidRelease) user.androidRelease = String(androidRelease).trim().slice(0, 24);
+      if (deviceAbi) user.deviceAbi = String(deviceAbi).trim().slice(0, 24);
     }
     user.lastSeenAt = Date.now();
     this._notifyChange();
@@ -268,6 +304,27 @@ class AuthService {
       (rawMastiId ? this.getUserByMastiId(rawMastiId) : null) ||
       Array.from(this.users.values()).find((u) => (email && u.email === email) || (phone && u.phone === phone));
 
+    // Prevent previously collided quick-login/demo IDs from ever sharing across different physical devices
+    const isSharedDemoUser = Boolean(
+      user &&
+      !user.isDemo &&
+      cleanDeviceId &&
+      user.deviceId &&
+      user.deviceId !== cleanDeviceId &&
+      (
+        user.email === 'player@gmail.com' ||
+        user.email === 'player@fb.com' ||
+        String(user.phone || '').includes('9876543210') ||
+        String(user.providerId || '').includes('player@') ||
+        isGenericLocalId
+      )
+    );
+    if (isSharedDemoUser) {
+      const reSeed = `${cleanDeviceId}::${provider}::split`;
+      resolvedId = `usr_${crypto.createHash('sha256').update(reSeed).digest('hex').slice(0, 10)}`;
+      user = this.users.get(resolvedId) || null;
+    }
+
     let safeName = String(profile.displayName || user?.displayName || 'MastiPlayer').trim().slice(0, 32) || 'MastiPlayer';
     let safeAvatar = String(profile.avatarUrl || user?.avatarUrl || '').trim();
     const nameSafety = checkContentSafety({ text: safeName, avatarUrl: safeAvatar });
@@ -278,7 +335,7 @@ class AuthService {
 
     if (!user) {
       const mastiNum = crypto.randomInt(100000, 999999);
-      const cleanMasti = /^MP-[A-Z0-9]{4,10}$/.test(rawMastiId) ? rawMastiId : `MP-${mastiNum}`;
+      const cleanMasti = (!isSharedDemoUser && /^MP-[A-Z0-9]{4,10}$/.test(rawMastiId)) ? rawMastiId : `MP-${mastiNum}`;
       user = {
         id: resolvedId,
         mastiId: cleanMasti,

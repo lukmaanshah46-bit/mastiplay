@@ -6,6 +6,11 @@ import 'package:flutter/services.dart';
 class NativeBridge {
   static const MethodChannel _channel = MethodChannel('com.mastiplay/native_engine');
   static const EventChannel _apkEvents = EventChannel('com.mastiplay/apk_events');
+  static const EventChannel _voiceTxEvents = EventChannel('com.mastiplay/voice_tx_events');
+
+  Stream<String> get voiceTxFrames => isAndroidNative
+      ? _voiceTxEvents.receiveBroadcastStream().where((e) => e is String).cast<String>()
+      : const Stream<String>.empty();
 
   Stream<Map<String, dynamic>> get apkProgressEvents => isAndroidNative
       ? _apkEvents
@@ -55,6 +60,39 @@ class NativeBridge {
   Future<void> stopVoiceDsp() async {
     if (!isAndroidNative) return;
     await _channel.invokeMethod('audio.stop');
+  }
+
+  Future<Map<String, dynamic>> startRelayPlayback({bool speakerOn = true}) async {
+    if (!isAndroidNative) return {'relayPlaying': true};
+    final res = await _channel.invokeMethod('audio.startRelayPlayback', {'speakerOn': speakerOn});
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<Map<String, dynamic>> startRelayCapture({required String roomTitle, bool speakerOn = true}) async {
+    if (!isAndroidNative) return {'ok': true, 'running': true};
+    final res = await _channel.invokeMethod('audio.startRelayCapture', {
+      'roomTitle': roomTitle,
+      'speakerOn': speakerOn,
+    });
+    return Map<String, dynamic>.from(res as Map);
+  }
+
+  Future<void> stopRelayCapture() async {
+    if (!isAndroidNative) return;
+    await _channel.invokeMethod('audio.stopRelayCapture');
+  }
+
+  Future<void> pushRelayFrame(String fromUserId, String base64Data) async {
+    if (!isAndroidNative || fromUserId.isEmpty || base64Data.isEmpty) return;
+    await _channel.invokeMethod('audio.pushRelayFrame', {
+      'fromUserId': fromUserId,
+      'data': base64Data,
+    });
+  }
+
+  Future<void> stopRelayAll() async {
+    if (!isAndroidNative) return;
+    await _channel.invokeMethod('audio.stopRelayAll');
   }
 
   Future<void> setMicMuted(bool muted) async {

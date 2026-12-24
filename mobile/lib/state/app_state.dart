@@ -844,10 +844,19 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  Future<void> _ensureHardwareDeviceId() async {
+    final hwId = deviceProfile['androidDeviceId']?.toString().trim() ?? '';
+    if (hwId.isNotEmpty && deviceId != hwId) {
+      deviceId = hwId;
+      await native.savePref('device_id', hwId);
+    }
+  }
+
   Future<void> bootstrap() async {
     await restoreSession();
     try {
       deviceProfile = await native.autoConfigureDevice();
+      await _ensureHardwareDeviceId();
     } catch (_) {}
     loading = true;
     notifyListeners();
@@ -1028,11 +1037,19 @@ class AppState extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
     try {
+      if (deviceProfile.isEmpty) {
+        deviceProfile = await native.autoConfigureDevice();
+      }
+      await _ensureHardwareDeviceId();
+      final devModel = ('${deviceProfile['brand'] ?? ''} ${deviceProfile['model'] ?? ''}').trim();
       final res = await api.postJson('/auth/otp/verify', {
         'phone': phone,
         'code': code,
-        'displayName': displayName,
+        'displayName': displayName.isEmpty && devModel.isNotEmpty ? devModel : displayName,
         'deviceId': deviceId,
+        if (devModel.isNotEmpty) 'deviceModel': devModel,
+        if (deviceProfile['release'] != null) 'androidRelease': deviceProfile['release'].toString(),
+        if (deviceProfile['abi'] != null) 'deviceAbi': deviceProfile['abi'].toString(),
       });
       user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
       backendOnline = true;
@@ -1043,10 +1060,11 @@ class AppState extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      // Local sandbox login fallback if backend server isn't started yet
+      // Local sandbox login fallback scoped strictly to deviceId so two phones never collide
+      final devTag = deviceId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '').toLowerCase();
       final suffix = phone.substring(phone.length > 6 ? phone.length - 6 : 0);
       user = MastiUser(
-        id: 'usr_local_otp',
+        id: 'usr_otp_${devTag.isNotEmpty ? devTag : suffix}',
         mastiId: 'MP-$suffix',
         displayName: displayName.isEmpty ? 'Player ${phone.substring(phone.length > 4 ? phone.length - 4 : 0)}' : displayName,
         provider: 'mobile_otp',
@@ -1695,11 +1713,23 @@ class AppState extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
     try {
+      if (deviceProfile.isEmpty) {
+        deviceProfile = await native.autoConfigureDevice();
+      }
+      await _ensureHardwareDeviceId();
+      final devTag = deviceId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '').toLowerCase();
+      final devModel = ('${deviceProfile['brand'] ?? ''} ${deviceProfile['model'] ?? ''}').trim();
+      final isGenericDemo = email == 'player@gmail.com' || email == 'player@fb.com' || email.trim().isEmpty;
+      final scopedEmail = isGenericDemo ? '${provider}_${devTag.isNotEmpty ? devTag : 'local'}@mastiplay.app' : email;
+      final scopedName = (name == 'MastiPlayer' && devModel.isNotEmpty) ? devModel : name;
       final res = await api.postJson('/auth/oauth/$provider', {
-        'token': '${provider}_demo_token_${DateTime.now().millisecondsSinceEpoch}',
-        'displayName': name,
-        'email': email,
+        'token': '${provider}_${devTag.isNotEmpty ? devTag : 'tok'}_${DateTime.now().millisecondsSinceEpoch}',
+        'displayName': scopedName,
+        'email': scopedEmail,
         'deviceId': deviceId,
+        if (devModel.isNotEmpty) 'deviceModel': devModel,
+        if (deviceProfile['release'] != null) 'androidRelease': deviceProfile['release'].toString(),
+        if (deviceProfile['abi'] != null) 'deviceAbi': deviceProfile['abi'].toString(),
       });
       user = MastiUser.fromJson(Map<String, dynamic>.from(res['user'] as Map));
       backendOnline = true;
@@ -1710,8 +1740,9 @@ class AppState extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      final devTag = deviceId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '').toLowerCase();
       user = MastiUser(
-        id: 'usr_${provider}_local',
+        id: 'usr_${provider}_${devTag.isNotEmpty ? devTag : 'local'}',
         displayName: name,
         provider: provider,
         email: email,

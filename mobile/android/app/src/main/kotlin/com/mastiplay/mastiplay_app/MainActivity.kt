@@ -15,6 +15,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -33,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var launcherBranding: LauncherBrandingManager
     private val backgroundExecutor = Executors.newCachedThreadPool()
     private var apkEventSink: EventChannel.EventSink? = null
+    private var voiceTxSink: EventChannel.EventSink? = null
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingPickerMode: String? = null
     private var voiceRecorder: MediaRecorder? = null
@@ -96,6 +98,18 @@ class MainActivity : FlutterActivity() {
         val mfg = (Build.MANUFACTURER ?: "").trim()
         val brand = (Build.BRAND ?: "").trim()
         val model = (Build.MODEL ?: "").trim()
+        val rawAndroidId = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        val cleanAndroidId = rawAndroidId.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
+        val brandSlug = (if (brand.isNotEmpty()) brand else mfg).lowercase().replace(Regex("[^a-z0-9]"), "").take(8)
+        val androidDeviceId = if (cleanAndroidId.isNotEmpty() && cleanAndroidId != "9774d56d682e549c") {
+            "and_${brandSlug.ifEmpty { "dev" }}_${cleanAndroidId.take(12)}"
+        } else {
+            ""
+        }
         val combinedOem = "$mfg $brand".lowercase()
         val isOemStrict = Regex("(realme|oppo|vivo|xiaomi|redmi|poco|oneplus|itel|tecno|infinix)").containsMatchIn(combinedOem)
         val profile = when {
@@ -115,6 +129,7 @@ class MainActivity : FlutterActivity() {
             "manufacturer" to mfg,
             "brand" to brand,
             "model" to model,
+            "androidDeviceId" to androidDeviceId,
             "isLegacyAndroid" to (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P),
             "isOemCompat" to isOemStrict,
             "profile" to profile
@@ -146,6 +161,32 @@ class MainActivity : FlutterActivity() {
                     }
                     "audio.stop" -> {
                         audioEngine.stopDspLoopback()
+                        result.success(audioEngine.statusSnapshot())
+                    }
+                    "audio.startRelayPlayback" -> {
+                        val speaker = call.argument<Boolean>("speakerOn") ?: true
+                        result.success(audioEngine.startRelayPlayback(speaker))
+                    }
+                    "audio.startRelayCapture" -> {
+                        val roomTitle = call.argument<String>("roomTitle") ?: "MastiPlay Live Room"
+                        val speaker = call.argument<Boolean>("speakerOn") ?: true
+                        val started = audioEngine.startRelayCapture(roomTitle, speaker) { b64 ->
+                            runOnUiThread { voiceTxSink?.success(b64) }
+                        }
+                        result.success(audioEngine.statusSnapshot() + mapOf("ok" to started))
+                    }
+                    "audio.stopRelayCapture" -> {
+                        audioEngine.stopRelayCapture()
+                        result.success(audioEngine.statusSnapshot())
+                    }
+                    "audio.pushRelayFrame" -> {
+                        val fromUserId = call.argument<String>("fromUserId") ?: ""
+                        val data = call.argument<String>("data") ?: ""
+                        audioEngine.pushRelayFrame(fromUserId, data)
+                        result.success(true)
+                    }
+                    "audio.stopRelayAll" -> {
+                        audioEngine.stopRelayAll()
                         result.success(audioEngine.statusSnapshot())
                     }
                     "audio.setMicMuted" -> {
@@ -520,6 +561,17 @@ class MainActivity : FlutterActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     apkEventSink = null
+                }
+            })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mastiplay/voice_tx_events")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    voiceTxSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    voiceTxSink = null
                 }
             })
     }

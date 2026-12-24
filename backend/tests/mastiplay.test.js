@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.27');
+    assert.equal(updJson.latestVersionName, '1.0.28');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.27'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.28'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -939,6 +939,58 @@ test('Play Store compliance: Privacy Policy, Web Deletion page & API account del
     assert.equal(services.authService.getUserById(created.id), null);
     assert.equal(services.roomManager.getRoom(services.roomManager.personalRoomIdForUser(created.id)), null);
   } finally {
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Cloud Voice Relay broadcasts ADPCM audio frames to other room users without echo', async () => {
+  const { server, baseUrl, services } = await startServer();
+  const s1 = Client(baseUrl);
+  const s2 = Client(baseUrl);
+  try {
+    const u1 = services.authService.upsertSyncedUser({ id: 'usr_voice_1', mastiId: 'MP-551101', displayName: 'VivoV50' });
+    const u2 = services.authService.upsertSyncedUser({ id: 'usr_voice_2', mastiId: 'MP-551102', displayName: 'Realme1' });
+    const room = services.roomManager.ensureUserPersonalRoom(u1);
+
+    await Promise.all([
+      new Promise((res) => s1.on('connect', res)),
+      new Promise((res) => s2.on('connect', res))
+    ]);
+    await new Promise((res) => s1.emit('room:join', { roomId: room.id, userId: u1.id }, res));
+    await new Promise((res) => s2.emit('room:join', { roomId: room.id, userId: u2.id }, res));
+
+    let s1GotEcho = false;
+    s1.on('voice:relay_frame', () => {
+      s1GotEcho = true;
+    });
+    const recvPromise = new Promise((resolve) => {
+      s2.once('voice:relay_frame', (payload) => resolve(payload));
+    });
+    s1.emit('voice:relay_frame', { roomId: room.id, userId: u1.id, seq: 1, codec: 'adpcm16k', data: 'AQIDBA==' });
+    const received = await recvPromise;
+    assert.equal(received.fromUserId, u1.id);
+    assert.equal(received.data, 'AQIDBA==');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(s1GotEcho, false);
+
+    // Distinct devices using quick Gmail placeholder get separate IDs and track seat deviceId
+    const g1 = services.authService.loginOAuth('gmail', {
+      email: 'player@gmail.com',
+      displayName: 'Vivo V50',
+      deviceId: 'and_vivo_11112222'
+    });
+    const g2 = services.authService.loginOAuth('gmail', {
+      email: 'player@gmail.com',
+      displayName: 'Realme 1',
+      deviceId: 'and_realme_33334444'
+    });
+    assert.notEqual(g1.user.id, g2.user.id);
+    assert.notEqual(g1.user.mastiId, g2.user.mastiId);
+    const sRes = services.roomManager.takeSeat(room.id, g1.user.id, 2);
+    assert.equal(sRes.deviceId, 'and_vivo_11112222');
+  } finally {
+    s1.disconnect();
+    s2.disconnect();
     await new Promise((res) => server.close(res));
   }
 });

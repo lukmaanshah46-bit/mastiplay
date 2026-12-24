@@ -53,6 +53,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   VideoPlayerController? _videoCtrl;
   Timer? _previewTimer;
   Timer? _micLevelTimer;
+  StreamSubscription<String>? _voiceTxSub;
 
   late String _roomTitle;
   String _roomDpUrl = '';
@@ -270,6 +271,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         await Permission.bluetoothConnect.request();
       } catch (_) {}
     } catch (_) {}
+    if (app.native.isAndroidNative) {
+      try {
+        await app.native.configureAudioSession(speakerOn: _speakerOn);
+        final res = await app.native.startRelayCapture(roomTitle: _roomTitle, speakerOn: _speakerOn);
+        final ok = res['ok'] == true;
+        if (!ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open phone microphone — check mic permission or close other voice apps.')),
+          );
+        }
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
     try {
       await app.native.configureAudioSession(speakerOn: _speakerOn);
       await app.native.setMicMuted(false);
@@ -285,6 +301,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _releaseMicCompletely(AppState app) async {
+    if (app.native.isAndroidNative) {
+      try {
+        await app.native.stopRelayCapture();
+      } catch (_) {}
+      return;
+    }
     await _rt.releaseMicHardware();
     try {
       await app.native.stopVoiceDsp();
@@ -391,7 +413,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           if (mounted) setState(() => _micMuted = true);
           await _releaseMicCompletely(app);
         }
-        await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        if (!app.native.isAndroidNative || _isScreenSharing) {
+          await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        }
       }
       if (roomMap['media'] is Map && !_resumedFromMinimize) {
         await _applySyncedMedia(Map<String, dynamic>.from(roomMap['media'] as Map));
@@ -440,6 +464,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
     // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
     await _releaseMicCompletely(app);
+    if (app.native.isAndroidNative) {
+      await _voiceTxSub?.cancel();
+      _voiceTxSub = app.native.voiceTxFrames.listen((b64Frame) {
+        if (!_micMuted && _isMeSeated(user.id)) {
+          _rt.emitVoiceRelayFrame(widget.roomSummary.id, user.id, b64Frame);
+        }
+      });
+      unawaited(app.native.startRelayPlayback(speakerOn: _speakerOn));
+    }
 
     // Trigger Cinematic Animated VIP Entry + Upper-Right Glowing Winged DP
     _enqueueEntryBanner(
@@ -540,7 +573,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               if (!_isMeSeated(user.id)) {
                 await _releaseMicCompletely(app);
               }
-              await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+              if (!app.native.isAndroidNative || _isScreenSharing) {
+                await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+              }
             }
           }
           if (rm['media'] is Map) {
@@ -555,13 +590,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       } catch (_) {}
     });
 
-    _micLevelTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+    _micLevelTimer = Timer.periodic(const Duration(milliseconds: 220), (_) async {
       if (!mounted) return;
       if (_micMuted || !_isMeSeated(user.id)) {
         if (_micLevelNotifier.value != 0.0) _micLevelNotifier.value = 0.0;
         return;
       }
-      // Subtle active animation pulse while seated & unmuted without stealing WebRTC AudioRecord
+      if (app.native.isAndroidNative) {
+        try {
+          final st = await app.native.audioStatus();
+          final lvl = (st['micLevel'] as num?)?.toDouble() ?? 0.0;
+          if (mounted) _micLevelNotifier.value = lvl;
+          return;
+        } catch (_) {}
+      }
       _micLevelNotifier.value = 0.35 + ((DateTime.now().millisecond % 5) * 0.12);
     });
 
@@ -582,7 +624,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         if (!_isMeSeated(user.id)) {
           _releaseMicCompletely(app);
         }
-        _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        if (!app.native.isAndroidNative || _isScreenSharing) {
+          _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        }
       },
       onSeatAudioUpdated: (seatData) {
         if (!mounted) return;
@@ -712,7 +756,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-        _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        if (!app.native.isAndroidNative || _isScreenSharing) {
+          _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+        }
       },
       onRolesUpdated: (roles) {
         if (!mounted) return;
@@ -803,6 +849,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             _tickerText = '🎮 $name won +$coins coins in $game!';
           }
         });
+      },
+      onVoiceRelayFrame: (frame) {
+        if (!mounted || !app.native.isAndroidNative) return;
+        final fromId = frame['fromUserId']?.toString() ?? '';
+        final data = frame['data']?.toString() ?? '';
+        if (fromId.isEmpty || fromId == user.id || data.isEmpty) return;
+        app.native.pushRelayFrame(fromId, data);
       },
       onReconnect: () {
         if (mounted) _syncRoomPresenceAndJoin(app, user);
@@ -1486,11 +1539,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _chatScrollCtrl.dispose();
     _movieUrlCtrl.dispose();
     if (!_minimizedOnExit) {
+      _voiceTxSub?.cancel();
       _videoCtrl?.dispose();
       _app.clearMinimizedBanner();
       _rt.disposeVoice();
       _rt.disconnect();
-      _app.native.stopVoiceDsp();
+      _app.native.stopRelayAll();
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
