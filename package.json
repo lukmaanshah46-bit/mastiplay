@@ -1,0 +1,13 @@
+{
+  "name": "mastiplay",
+  "version": "1.0.31",
+  "private": true,
+  "description": "MastiPlay root manifest for cloud PaaS auto-detection (delegates to backend/)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "postinstall": "npm install --prefix backend --omit=dev",
+    "start": "npm start --prefix backend"
+  }
+}
