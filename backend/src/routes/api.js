@@ -673,7 +673,12 @@ function createApiRouter({
   });
 
   router.get('/rooms/:roomId', (req, res) => {
-    const snapshot = roomManager.getRoomSnapshot(req.params.roomId, req.query.userId || null, Date.now(), {
+    const reqUserId = req.query.userId ? String(req.query.userId) : null;
+    const room = roomManager.getRoom(req.params.roomId);
+    if (io && room && reqUserId && room.viewers.has(reqUserId)) {
+      io.in(`user:${reqUserId}`).socketsJoin(room.id);
+    }
+    const snapshot = roomManager.getRoomSnapshot(req.params.roomId, reqUserId, Date.now(), {
       lite: req.query.lite === '1',
       sinceVersion: Number(req.query.sinceVersion || 0)
     });

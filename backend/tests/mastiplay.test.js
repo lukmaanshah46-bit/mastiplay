@@ -1102,6 +1102,19 @@ test('Cloud Voice Relay broadcasts ADPCM audio frames to other room users withou
     const cleaned = services.roomManager.leaveAllRooms(u2.id);
     assert.equal(cleaned.length >= 1, true);
     assert.equal(room.seats[5].userId, null);
+
+    // Audience listener (not seated on any mic seat) still receives voice frames even via user:online only
+    const audUser = services.authService.upsertSyncedUser({ id: 'usr_aud_listen', mastiId: 'MP-AUD01', displayName: 'Audience' });
+    services.roomManager.joinRoom(room.id, audUser.id);
+    const sAud = Client(baseUrl);
+    await new Promise((res) => sAud.on('connect', res));
+    await new Promise((res) => sAud.emit('user:online', { userId: audUser.id, displayName: 'Audience' }, res));
+    const audGotVoice = new Promise((resolve) => sAud.once('voice:relay_frame', resolve));
+    s1.emit('voice:relay_frame', { roomId: room.id, userId: u1.id, seq: 99, codec: 'adpcm16k', data: 'AUDTESTFRAME' });
+    const audFrame = await audGotVoice;
+    assert.equal(audFrame.data, 'AUDTESTFRAME');
+    assert.equal(audFrame.fromUserId, u1.id);
+    sAud.disconnect();
   } finally {
     s1.disconnect();
     s2.disconnect();

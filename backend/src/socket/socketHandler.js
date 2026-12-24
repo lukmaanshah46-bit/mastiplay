@@ -60,6 +60,11 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           if (canonicalUser && roomManager) {
             const ens = roomManager.ensureUserPersonalRoom(canonicalUser, { title: roomTitle });
             personalRoom = ens ? roomManager.getRoomSnapshot(ens.id, effectiveId) : null;
+            for (const rm of roomManager.rooms.values()) {
+              if (rm.viewers && rm.viewers.has(effectiveId) && !socket.rooms.has(rm.id)) {
+                socket.join(rm.id);
+              }
+            }
             const touchedRooms = roomManager.syncUserProfileAcrossRooms(canonicalUser);
             for (const rm of touchedRooms) {
               io.to(rm.id).emit('room:seats_updated', { seats: rm.seats });
@@ -417,13 +422,37 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         prev.lastTxAt = now;
         room.voiceRelayStats.byUser[senderId] = prev;
       }
-      socket.to(targetRoomId).emit('voice:relay_frame', {
+      const relayPayload = {
         roomId: targetRoomId,
         fromUserId: senderId,
         seq: Number(seq || 0),
         codec: codec || 'adpcm16k',
         data
-      });
+      };
+      socket.to(targetRoomId).emit('voice:relay_frame', relayPayload);
+      if (room && room.viewers) {
+        const inRoomSockets = io.sockets.adapter.rooms.get(targetRoomId);
+        for (const viewerId of room.viewers.keys()) {
+          if (viewerId === senderId) continue;
+          const userSids = io.sockets.adapter.rooms.get(`user:${viewerId}`);
+          if (!userSids) continue;
+          let hasRoomSocket = false;
+          if (inRoomSockets) {
+            for (const sid of userSids) {
+              if (inRoomSockets.has(sid)) {
+                hasRoomSocket = true;
+                break;
+              }
+            }
+          }
+          if (!hasRoomSocket) {
+            for (const sid of userSids) {
+              io.sockets.sockets.get(sid)?.join(targetRoomId);
+              io.to(sid).emit('voice:relay_frame', relayPayload);
+            }
+          }
+        }
+      }
     });
 
     // 3-Minute Preview Enforcement & Owner Approval / Gift Unlock
