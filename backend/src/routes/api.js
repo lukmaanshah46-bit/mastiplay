@@ -926,7 +926,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9030 : isArm32 ? 6030 : 7030;
+    let latestVersionCode = isX86 ? 9031 : isArm32 ? 6031 : 7031;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -950,7 +950,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7030;
+        latestVersionCode = 7031;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -969,7 +969,7 @@ function createApiRouter({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.28',
+      latestVersionName: '1.0.29',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -979,7 +979,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.28`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.29`
     });
   });
 
@@ -1017,7 +1017,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.28.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.29.apk`);
   });
 
   router.get('/apks', (req, res) => {

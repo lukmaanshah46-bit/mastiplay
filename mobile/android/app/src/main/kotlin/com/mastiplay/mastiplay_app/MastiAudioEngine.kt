@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sin
 
@@ -65,6 +66,9 @@ class MastiAudioEngine(private val context: Context) {
     private var currentMicLevel: Double = 0.0
     @Volatile
     private var captureSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val txFramesCount = AtomicLong(0)
+    private val rxFramesCount = AtomicLong(0)
 
     private var audioRecord: AudioRecord? = null
     private var relayOutputTrack: AudioTrack? = null
@@ -173,6 +177,10 @@ class MastiAudioEngine(private val context: Context) {
     }
 
     private fun applySmartRouting() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { applySmartRouting() }
+            return
+        }
         try {
             val externalOut = findConnectedExternalOutput()
             val needsCommMode = isCapturing.get() || isRelayPlaying.get()
@@ -298,13 +306,20 @@ class MastiAudioEngine(private val context: Context) {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
-                val track = AudioTrack(
-                    attrs,
-                    format,
-                    minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 4),
-                    AudioTrack.MODE_STREAM,
-                    captureSessionId
-                )
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 4))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .apply {
+                        if (captureSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE) {
+                            setSessionId(captureSessionId)
+                        }
+                    }
+                    .build()
+                try {
+                    track.setVolume(AudioTrack.getMaxVolume())
+                } catch (_: Throwable) {}
                 relayOutputTrack = track
                 track.play()
 
@@ -357,6 +372,7 @@ class MastiAudioEngine(private val context: Context) {
             val raw = Base64.decode(base64Data, Base64.DEFAULT)
             val pcm = decodeImaAdpcm(raw) ?: return
             lastRemoteAudioMs = System.currentTimeMillis()
+            rxFramesCount.incrementAndGet()
             val q = speakerQueues.getOrPut(fromUserId) { ConcurrentLinkedQueue() }
             while (q.size >= 6) {
                 q.poll()
@@ -461,7 +477,7 @@ class MastiAudioEngine(private val context: Context) {
                 var phase = 0.0
                 val delayBuffer = ShortArray(1024)
                 val delayCursorRef = intArrayOf(0)
-                var hangFrames = 0
+                var hangFrames = 15
 
                 openedRecord.startRecording()
                 while (isCapturing.get()) {
@@ -487,8 +503,8 @@ class MastiAudioEngine(private val context: Context) {
                     val clampedLevel = rms.coerceIn(0.0, 1.0)
                     currentMicLevel = clampedLevel
 
-                    if (clampedLevel > 0.012) {
-                        hangFrames = 10
+                    if (clampedLevel > 0.002) {
+                        hangFrames = 18
                     } else if (hangFrames > 0) {
                         hangFrames--
                     }
@@ -508,11 +524,19 @@ class MastiAudioEngine(private val context: Context) {
                     )
                     val encoded = encodeImaAdpcm(outPcm, totalRead)
                     val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
+                    txFramesCount.incrementAndGet()
                     onEncodedFrame(b64)
                 }
             } catch (_: Throwable) {
             } finally {
-                releaseCaptureResources()
+                if (audioRecord === openedRecord) {
+                    releaseCaptureResources()
+                } else {
+                    try {
+                        openedRecord.stop()
+                        openedRecord.release()
+                    } catch (_: Throwable) {}
+                }
             }
         }
         return true
@@ -739,6 +763,8 @@ class MastiAudioEngine(private val context: Context) {
         "relayPlaying" to isRelayPlaying.get(),
         "micMuted" to isMicMuted.get(),
         "micLevel" to currentMicLevel,
+        "txFrames" to txFramesCount.get(),
+        "rxFrames" to rxFramesCount.get(),
         "speakerEnabled" to isSpeakerEnabled.get(),
         "noiseCancellation" to noiseCancellationEnabled.get(),
         "noiseSuppressorSupported" to NoiseSuppressor.isAvailable(),

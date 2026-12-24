@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.28');
+    assert.equal(updJson.latestVersionName, '1.0.29');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.28'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.29'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
