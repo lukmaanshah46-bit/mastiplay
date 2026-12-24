@@ -3,12 +3,13 @@ const { checkContentSafety } = require('../services/inboxService');
 function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService, inboxService }) {
   const pendingDisconnectTimers = new Map();
   const clearPendingLeave = (rId, uId) => {
-    if (!rId || !uId) return;
-    const key = `${rId}::${uId}`;
-    const timer = pendingDisconnectTimers.get(key);
-    if (timer) {
-      clearTimeout(timer);
-      pendingDisconnectTimers.delete(key);
+    if (!uId) return;
+    const suffix = `::${uId}`;
+    for (const [k, timer] of Array.from(pendingDisconnectTimers.entries())) {
+      if (k === `${rId}::${uId}` || k.endsWith(suffix)) {
+        clearTimeout(timer);
+        pendingDisconnectTimers.delete(k);
+      }
     }
   };
 
@@ -51,6 +52,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         }
         const effectiveId = canonicalUser?.id || userId;
         if (effectiveId) {
+          clearPendingLeave('all', effectiveId);
           const wasOffline = !authService.isUserOnline(effectiveId);
           currentUserId = effectiveId;
           socket.join(`user:${effectiveId}`);
@@ -110,8 +112,12 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       if (typeof ack === 'function') ack({ ok: true, deliveredOnline, invite: payload });
     });
 
-    // NTP-style RTT & clock offset measurement
+    // NTP-style RTT & clock offset measurement (+ keepalive clears pending leave on Realme/Android 6)
     socket.on('sync:ping', (payload = {}, ack) => {
+      if (currentUserId) {
+        clearPendingLeave(currentRoomId || 'all', currentUserId);
+        authService?.markUserOnline(currentUserId, socket.id, socketIp);
+      }
       const serverTimeMs = Date.now();
       const response = {
         clientSentAtMs: payload.clientSentAtMs || serverTimeMs,
@@ -323,6 +329,13 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           throw new Error('Only room owner or admin can drop users from mic seat');
         }
         roomManager.leaveSeat(targetRoomId, dropUid);
+        if (targetUserId && targetUserId !== (actorId || currentUserId)) {
+          io.to(`user:${dropUid}`).emit('seat:dropped', {
+            roomId: targetRoomId,
+            actorId: actorId || currentUserId,
+            userId: dropUid
+          });
+        }
         if (room) {
           io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
         }
@@ -733,7 +746,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             io.to(room.id).emit('room:seats_updated', { seats: room.seats });
             io.emit('rooms:updated', { reason: 'presence_changed', roomId: room.id });
           }
-        }, 18000);
+        }, 60000);
         if (typeof timer.unref === 'function') timer.unref();
         pendingDisconnectTimers.set(`${leftRoomId}::${targetUserId}`, timer);
       }

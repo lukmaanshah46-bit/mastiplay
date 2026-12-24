@@ -45,6 +45,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   bool _discExpanded = false;
   Timer? _discCollapseTimer;
   Timer? _roomSyncPulseTimer;
+  Timer? _seatKeepaliveTimer;
+  int? _wantedSeatIndex;
+  bool _seatOpInFlight = false;
   List<Map<String, dynamic>> _audioPlaylist = [];
   int _audioTrackIndex = 0;
 
@@ -340,13 +343,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Future<void> _syncRoomPresenceAndJoin(AppState app, MastiUser fallbackUser) async {
     final user = app.user ?? fallbackUser;
-    final prevSeatedIdx = _seats.indexWhere((s) => s.userId == user.id);
+    final prevSeatedIdx = _wantedSeatIndex ?? _seats.indexWhere((s) => s.userId == user.id);
     final prevUnmuted = prevSeatedIdx >= 0 && !_micMuted;
+    final sendAvatar = !user.avatarUrl.startsWith('data:') || user.avatarUrl.length <= 16384;
     await _rt.emitWithAck('user:online', {
       'userId': user.id,
       'mastiId': user.mastiId,
       'displayName': user.displayName,
-      'avatarUrl': user.avatarUrl,
+      if (sendAvatar) 'avatarUrl': user.avatarUrl,
       'userProfile': {
         'id': user.id,
         'mastiId': user.mastiId,
@@ -354,7 +358,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         'provider': user.provider,
         'email': user.email,
         'phone': user.phone,
-        'avatarUrl': user.avatarUrl,
+        if (sendAvatar) 'avatarUrl': user.avatarUrl,
         'activeFrameId': user.activeFrameId,
         'activeThemeId': user.activeThemeId,
         'deviceId': app.deviceId,
@@ -433,16 +437,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
         if (!_isMeSeated(user.id) && prevSeatedIdx >= 0) {
           // Auto-reclaim previous seat seamlessly after reconnect/app-switch/DP pick
+          final sendAvatarReclaim = !user.avatarUrl.startsWith('data:') || user.avatarUrl.length <= 16384;
           final reclaimAck = await _rt.emitWithAck('seat:take', {
             'roomId': widget.roomSummary.id,
             'userId': user.id,
             'seatIndex': prevSeatedIdx,
             'mastiId': user.mastiId,
             'displayName': user.displayName,
-            'avatarUrl': user.avatarUrl,
+            if (sendAvatarReclaim) 'avatarUrl': user.avatarUrl,
             'deviceId': app.deviceId,
           });
           if (reclaimAck != null && reclaimAck['ok'] == true && reclaimAck['seats'] is List && mounted) {
+            _wantedSeatIndex = prevSeatedIdx;
             setState(() {
               final parsed = (reclaimAck['seats'] as List)
                   .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -456,6 +462,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         }
         if (_isMeSeated(user.id)) {
           final mySeat = _seats.firstWhere((s) => s.userId == user.id);
+          _wantedSeatIndex = mySeat.seatIndex;
           final serverMuted = mySeat.preMuted || (prevSeatedIdx >= 0 ? !prevUnmuted : mySeat.isMuted);
           if (mounted) setState(() => _micMuted = serverMuted);
           if (!serverMuted) {
@@ -663,9 +670,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       entryVideoPath: _customEntryVideoPath,
     );
 
+    // Lightweight 18-second socket heartbeat keeps Realme 1 / Android 6 NAT alive even when mic is muted
+    _seatKeepaliveTimer?.cancel();
+    _seatKeepaliveTimer = Timer.periodic(const Duration(seconds: 18), (_) async {
+      if (!mounted) return;
+      if (_rt.isConnected) {
+        unawaited(_rt.measureClockOffset());
+      } else {
+        unawaited(_syncRoomPresenceAndJoin(app, _app.user ?? user));
+      }
+    });
+
     // Lightweight 12-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
     _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
-      if (!mounted) return;
+      if (!mounted || _seatOpInFlight) return;
       try {
         final snap = await app.api.getJson(
           '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}?userId=${Uri.encodeComponent(user.id)}&lite=1&sinceVersion=$_lastRoomSyncVersion&t=${DateTime.now().millisecondsSinceEpoch}',
@@ -746,10 +764,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ..addAll(nextAdmins);
               _seats = nextSeats;
             });
-            if (seatsSig != curSeatsSig) {
+            if (seatsSig != curSeatsSig && !_seatOpInFlight) {
               final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-              if (!_isMeSeated(user.id)) {
-                await _releaseMicCompletely(app);
+              final activeUidNow = _app.user?.id ?? user.id;
+              final sameDev = app.deviceId.isNotEmpty && _seats.any((s) => s.deviceId == app.deviceId && s.userId != null);
+              if (!_isMeSeated(activeUidNow) && !sameDev) {
+                if (_wantedSeatIndex != null && _rt.isConnected) {
+                  unawaited(_syncRoomPresenceAndJoin(app, _app.user ?? user));
+                } else if (_wantedSeatIndex == null) {
+                  await _releaseMicCompletely(app);
+                }
               }
               if (!app.native.isAndroidNative || _isScreenSharing) {
                 await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
@@ -802,7 +826,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       app.api.socketOrigin,
       onMediaSync: (media, action, actor) => _applySyncedMedia(media),
       onSeatsUpdated: (seatsJson) {
-        if (!mounted) return;
+        if (!mounted || _seatOpInFlight) return;
         final activeUid = _app.user?.id ?? user.id;
         setState(() {
           final parsed = seatsJson.map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList();
@@ -820,7 +844,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
         final sameDeviceSeated = app.deviceId.isNotEmpty && _seats.any((s) => s.deviceId == app.deviceId && s.userId != null);
         if (!_isMeSeated(activeUid) && !sameDeviceSeated) {
-          _releaseMicCompletely(app);
+          if (_wantedSeatIndex != null) {
+            unawaited(_syncRoomPresenceAndJoin(app, _app.user ?? user));
+          } else {
+            _releaseMicCompletely(app);
+          }
         }
         if (!app.native.isAndroidNative || _isScreenSharing) {
           _rt.syncSeatVoicePeers(activeUid, widget.roomSummary.id, seatedIds);
@@ -943,11 +971,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 .map((e) => Map<String, dynamic>.from(e as Map))
                 .toList();
           }
-          if (data['seats'] is List) {
+          if (data['seats'] is List && !_seatOpInFlight) {
             final parsed = (data['seats'] as List)
                 .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList();
-            while (parsed.length < 20) {
+            while (parsed.length < 22) {
               parsed.add(SeatInfo(seatIndex: parsed.length));
             }
             _seats = parsed;
@@ -1065,6 +1093,24 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           _lastRemoteSpeakerUiTick = now;
           if (mounted) setState(() {});
         }
+      },
+      onSeatDropped: (data) {
+        _wantedSeatIndex = null;
+        if (!mounted) return;
+        setState(() => _micMuted = true);
+        unawaited(_releaseMicCompletely(app));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You were moved off mic seat by Room Moderator.')),
+        );
+      },
+      onKicked: (data) {
+        _wantedSeatIndex = null;
+        if (!mounted) return;
+        unawaited(_releaseMicCompletely(app));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You have been kicked from this room.')),
+        );
+        unawaited(_exitRoom());
       },
       onReconnect: () {
         if (mounted) _syncRoomPresenceAndJoin(app, _app.user ?? user);
@@ -1736,6 +1782,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _exitRoom() async {
+    _wantedSeatIndex = null;
     await _saveCurrentWatchProgress();
     _controlsHideTimer?.cancel();
     _progressSaveTimer?.cancel();
@@ -1760,6 +1807,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _comboResetTimer?.cancel();
     _discCollapseTimer?.cancel();
     _roomSyncPulseTimer?.cancel();
+    _seatKeepaliveTimer?.cancel();
     _micLevelNotifier.dispose();
     _entryCarCtrl.dispose();
     _micWaveCtrl.dispose();
@@ -3528,112 +3576,121 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     final previousSeats = List<SeatInfo>.from(_seats);
     final previousMicMuted = _micMuted;
+    final previousWantedSeat = _wantedSeatIndex;
     final wasAlreadySeated = _isMeSeated(user.id);
     final lockedMuted = seat.preMuted;
-    setState(() {
-      for (var i = 0; i < _seats.length; i++) {
-        if (_seats[i].userId == user.id) {
-          _seats[i] = SeatInfo(seatIndex: i, preMuted: _seats[i].preMuted);
+    _seatOpInFlight = true;
+    _wantedSeatIndex = idx;
+    try {
+      setState(() {
+        for (var i = 0; i < _seats.length; i++) {
+          if (_seats[i].userId == user.id) {
+            _seats[i] = SeatInfo(seatIndex: i, preMuted: _seats[i].preMuted);
+          }
         }
-      }
-      if (lockedMuted) {
-        _micMuted = true;
-      } else if (!wasAlreadySeated) {
-        // Freshly sitting down from Audience -> automatically activate mic for 2-way voice talk
-        _micMuted = false;
-      }
-      _seats[idx] = SeatInfo(
-        seatIndex: idx,
-        userId: user.id,
-        mastiId: user.mastiId,
-        displayName: user.displayName,
-        avatarUrl: user.avatarUrl,
-        activeFrameId: user.activeFrameId,
-        frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
-        isMuted: lockedMuted ? true : _micMuted,
-        preMuted: lockedMuted,
-        isSpeakerOn: _speakerOn,
-        voiceChanger: _voiceChanger,
-        noiseCancellation: _noiseCancellation,
-      );
-    });
-    if (lockedMuted || _micMuted) {
-      await _releaseMicCompletely(app);
-    } else {
-      final ok = await _activateSeatMicHardware(app, user);
-      if (!ok && mounted) {
-        setState(() {
+        if (lockedMuted) {
           _micMuted = true;
-          _seats[idx] = SeatInfo(
-            seatIndex: idx,
-            userId: user.id,
-            mastiId: user.mastiId,
-            displayName: user.displayName,
-            avatarUrl: user.avatarUrl,
-            activeFrameId: user.activeFrameId,
-            frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
-            isMuted: true,
-            preMuted: lockedMuted,
-            isSpeakerOn: _speakerOn,
-            voiceChanger: _voiceChanger,
-            noiseCancellation: _noiseCancellation,
-          );
-        });
-      }
-    }
-    var ack = await _rt.emitWithAck('seat:take', {
-      'roomId': widget.roomSummary.id,
-      'userId': user.id,
-      'seatIndex': idx,
-      'mastiId': user.mastiId,
-      'displayName': user.displayName,
-      'avatarUrl': user.avatarUrl,
-      'deviceId': app.deviceId,
-    });
-    if (ack == null) {
-      try {
-        final rest = await app.api.postJson(
-          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/seats/take',
-          {
-            'userId': user.id,
-            'seatIndex': idx,
-            'mastiId': user.mastiId,
-            'displayName': user.displayName,
-            'avatarUrl': user.avatarUrl,
-            'deviceId': app.deviceId,
-          },
-        );
-        ack = Map<String, dynamic>.from(rest);
-        unawaited(_syncRoomPresenceAndJoin(app, user));
-      } catch (_) {}
-    }
-    final resolvedAck = ack;
-    if (resolvedAck != null && resolvedAck['ok'] == true && resolvedAck['seats'] is List && mounted) {
-      setState(() {
-        final parsed = (resolvedAck['seats'] as List)
-            .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList();
-        while (parsed.length < 22) {
-          parsed.add(SeatInfo(seatIndex: parsed.length));
+        } else if (!wasAlreadySeated) {
+          // Freshly sitting down from Audience -> automatically activate mic for 2-way voice talk
+          _micMuted = false;
         }
-        _seats = parsed;
-      });
-    } else if (mounted) {
-      setState(() {
-        _seats = previousSeats;
-        _micMuted = previousMicMuted;
-      });
-      if (_micMuted || !_isMeSeated(user.id)) {
-        await _releaseMicCompletely(app);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(resolvedAck?['error']?.toString() ?? 'Seat shift did not reach server — try again')),
+        _seats[idx] = SeatInfo(
+          seatIndex: idx,
+          userId: user.id,
+          mastiId: user.mastiId,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          activeFrameId: user.activeFrameId,
+          frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
+          isMuted: lockedMuted ? true : _micMuted,
+          preMuted: lockedMuted,
+          isSpeakerOn: _speakerOn,
+          voiceChanger: _voiceChanger,
+          noiseCancellation: _noiseCancellation,
         );
+      });
+      if (lockedMuted || _micMuted) {
+        await _releaseMicCompletely(app);
+      } else {
+        final ok = await _activateSeatMicHardware(app, user);
+        if (!ok && mounted) {
+          setState(() {
+            _micMuted = true;
+            _seats[idx] = SeatInfo(
+              seatIndex: idx,
+              userId: user.id,
+              mastiId: user.mastiId,
+              displayName: user.displayName,
+              avatarUrl: user.avatarUrl,
+              activeFrameId: user.activeFrameId,
+              frameLevel: user.frameLevels[user.activeFrameId] ?? 1,
+              isMuted: true,
+              preMuted: lockedMuted,
+              isSpeakerOn: _speakerOn,
+              voiceChanger: _voiceChanger,
+              noiseCancellation: _noiseCancellation,
+            );
+          });
+        }
       }
+      final sendAvatarSeat = !user.avatarUrl.startsWith('data:') || user.avatarUrl.length <= 16384;
+      var ack = await _rt.emitWithAck('seat:take', {
+        'roomId': widget.roomSummary.id,
+        'userId': user.id,
+        'seatIndex': idx,
+        'mastiId': user.mastiId,
+        'displayName': user.displayName,
+        if (sendAvatarSeat) 'avatarUrl': user.avatarUrl,
+        'deviceId': app.deviceId,
+      });
+      if (ack == null) {
+        try {
+          final rest = await app.api.postJson(
+            '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/seats/take',
+            {
+              'userId': user.id,
+              'seatIndex': idx,
+              'mastiId': user.mastiId,
+              'displayName': user.displayName,
+              if (sendAvatarSeat) 'avatarUrl': user.avatarUrl,
+              'deviceId': app.deviceId,
+            },
+          );
+          ack = Map<String, dynamic>.from(rest);
+          unawaited(_syncRoomPresenceAndJoin(app, user));
+        } catch (_) {}
+      }
+      final resolvedAck = ack;
+      if (resolvedAck != null && resolvedAck['ok'] == true && resolvedAck['seats'] is List && mounted) {
+        setState(() {
+          final parsed = (resolvedAck['seats'] as List)
+              .map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+          while (parsed.length < 22) {
+            parsed.add(SeatInfo(seatIndex: parsed.length));
+          }
+          _seats = parsed;
+        });
+      } else if (mounted) {
+        _wantedSeatIndex = previousWantedSeat;
+        setState(() {
+          _seats = previousSeats;
+          _micMuted = previousMicMuted;
+        });
+        if (_micMuted || !_isMeSeated(user.id)) {
+          await _releaseMicCompletely(app);
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(resolvedAck?['error']?.toString() ?? 'Seat shift did not reach server — try again')),
+          );
+        }
+      }
+      final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
+      await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+    } finally {
+      _seatOpInFlight = false;
     }
-    final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-    await _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
   }
 
   Future<void> _toggleEmptySeatPreMute(AppState app, int idx, SeatInfo seat) async {
@@ -3944,6 +4001,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         icon: const Icon(Icons.exit_to_app),
                         label: const Text('Leave Seat'),
                         onPressed: () async {
+                          _wantedSeatIndex = null;
                           Navigator.pop(ctx);
                           setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
                           await _releaseMicCompletely(app);

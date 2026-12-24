@@ -76,6 +76,8 @@ class RealtimeService {
     MapEventCallback? onSeatAudioUpdated,
     MapEventCallback? onGamingWinTicker,
     MapEventCallback? onVoiceRelayFrame,
+    MapEventCallback? onSeatDropped,
+    MapEventCallback? onKicked,
     VoidCallback? onReconnect,
   }) async {
     disconnect();
@@ -247,6 +249,18 @@ class RealtimeService {
     _socket!.on('voice:relay_frame', (data) {
       if (data is Map && onVoiceRelayFrame != null) {
         onVoiceRelayFrame(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('seat:dropped', (data) {
+      if (data is Map && onSeatDropped != null) {
+        onSeatDropped(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:kicked', (data) {
+      if (data is Map && onKicked != null) {
+        onKicked(Map<String, dynamic>.from(data));
       }
     });
 
