@@ -29,6 +29,9 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
   io.on('connection', (socket) => {
     let currentRoomId = null;
     let currentUserId = null;
+    const socketIp = String(
+      socket.handshake?.headers?.['x-forwarded-for'] || socket.handshake?.address || ''
+    ).split(',')[0].trim().replace(/^::ffff:/i, '');
 
     socket.on('user:online', ({ userId, userProfile, mastiId, displayName, avatarUrl, roomTitle } = {}, ack) => {
       let canonicalUser = null;
@@ -40,7 +43,8 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             id: userId || userProfile?.id,
             mastiId: mastiId || userProfile?.mastiId,
             displayName: displayName || userProfile?.displayName,
-            avatarUrl: avatarUrl || userProfile?.avatarUrl
+            avatarUrl: avatarUrl || userProfile?.avatarUrl,
+            clientIp: socketIp
           });
         } else if (userId) {
           canonicalUser = authService.getUserById(userId);
@@ -50,10 +54,14 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           const wasOffline = !authService.isUserOnline(effectiveId);
           currentUserId = effectiveId;
           socket.join(`user:${effectiveId}`);
-          authService.markUserOnline(effectiveId, socket.id);
+          authService.markUserOnline(effectiveId, socket.id, socketIp);
           if (canonicalUser && roomManager) {
             const ens = roomManager.ensureUserPersonalRoom(canonicalUser, { title: roomTitle });
             personalRoom = ens ? roomManager.getRoomSnapshot(ens.id, effectiveId) : null;
+            const touchedRooms = roomManager.syncUserProfileAcrossRooms(canonicalUser);
+            for (const rm of touchedRooms) {
+              io.to(rm.id).emit('room:seats_updated', { seats: rm.seats });
+            }
           }
           io.emit('users:presence', {
             userId: effectiveId,
@@ -249,15 +257,22 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     });
 
     // 10-Seat Voice Stage & Audio Controls
-    socket.on('seat:take', ({ roomId, userId, seatIndex }, ack) => {
+    socket.on('seat:take', ({ roomId, userId, seatIndex, mastiId, displayName, avatarUrl, deviceId } = {}, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
-        clearPendingLeave(targetRoomId, userId || currentUserId);
+        const effectiveUid = userId || currentUserId;
+        clearPendingLeave(targetRoomId, effectiveUid);
         if (targetRoomId && !socket.rooms.has(targetRoomId)) {
           socket.join(targetRoomId);
           currentRoomId = targetRoomId;
         }
-        const seat = roomManager.takeSeat(targetRoomId, userId || currentUserId, seatIndex);
+        const seat = roomManager.takeSeat(targetRoomId, effectiveUid, seatIndex, {
+          mastiId,
+          displayName,
+          avatarUrl,
+          deviceId,
+          clientIp: socketIp
+        });
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
         io.emit('rooms:updated', { reason: 'seat_taken', roomId: targetRoomId });
@@ -348,13 +363,31 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       });
     });
 
-    // Built-in 16kHz IMA-ADPCM Cloud Voice Relay (works behind symmetric Jio/Airtel NATs & Vivo/Android 15)
+    // Built-in 16kHz IMA-ADPCM Cloud Voice Relay (works behind symmetric Jio/Airtel NATs & Vivo/Android 6-17)
     socket.on('voice:relay_frame', ({ roomId, userId, seq, codec, data } = {}) => {
       const targetRoomId = roomId || currentRoomId;
       if (!targetRoomId || !data) return;
+      const room = roomManager?.getRoom(targetRoomId);
+      if (room && !socket.rooms.has(targetRoomId)) {
+        socket.join(targetRoomId);
+        currentRoomId = targetRoomId;
+      }
+      const senderId = userId || currentUserId || 'unknown';
+      if (room) {
+        if (!room.voiceRelayStats) {
+          room.voiceRelayStats = { totalFrames: 0, lastFrameAt: 0, byUser: {} };
+        }
+        const now = Date.now();
+        room.voiceRelayStats.totalFrames += 1;
+        room.voiceRelayStats.lastFrameAt = now;
+        const prev = room.voiceRelayStats.byUser[senderId] || { txFrames: 0, lastTxAt: 0 };
+        prev.txFrames += 1;
+        prev.lastTxAt = now;
+        room.voiceRelayStats.byUser[senderId] = prev;
+      }
       socket.to(targetRoomId).emit('voice:relay_frame', {
         roomId: targetRoomId,
-        fromUserId: userId || currentUserId,
+        fromUserId: senderId,
         seq: Number(seq || 0),
         codec: codec || 'adpcm16k',
         data

@@ -50,9 +50,18 @@ function createApiRouter({
     }
   });
 
+  const getClientIp = (req) =>
+    String(req.headers['x-forwarded-for'] || req.ip || req.socket?.remoteAddress || '')
+      .split(',')[0]
+      .trim()
+      .replace(/^::ffff:/i, '');
+
   router.post('/auth/otp/verify', (req, res) => {
     try {
-      const session = authService.verifyMobileOtp(req.body.phone, req.body.code, req.body.displayName, req.body.deviceId, req.body);
+      const session = authService.verifyMobileOtp(req.body.phone, req.body.code, req.body.displayName, req.body.deviceId, {
+        ...req.body,
+        clientIp: getClientIp(req)
+      });
       res.json(session);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -61,7 +70,10 @@ function createApiRouter({
 
   router.post('/auth/oauth/:provider', (req, res) => {
     try {
-      const session = authService.loginOAuth(req.params.provider, req.body);
+      const session = authService.loginOAuth(req.params.provider, {
+        ...req.body,
+        clientIp: getClientIp(req)
+      });
       res.json(session);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -79,7 +91,10 @@ function createApiRouter({
 
   router.post('/users/sync', (req, res) => {
     try {
-      const user = authService.upsertSyncedUser(req.body || {});
+      const user = authService.upsertSyncedUser({
+        ...(req.body || {}),
+        clientIp: getClientIp(req)
+      });
       const personal = roomManager.ensureUserPersonalRoom(user, {
         title: req.body?.roomTitle,
         category: req.body?.roomCategory
@@ -635,10 +650,26 @@ function createApiRouter({
     res.json({ room: snapshot });
   });
 
+  router.get('/rooms/:roomId/voice-stats', (req, res) => {
+    const room = roomManager.getRoom(req.params.roomId);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    res.json({
+      ok: true,
+      roomId: room.id,
+      voiceRelayStats: room.voiceRelayStats || { totalFrames: 0, lastFrameAt: 0, byUser: {} }
+    });
+  });
+
   router.post('/rooms/:roomId/seats/take', (req, res) => {
     try {
-      const { userId, seatIndex } = req.body || {};
-      const seat = roomManager.takeSeat(req.params.roomId, userId, seatIndex);
+      const { userId, seatIndex, mastiId, displayName, avatarUrl, deviceId } = req.body || {};
+      const seat = roomManager.takeSeat(req.params.roomId, userId, seatIndex, {
+        mastiId,
+        displayName,
+        avatarUrl,
+        deviceId,
+        clientIp: getClientIp(req)
+      });
       const room = roomManager.getRoom(req.params.roomId);
       if (io && room) {
         io.to(room.id).emit('room:seats_updated', { seats: room.seats });
@@ -927,7 +958,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9032 : isArm32 ? 6032 : 7032;
+    let latestVersionCode = isX86 ? 9033 : isArm32 ? 6033 : 7033;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -951,7 +982,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7032;
+        latestVersionCode = 7033;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -961,12 +992,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Expanded Android 6.0 (API 23) to Android 17 Compatibility + Multi-Speaker Cloud Voice Relay',
-      'Live In-Room Activity Sync: Real-Time Remote Speaking Waves, Audience Emojis & Stage Ticker Updates',
-      'Unique Hardware ANDROID_ID Binding Prevents Cross-Device Account Mixing',
-      'Play Store Compliance Ready: Target SDK 36, Play/Direct Channels, Privacy Policy & Account Deletion'
+      'Fixed Android 6-17 2-Way Voice Playback (API 23 AudioTrack + Bluetooth SCO Headset Routing)',
+      'Permanent Per-Device & Per-Number Unique IDs + Eliminated Duplicate Seats on Seat Change',
+      'Live In-Room Voice Packet Diagnostics (TX/RX Telemetry) & Real-Time Seat Sync',
+      'Max 4 Accounts Per Device/IP Policy (1 Gmail, 1 Facebook, 2 Mobile OTP)'
     ];
-    const latestVersionName = '1.0.30';
+    const latestVersionName = '1.0.31';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);

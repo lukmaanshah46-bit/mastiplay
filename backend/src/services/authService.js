@@ -155,6 +155,45 @@ class AuthService {
     };
   }
 
+  _deterministicUserId(seed) {
+    const hash = crypto.createHash('sha256').update(String(seed)).digest('hex');
+    return `usr_${hash.slice(0, 10)}`;
+  }
+
+  _deterministicMastiId(seed) {
+    const hash = crypto.createHash('sha256').update(String(seed)).digest('hex');
+    const num = 100000 + (parseInt(hash.slice(0, 8), 16) % 900000);
+    return `MP-${num}`;
+  }
+
+  _normalizeIp(ip) {
+    const raw = String(ip || '').split(',')[0].trim();
+    return raw.replace(/^::ffff:/i, '').slice(0, 64) || null;
+  }
+
+  _checkAccountLimits({ cleanDeviceId, cleanIp, provider }) {
+    if (cleanDeviceId) {
+      const deviceUsers = Array.from(this.users.values()).filter((u) => !u.isDemo && u.deviceId === cleanDeviceId);
+      if (deviceUsers.length >= 4) {
+        throw new Error('Maximum 4 IDs allowed per device (1 Gmail, 1 Facebook, 2 Mobile OTP)');
+      }
+      if (provider === 'gmail' && deviceUsers.some((u) => u.provider === 'gmail')) {
+        throw new Error('Maximum 1 Gmail ID allowed per device');
+      }
+      if (provider === 'facebook' && deviceUsers.some((u) => u.provider === 'facebook')) {
+        throw new Error('Maximum 1 Facebook ID allowed per device');
+      }
+      if (provider === 'mobile_otp' && deviceUsers.filter((u) => u.provider === 'mobile_otp').length >= 2) {
+        throw new Error('Maximum 2 Mobile OTP IDs allowed per device');
+      }
+    } else if (cleanIp) {
+      const ipUsers = Array.from(this.users.values()).filter((u) => !u.isDemo && u.lastIp === cleanIp);
+      if (ipUsers.length >= 4) {
+        throw new Error('Maximum 4 IDs allowed per IP address');
+      }
+    }
+  }
+
   verifyMobileOtp(phone, code, displayName, deviceId, meta = {}) {
     const normalized = String(phone || '').replace(/[\s\-()]/g, '');
     const challenge = this.otpChallenges.get(normalized);
@@ -167,19 +206,25 @@ class AuthService {
     this.otpChallenges.delete(normalized);
     const cleanDeviceId = deviceId ? String(deviceId).trim() : '';
     const isDemoPhone = normalized === '+919876543210' || normalized === '9876543210';
+    const seed = isDemoPhone && cleanDeviceId
+      ? `device:${cleanDeviceId}`
+      : `phone:${normalized}`;
     return this.createOrLoginUser({
       provider: 'mobile_otp',
-      providerId: isDemoPhone && cleanDeviceId ? `mobile_otp:demo:${cleanDeviceId}` : normalized,
+      providerId: isDemoPhone && cleanDeviceId ? `mobile_otp:demo:${cleanDeviceId}` : `mobile_otp:${normalized}`,
       phone: isDemoPhone && cleanDeviceId ? `${normalized}#${cleanDeviceId.slice(-6)}` : normalized,
       displayName: displayName || (meta.deviceModel ? `${meta.deviceModel}` : `Player ${normalized.slice(-4)}`),
       deviceId: cleanDeviceId || deviceId,
       deviceModel: meta.deviceModel,
       androidRelease: meta.androidRelease,
-      deviceAbi: meta.deviceAbi
+      deviceAbi: meta.deviceAbi,
+      clientIp: meta.clientIp,
+      deterministicSeed: seed,
+      allowCreateSecondary: Boolean(meta.allowSecondary)
     });
   }
 
-  loginOAuth(provider, { token, email, displayName, providerId, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi } = {}) {
+  loginOAuth(provider, { token, email, displayName, providerId, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi, clientIp } = {}) {
     if (!['facebook', 'gmail'].includes(provider)) {
       throw new Error('Unsupported OAuth provider');
     }
@@ -188,7 +233,11 @@ class AuthService {
     }
     const cleanDeviceId = deviceId ? String(deviceId).trim() : '';
     const rawEmail = String(email || '').trim().toLowerCase();
-    const isSharedPlaceholder = !rawEmail || rawEmail === 'player@gmail.com' || rawEmail === 'player@fb.com';
+    const isSharedPlaceholder = !rawEmail || rawEmail === 'player@gmail.com' || rawEmail === 'player@fb.com' || rawEmail.endsWith('@mastiplay.app');
+    // Bind quick/placeholder login strictly to one permanent canonical ID per physical device
+    const seed = isSharedPlaceholder && cleanDeviceId
+      ? `device:${cleanDeviceId}`
+      : `${provider}:${providerId || rawEmail || crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 12)}`;
     const key = isSharedPlaceholder && cleanDeviceId
       ? cleanDeviceId
       : (providerId || rawEmail || crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 12));
@@ -204,13 +253,18 @@ class AuthService {
       deviceId: cleanDeviceId || deviceId,
       deviceModel,
       androidRelease,
-      deviceAbi
+      deviceAbi,
+      clientIp,
+      deterministicSeed: seed,
+      deviceQuickLogin: Boolean(isSharedPlaceholder && cleanDeviceId)
     });
   }
 
-  createOrLoginUser({ provider, providerId, email, phone, displayName, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi }) {
+  createOrLoginUser({ provider, providerId, email, phone, displayName, avatarUrl, deviceId, deviceModel, androidRelease, deviceAbi, clientIp, deterministicSeed, deviceQuickLogin = false, allowCreateSecondary = false }) {
     const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
+    const cleanIp = this._normalizeIp(clientIp);
     let user = Array.from(this.users.values()).find((u) => {
+      if (phone && u.phone === phone && !allowCreateSecondary) return true;
       if (u.providerId === providerId) {
         if (cleanDeviceId && u.deviceId && u.deviceId !== cleanDeviceId && String(providerId || '').includes('demo')) {
           return false;
@@ -223,23 +277,30 @@ class AuthService {
         }
         return true;
       }
+      if (deviceQuickLogin && cleanDeviceId && !u.isDemo && u.deviceId === cleanDeviceId && (!u.phone || String(u.phone).includes('#'))) {
+        return true;
+      }
       return false;
     });
     if (!user) {
-      if (cleanDeviceId) {
-        const deviceUsers = Array.from(this.users.values()).filter((u) => u.deviceId === cleanDeviceId);
-        if (deviceUsers.length >= 4) {
-          throw new Error('Maximum 4 IDs allowed per device');
-        }
+      this._checkAccountLimits({ cleanDeviceId, cleanIp, provider });
+      const seed = deterministicSeed || (cleanDeviceId ? `device:${cleanDeviceId}:${provider}:${phone || email || '1'}` : `id:${providerId || uuidv4()}`);
+      let nextId = this._deterministicUserId(seed);
+      while (this.users.has(nextId)) {
+        nextId = this._deterministicUserId(`${seed}:${uuidv4()}`);
       }
-      const mastiNum = crypto.randomInt(100000, 999999);
+      let nextMasti = this._deterministicMastiId(seed);
+      if (Array.from(this.users.values()).some((u) => u.mastiId === nextMasti)) {
+        nextMasti = `MP-${crypto.randomInt(100000, 999999)}`;
+      }
       user = {
-        id: `usr_${uuidv4().slice(0, 8)}`,
-        mastiId: `MP-${mastiNum}`,
+        id: nextId,
+        mastiId: nextMasti,
         role: 'user',
         sellerBadgeId: null,
         sellerCoins: 0,
         deviceId: cleanDeviceId,
+        lastIp: cleanIp,
         deviceModel: deviceModel ? String(deviceModel).trim().slice(0, 64) : null,
         androidRelease: androidRelease ? String(androidRelease).trim().slice(0, 24) : null,
         deviceAbi: deviceAbi ? String(deviceAbi).trim().slice(0, 24) : null,
@@ -251,7 +312,7 @@ class AuthService {
         dob: '2000-01-01',
         gender: 'Other',
         displayName: displayName || 'MastiPlayer',
-        avatarUrl: avatarUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(displayName || providerId)}`,
+        avatarUrl: avatarUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(displayName || nextMasti)}`,
         coins: 999000000000, // Unlimited test wallet (999B coins)
         earnedCoins: 0,
         rechargePoints: 0,
@@ -273,7 +334,8 @@ class AuthService {
       };
       this.users.set(user.id, user);
     } else {
-      if (cleanDeviceId && !user.deviceId) user.deviceId = cleanDeviceId;
+      if (cleanDeviceId) user.deviceId = cleanDeviceId;
+      if (cleanIp) user.lastIp = cleanIp;
       if (deviceModel) user.deviceModel = String(deviceModel).trim().slice(0, 64);
       if (androidRelease) user.androidRelease = String(androidRelease).trim().slice(0, 24);
       if (deviceAbi) user.deviceAbi = String(deviceAbi).trim().slice(0, 24);
@@ -288,21 +350,31 @@ class AuthService {
   upsertSyncedUser(profile = {}) {
     const rawId = String(profile.id || '').trim();
     const cleanDeviceId = profile.deviceId ? String(profile.deviceId).trim() : '';
+    const cleanIp = this._normalizeIp(profile.clientIp);
     const provider = String(profile.provider || 'sync').trim();
     const rawMastiId = String(profile.mastiId || '').trim().toUpperCase();
     const isGenericLocalId = !rawId || ['usr_local_otp', 'usr_gmail_local', 'usr_facebook_local', 'usr_guest'].includes(rawId);
 
-    let resolvedId = rawId;
-    if (isGenericLocalId) {
-      const seed = `${cleanDeviceId || 'dev'}::${provider}::${rawMastiId || profile.email || profile.phone || profile.displayName || 'user'}`;
-      resolvedId = `usr_${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 10)}`;
-    }
-
     const email = profile.email ? String(profile.email).trim() : null;
     const phone = profile.phone ? String(profile.phone).trim() : null;
+    const isRealPhone = Boolean(phone && !String(phone).includes('9876543210'));
+
+    const seed = isRealPhone
+      ? `phone:${String(phone).replace(/[\s\-()]/g, '')}`
+      : (cleanDeviceId ? `device:${cleanDeviceId}` : `id:${rawId || provider}`);
+
+    let resolvedId = rawId;
+    if (isGenericLocalId) {
+      resolvedId = this._deterministicUserId(seed);
+    }
+
     let user = this.users.get(resolvedId) ||
+      (isRealPhone ? Array.from(this.users.values()).find((u) => u.phone === phone) : null) ||
+      (cleanDeviceId && !isRealPhone
+        ? Array.from(this.users.values()).find((u) => !u.isDemo && u.deviceId === cleanDeviceId && (!u.phone || String(u.phone).includes('#')))
+        : null) ||
       (rawMastiId ? this.getUserByMastiId(rawMastiId) : null) ||
-      Array.from(this.users.values()).find((u) => (email && u.email === email) || (phone && u.phone === phone));
+      Array.from(this.users.values()).find((u) => email && u.email === email);
 
     // Prevent previously collided quick-login/demo IDs from ever sharing across different physical devices
     const isSharedDemoUser = Boolean(
@@ -320,8 +392,7 @@ class AuthService {
       )
     );
     if (isSharedDemoUser) {
-      const reSeed = `${cleanDeviceId}::${provider}::split`;
-      resolvedId = `usr_${crypto.createHash('sha256').update(reSeed).digest('hex').slice(0, 10)}`;
+      resolvedId = this._deterministicUserId(`device:${cleanDeviceId}`);
       user = this.users.get(resolvedId) || null;
     }
 
@@ -334,8 +405,9 @@ class AuthService {
     }
 
     if (!user) {
-      const mastiNum = crypto.randomInt(100000, 999999);
-      const cleanMasti = (!isSharedDemoUser && /^MP-[A-Z0-9]{4,10}$/.test(rawMastiId)) ? rawMastiId : `MP-${mastiNum}`;
+      const cleanMasti = (!isSharedDemoUser && /^MP-[A-Z0-9]{4,10}$/.test(rawMastiId))
+        ? rawMastiId
+        : this._deterministicMastiId(seed);
       user = {
         id: resolvedId,
         mastiId: cleanMasti,
@@ -343,6 +415,7 @@ class AuthService {
         sellerBadgeId: profile.sellerBadgeId || null,
         sellerCoins: Number(profile.sellerCoins || 0),
         deviceId: cleanDeviceId || null,
+        lastIp: cleanIp,
         deviceModel: profile.deviceModel ? String(profile.deviceModel).trim().slice(0, 64) : null,
         androidRelease: profile.androidRelease ? String(profile.androidRelease).trim().slice(0, 24) : null,
         deviceAbi: profile.deviceAbi ? String(profile.deviceAbi).trim().slice(0, 24) : null,
@@ -378,7 +451,8 @@ class AuthService {
     } else {
       if (safeName && safeName !== 'MastiPlayer') user.displayName = safeName;
       if (safeAvatar) user.avatarUrl = safeAvatar;
-      if (cleanDeviceId && !user.deviceId) user.deviceId = cleanDeviceId;
+      if (cleanDeviceId) user.deviceId = cleanDeviceId;
+      if (cleanIp) user.lastIp = cleanIp;
       if (profile.deviceModel) user.deviceModel = String(profile.deviceModel).trim().slice(0, 64);
       if (profile.androidRelease) user.androidRelease = String(profile.androidRelease).trim().slice(0, 24);
       if (profile.deviceAbi) user.deviceAbi = String(profile.deviceAbi).trim().slice(0, 24);
@@ -574,13 +648,17 @@ class AuthService {
     };
   }
 
-  markUserOnline(userId, socketId) {
+  markUserOnline(userId, socketId, clientIp = null) {
     if (!userId || !socketId) return;
     if (!this.onlineSockets.has(userId)) this.onlineSockets.set(userId, new Set());
     this.onlineSockets.get(userId).add(socketId);
     this.socketToUser.set(socketId, userId);
     const u = this.users.get(userId);
-    if (u) u.lastSeenAt = Date.now();
+    if (u) {
+      u.lastSeenAt = Date.now();
+      const ip = this._normalizeIp(clientIp);
+      if (ip) u.lastIp = ip;
+    }
   }
 
   markSocketOffline(socketId) {
@@ -861,11 +939,13 @@ class AuthService {
       const online = this.isUserOnline(u.id);
       entry.accountCount += 1;
       if (online) entry.onlineCount += 1;
+      if (u.lastIp && !entry.lastIp) entry.lastIp = u.lastIp;
       entry.accounts.push({
         id: u.id,
         mastiId: u.mastiId,
         displayName: u.displayName,
         provider: u.provider || 'sync',
+        lastIp: u.lastIp || null,
         isOnline: online,
         isDemo: Boolean(u.isDemo),
         lastSeenAt: u.lastSeenAt || u.createdAt || Date.now()

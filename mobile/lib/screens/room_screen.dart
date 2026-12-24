@@ -106,6 +106,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   String _selectedQuality = '360p';
   bool _dataSaverEnabled = true;
   int _lastRoomSyncVersion = 0;
+  int _voiceTxCount = 0;
+  int _voiceRxCount = 0;
+  String _voiceRoute = 'speaker';
 
   int _previewRemainingSec = 180;
   bool _previewUnlocked = false;
@@ -332,6 +335,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         'activeFrameId': user.activeFrameId,
         'activeThemeId': user.activeThemeId,
         'deviceId': app.deviceId,
+        if ((app.deviceProfile['brand'] ?? app.deviceProfile['model']) != null)
+          'deviceModel': ('${app.deviceProfile['brand'] ?? ''} ${app.deviceProfile['model'] ?? ''}').trim(),
+        if (app.deviceProfile['release'] != null) 'androidRelease': app.deviceProfile['release'].toString(),
+        if (app.deviceProfile['abi'] != null) 'deviceAbi': app.deviceProfile['abi'].toString(),
       },
     });
     final joinAck = await _rt.emitWithAck('room:join', {
@@ -469,8 +476,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     if (app.native.isAndroidNative) {
       await _voiceTxSub?.cancel();
       _voiceTxSub = app.native.voiceTxFrames.listen((b64Frame) {
-        if (!_micMuted && _isMeSeated(user.id)) {
-          _rt.emitVoiceRelayFrame(widget.roomSummary.id, user.id, b64Frame);
+        final activeUid = _app.user?.id ?? user.id;
+        if (!_micMuted && activeUid.isNotEmpty) {
+          _rt.emitVoiceRelayFrame(widget.roomSummary.id, activeUid, b64Frame);
         }
       });
       unawaited(app.native.startRelayPlayback(speakerOn: _speakerOn));
@@ -592,19 +600,31 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       } catch (_) {}
     });
 
-    _micLevelTimer = Timer.periodic(const Duration(milliseconds: 220), (_) async {
+    _micLevelTimer = Timer.periodic(const Duration(milliseconds: 260), (_) async {
       if (!mounted) return;
-      if (_micMuted || !_isMeSeated(user.id)) {
-        if (_micLevelNotifier.value != 0.0) _micLevelNotifier.value = 0.0;
-        return;
-      }
+      final activeUid = _app.user?.id ?? user.id;
+      final seated = _isMeSeated(activeUid);
       if (app.native.isAndroidNative) {
         try {
           final st = await app.native.audioStatus();
-          final lvl = (st['micLevel'] as num?)?.toDouble() ?? 0.0;
-          if (mounted) _micLevelNotifier.value = lvl;
+          final lvl = (!_micMuted && seated) ? ((st['micLevel'] as num?)?.toDouble() ?? 0.0) : 0.0;
+          final tx = (st['txFrames'] as num?)?.toInt() ?? _voiceTxCount;
+          final rx = (st['rxFrames'] as num?)?.toInt() ?? _voiceRxCount;
+          final route = st['audioRoute']?.toString() ?? _voiceRoute;
+          _micLevelNotifier.value = lvl;
+          if (mounted && (tx != _voiceTxCount || rx != _voiceRxCount || route != _voiceRoute)) {
+            setState(() {
+              _voiceTxCount = tx;
+              _voiceRxCount = rx;
+              _voiceRoute = route;
+            });
+          }
           return;
         } catch (_) {}
+      }
+      if (_micMuted || !seated) {
+        if (_micLevelNotifier.value != 0.0) _micLevelNotifier.value = 0.0;
+        return;
       }
       _micLevelNotifier.value = 0.35 + ((DateTime.now().millisecond % 5) * 0.12);
     });
@@ -615,19 +635,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       onMediaSync: (media, action, actor) => _applySyncedMedia(media),
       onSeatsUpdated: (seatsJson) {
         if (!mounted) return;
+        final activeUid = _app.user?.id ?? user.id;
         setState(() {
           final parsed = seatsJson.map((e) => SeatInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList();
           while (parsed.length < 22) {
             parsed.add(SeatInfo(seatIndex: parsed.length));
           }
           _seats = parsed;
+          final highestOccupied = parsed
+              .where((s) => s.userId != null && s.seatIndex >= 2)
+              .fold<int>(0, (mx, s) => s.seatIndex > mx ? s.seatIndex : mx);
+          if (highestOccupied >= _activeSeatCount + 2) {
+            _activeSeatCount = highestOccupied <= 10 ? 10 : (highestOccupied <= 15 ? 15 : 20);
+          }
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-        if (!_isMeSeated(user.id)) {
+        if (!_isMeSeated(activeUid)) {
           _releaseMicCompletely(app);
         }
         if (!app.native.isAndroidNative || _isScreenSharing) {
-          _rt.syncSeatVoicePeers(user.id, widget.roomSummary.id, seatedIds);
+          _rt.syncSeatVoicePeers(activeUid, widget.roomSummary.id, seatedIds);
         }
       },
       onSeatAudioUpdated: (seatData) {
@@ -3363,12 +3390,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       'roomId': widget.roomSummary.id,
       'userId': user.id,
       'seatIndex': idx,
+      'mastiId': user.mastiId,
+      'displayName': user.displayName,
+      'avatarUrl': user.avatarUrl,
+      'deviceId': app.deviceId,
     });
     if (ack == null) {
       try {
         final rest = await app.api.postJson(
           '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/seats/take',
-          {'userId': user.id, 'seatIndex': idx},
+          {
+            'userId': user.id,
+            'seatIndex': idx,
+            'mastiId': user.mastiId,
+            'displayName': user.displayName,
+            'avatarUrl': user.avatarUrl,
+            'deviceId': app.deviceId,
+          },
         );
         ack = Map<String, dynamic>.from(rest);
         unawaited(_syncRoomPresenceAndJoin(app, user));
@@ -3570,6 +3608,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             'roomId': widget.roomSummary.id,
                             'userId': updated.id,
                             'seatIndex': idx,
+                            'mastiId': updated.mastiId,
+                            'displayName': updated.displayName,
+                            'avatarUrl': updated.avatarUrl,
+                            'deviceId': app.deviceId,
                           });
                           if (ctx.mounted) setSheetState(() {});
                         },
@@ -3693,6 +3735,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             'roomId': widget.roomSummary.id,
                             'userId': updatedUser.id,
                             'seatIndex': idx,
+                            'mastiId': updatedUser.mastiId,
+                            'displayName': updatedUser.displayName,
+                            'avatarUrl': updatedUser.avatarUrl,
+                            'deviceId': app.deviceId,
                           });
                         },
                         child: const Text('Save Profile'),
@@ -4198,6 +4244,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       await app.native.setSpeakerEnabled(_speakerOn);
                     },
                   ),
+                  if (app.native.isAndroidNative && (_isMeSeated(_app.user?.id ?? user.id) || _voiceRxCount > 0))
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black38,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _voiceRxCount > 0 ? Colors.greenAccent.withValues(alpha: 0.6) : Colors.white24,
+                        ),
+                      ),
+                      child: Text(
+                        '${_voiceRoute == 'bluetooth' ? 'BT' : (_voiceRoute == 'wired' ? 'HP' : 'SPK')} $_voiceTxCount/$_voiceRxCount',
+                        style: const TextStyle(fontSize: 9, color: Colors.white70, fontWeight: FontWeight.w700),
+                      ),
+                    ),
                   _transparentCtrlIcon(
                     tooltip: 'Message Box (Inbox & Friends)',
                     icon: Icons.mark_chat_unread_rounded,

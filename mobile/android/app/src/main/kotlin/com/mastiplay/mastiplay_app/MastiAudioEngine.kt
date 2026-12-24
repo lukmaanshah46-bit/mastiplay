@@ -66,6 +66,14 @@ class MastiAudioEngine(private val context: Context) {
     private var currentMicLevel: Double = 0.0
     @Volatile
     private var captureSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+    @Volatile
+    private var lastVoiceError: String = ""
+    @Volatile
+    private var currentAudioRoute: String = "speaker"
+    @Volatile
+    private var bluetoothScoStarted: Boolean = false
+    private val activePlaybackMediaUsage = AtomicBoolean(false)
+    private val restartPlaybackTrack = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val txFramesCount = AtomicLong(0)
     private val rxFramesCount = AtomicLong(0)
@@ -186,6 +194,13 @@ class MastiAudioEngine(private val context: Context) {
             val needsCommMode = isCapturing.get() || isRelayPlaying.get()
 
             if (!needsCommMode) {
+                if (bluetoothScoStarted) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        audioManager.stopBluetoothSco()
+                    } catch (_: Throwable) {}
+                    bluetoothScoStarted = false
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     audioManager.clearCommunicationDevice()
                 }
@@ -194,6 +209,7 @@ class MastiAudioEngine(private val context: Context) {
                 audioManager.isBluetoothScoOn = false
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
+                currentAudioRoute = "idle"
                 return
             }
 
@@ -204,6 +220,11 @@ class MastiAudioEngine(private val context: Context) {
             }
 
             if (externalOut != null) {
+                val isBluetooth = externalOut.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    externalOut.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    externalOut.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    externalOut.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                currentAudioRoute = if (isBluetooth) "bluetooth" else "wired"
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -217,14 +238,45 @@ class MastiAudioEngine(private val context: Context) {
                     if (extComm != null) {
                         audioManager.setCommunicationDevice(extComm)
                     }
+                } else if (isBluetooth) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        if (!bluetoothScoStarted) {
+                            audioManager.startBluetoothSco()
+                            bluetoothScoStarted = true
+                        }
+                        @Suppress("DEPRECATION")
+                        audioManager.isBluetoothScoOn = true
+                    } catch (_: Throwable) {}
                 } else {
+                    if (bluetoothScoStarted) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            audioManager.stopBluetoothSco()
+                        } catch (_: Throwable) {}
+                        bluetoothScoStarted = false
+                    }
                     @Suppress("DEPRECATION")
-                    audioManager.isBluetoothScoOn = true
+                    audioManager.isBluetoothScoOn = false
+                }
+                if (activePlaybackMediaUsage.get()) {
+                    restartPlaybackTrack.set(true)
                 }
                 return
             }
 
+            if (bluetoothScoStarted) {
+                try {
+                    @Suppress("DEPRECATION")
+                    audioManager.stopBluetoothSco()
+                } catch (_: Throwable) {}
+                bluetoothScoStarted = false
+            }
+            @Suppress("DEPRECATION")
+            audioManager.isBluetoothScoOn = false
+
             val wantSpeaker = isSpeakerEnabled.get()
+            currentAudioRoute = if (wantSpeaker) "speaker" else "earpiece"
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = wantSpeaker
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -238,7 +290,13 @@ class MastiAudioEngine(private val context: Context) {
                     audioManager.setCommunicationDevice(target)
                 }
             }
-        } catch (_: Throwable) {}
+            val wantMediaUsage = wantSpeaker && externalOut == null
+            if (activePlaybackMediaUsage.get() != wantMediaUsage) {
+                restartPlaybackTrack.set(true)
+            }
+        } catch (t: Throwable) {
+            lastVoiceError = t.message ?: t.javaClass.simpleName
+        }
     }
 
     fun configureVoiceSession(speakerOn: Boolean) {
@@ -281,6 +339,35 @@ class MastiAudioEngine(private val context: Context) {
         echoCanceler?.enabled = enabled
     }
 
+    private fun buildPlaybackTrack(minOut: Int): AudioTrack {
+        val externalOut = findConnectedExternalOutput()
+        val useMediaSpeaker = isSpeakerEnabled.get() && externalOut == null
+        activePlaybackMediaUsage.set(useMediaSpeaker)
+        restartPlaybackTrack.set(false)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(if (useMediaSpeaker) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val format = AudioFormat.Builder()
+            .setSampleRate(VOICE_SAMPLE_RATE)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+        // Use API 21+ 5-arg constructor instead of Builder.setSessionId (API 26+) so Android 6 (API 23) works cleanly
+        @Suppress("DEPRECATION")
+        val track = AudioTrack(
+            attrs,
+            format,
+            minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 4),
+            AudioTrack.MODE_STREAM,
+            AudioManager.AUDIO_SESSION_ID_GENERATE
+        )
+        try {
+            track.setVolume(AudioTrack.getMaxVolume())
+        } catch (_: Throwable) {}
+        return track
+    }
+
     fun startRelayPlayback(speakerOn: Boolean = true): Map<String, Any> {
         isSpeakerEnabled.set(speakerOn)
         if (isRelayPlaying.getAndSet(true)) {
@@ -297,34 +384,21 @@ class MastiAudioEngine(private val context: Context) {
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(FRAME_SAMPLES * 2 * 4)
 
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val format = AudioFormat.Builder()
-                    .setSampleRate(VOICE_SAMPLE_RATE)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 4))
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .apply {
-                        if (captureSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE) {
-                            setSessionId(captureSessionId)
-                        }
-                    }
-                    .build()
-                try {
-                    track.setVolume(AudioTrack.getMaxVolume())
-                } catch (_: Throwable) {}
+                var track = buildPlaybackTrack(minOut)
                 relayOutputTrack = track
                 track.play()
 
                 val mixed = ShortArray(FRAME_SAMPLES)
                 while (isRelayPlaying.get()) {
+                    if (restartPlaybackTrack.getAndSet(false)) {
+                        try {
+                            track.stop()
+                            track.release()
+                        } catch (_: Throwable) {}
+                        track = buildPlaybackTrack(minOut)
+                        relayOutputTrack = track
+                        track.play()
+                    }
                     var activeSpeakers = 0
                     mixed.fill(0)
                     val now = System.currentTimeMillis()
@@ -351,8 +425,10 @@ class MastiAudioEngine(private val context: Context) {
                         Thread.sleep(20)
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                lastVoiceError = t.message ?: t.javaClass.simpleName
             } finally {
+                isRelayPlaying.set(false)
                 try {
                     relayOutputTrack?.stop()
                     relayOutputTrack?.release()
@@ -503,8 +579,8 @@ class MastiAudioEngine(private val context: Context) {
                     val clampedLevel = rms.coerceIn(0.0, 1.0)
                     currentMicLevel = clampedLevel
 
-                    if (clampedLevel > 0.002) {
-                        hangFrames = 18
+                    if (clampedLevel > 0.001) {
+                        hangFrames = 25
                     } else if (hangFrames > 0) {
                         hangFrames--
                     }
@@ -766,6 +842,8 @@ class MastiAudioEngine(private val context: Context) {
         "txFrames" to txFramesCount.get(),
         "rxFrames" to rxFramesCount.get(),
         "speakerEnabled" to isSpeakerEnabled.get(),
+        "audioRoute" to currentAudioRoute,
+        "lastVoiceError" to lastVoiceError,
         "noiseCancellation" to noiseCancellationEnabled.get(),
         "noiseSuppressorSupported" to NoiseSuppressor.isAvailable(),
         "echoCancelerSupported" to AcousticEchoCanceler.isAvailable(),

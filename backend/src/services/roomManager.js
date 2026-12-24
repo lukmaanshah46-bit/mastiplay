@@ -314,7 +314,7 @@ class RoomManager {
     return this.rooms.get(roomId) || null;
   }
 
-  joinRoom(roomId, userId, nowMs = Date.now(), roomPin = '') {
+  joinRoom(roomId, userId, nowMs = Date.now(), roomPin = '', profileMeta = null) {
     let room = this.rooms.get(roomId);
     if (!room && String(roomId || '').startsWith('room_u_')) {
       const targetOwnerId = String(roomId).slice('room_u_'.length);
@@ -326,7 +326,11 @@ class RoomManager {
     if (!room) throw new Error('Room not found');
     let user = this.authService.getUserById(userId);
     if (!user && userId) {
-      user = this.authService.upsertSyncedUser({ id: userId, displayName: 'MastiPlayer' });
+      user = this.authService.upsertSyncedUser({
+        ...(profileMeta && typeof profileMeta === 'object' ? profileMeta : {}),
+        id: userId,
+        displayName: profileMeta?.displayName || 'MastiPlayer'
+      });
     }
     if (!user) throw new Error('User not found');
 
@@ -357,9 +361,22 @@ class RoomManager {
         approvalRequested: false
       });
     }
-    if (userId === room.ownerId && room.seats[0] && room.seats[0].userId === null) {
+    for (const s of room.seats) {
+      if (s.userId === user.id) {
+        s.mastiId = user.mastiId || s.mastiId;
+        if (user.deviceId) s.deviceId = user.deviceId;
+        if (user.deviceModel) s.deviceModel = user.deviceModel;
+        if (user.displayName && user.displayName !== 'MastiPlayer') s.displayName = user.displayName;
+        if (user.avatarUrl) s.avatarUrl = user.avatarUrl;
+        if (user.activeFrameId) s.activeFrameId = user.activeFrameId;
+      }
+    }
+    const alreadySeated = room.seats.some((s) => s.userId === user.id || (user.deviceId && s.deviceId && s.deviceId === user.deviceId));
+    if (user.id === room.ownerId && !alreadySeated && room.seats[0] && room.seats[0].userId === null) {
       room.seats[0].userId = user.id;
       room.seats[0].mastiId = user.mastiId || room.ownerMastiId || 'MP-100000';
+      room.seats[0].deviceId = user.deviceId || null;
+      room.seats[0].deviceModel = user.deviceModel || null;
       room.seats[0].displayName = user.displayName || room.ownerName || 'Host';
       room.seats[0].avatarUrl = user.avatarUrl || room.coverUrl;
       room.seats[0].activeFrameId = user.activeFrameId || 'frame_starter_glow';
@@ -380,20 +397,30 @@ class RoomManager {
     return this.getRoomSnapshot(roomId, userId, nowMs);
   }
 
+  _clearSeat(seat) {
+    if (!seat) return;
+    seat.userId = null;
+    seat.mastiId = null;
+    seat.deviceId = null;
+    seat.deviceModel = null;
+    seat.displayName = null;
+    seat.avatarUrl = null;
+    seat.activeFrameId = null;
+    seat.frameLevel = 1;
+    seat.isMuted = false;
+    seat.isSpeaking = false;
+    seat.voiceChanger = 'normal';
+  }
+
   leaveRoom(roomId, userId) {
     const room = this.rooms.get(roomId);
     if (!room) return;
+    const user = this.authService.getUserById(userId);
     room.viewers.delete(userId);
     room.pendingApprovals.delete(userId);
     for (const seat of room.seats) {
-      if (seat.userId === userId) {
-        seat.userId = null;
-        seat.mastiId = null;
-        seat.displayName = null;
-        seat.avatarUrl = null;
-        seat.isMuted = false;
-        seat.isSpeaking = false;
-        seat.voiceChanger = 'normal';
+      if (seat.userId === userId || (user?.deviceId && seat.deviceId && seat.deviceId === user.deviceId)) {
+        this._clearSeat(seat);
       }
     }
     this._bumpSyncVersion(room);
@@ -405,12 +432,24 @@ class RoomManager {
     return room.syncVersion;
   }
 
-  takeSeat(roomId, userId, preferredSeatIndex = null) {
+  takeSeat(roomId, userId, preferredSeatIndex = null, profileMeta = null) {
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
     let user = this.authService.getUserById(userId);
     if (!user && userId) {
-      user = this.authService.upsertSyncedUser({ id: userId, displayName: 'MastiPlayer' });
+      user = this.authService.upsertSyncedUser({
+        ...(profileMeta && typeof profileMeta === 'object' ? profileMeta : {}),
+        id: userId,
+        displayName: profileMeta?.displayName || 'MastiPlayer'
+      });
+    } else if (user && profileMeta && typeof profileMeta === 'object') {
+      if (profileMeta.deviceId && !user.deviceId) user.deviceId = String(profileMeta.deviceId).trim();
+      if (profileMeta.displayName && profileMeta.displayName !== 'MastiPlayer' && user.displayName === 'MastiPlayer') {
+        user.displayName = String(profileMeta.displayName).trim().slice(0, 32);
+      }
+      if (profileMeta.avatarUrl && (!user.avatarUrl || user.avatarUrl.includes('dicebear.com'))) {
+        user.avatarUrl = String(profileMeta.avatarUrl).trim();
+      }
     }
     if (!user) throw new Error('User not found');
 
@@ -418,14 +457,14 @@ class RoomManager {
     const targetIdx = hasPreferred ? Number(preferredSeatIndex) : null;
 
     const validateSeatAccess = (idx) => {
-      if (idx === 0 && room.ownerId !== userId) {
+      if (idx === 0 && room.ownerId !== user.id) {
         throw new Error('Seat 0 is reserved exclusively for Room Owner');
       }
       if (idx === 1) {
         if (room.superAdminSeatEnabled === false) {
           throw new Error('Super Admin seat is currently turned off');
         }
-        if (!room.superAdmins.has(userId)) {
+        if (!room.superAdmins.has(user.id)) {
           throw new Error('This VIP seat is reserved exclusively for Super Admins');
         }
       }
@@ -433,33 +472,53 @@ class RoomManager {
 
     if (hasPreferred) {
       validateSeatAccess(targetIdx);
-    }
-
-    // Already seated? Move smoothly if user tapped a different free seat
-    const existing = room.seats.find((s) => s.userId === userId);
-    if (existing) {
-      if (!hasPreferred || existing.seatIndex === targetIdx) {
-        return existing;
-      }
-      const nextSeat = room.seats[targetIdx];
-      if (!nextSeat) throw new Error('Seat index out of range');
-      if (nextSeat.userId !== null && nextSeat.userId !== userId) {
+      const candidate = room.seats[targetIdx];
+      if (!candidate) throw new Error('Seat index out of range');
+      const isSelfSeat = candidate.userId === user.id || (user.deviceId && candidate.deviceId === user.deviceId);
+      if (candidate.userId !== null && !isSelfSeat) {
         throw new Error('Seat is already occupied');
       }
-      existing.userId = null;
-      existing.mastiId = null;
-      existing.displayName = null;
-      existing.avatarUrl = null;
-      existing.isMuted = false;
-      existing.isSpeaking = false;
-      existing.voiceChanger = 'normal';
+    }
+
+    // Check if user or same physical device is already on a seat
+    const matchingSeats = room.seats.filter(
+      (s) => s.userId === user.id || (user.deviceId && s.deviceId && s.deviceId === user.deviceId)
+    );
+    if (!hasPreferred && matchingSeats.length === 1) {
+      const only = matchingSeats[0];
+      only.userId = user.id;
+      only.mastiId = user.mastiId || 'MP-GUEST';
+      only.deviceId = user.deviceId || only.deviceId || null;
+      only.deviceModel = user.deviceModel || only.deviceModel || null;
+      only.displayName = user.displayName;
+      only.avatarUrl = user.avatarUrl;
+      only.activeFrameId = user.activeFrameId;
+      return only;
+    }
+    if (hasPreferred && matchingSeats.length === 1 && matchingSeats[0].seatIndex === targetIdx) {
+      const same = matchingSeats[0];
+      same.userId = user.id;
+      same.mastiId = user.mastiId || 'MP-GUEST';
+      same.deviceId = user.deviceId || same.deviceId || null;
+      same.deviceModel = user.deviceModel || same.deviceModel || null;
+      same.displayName = user.displayName;
+      same.avatarUrl = user.avatarUrl;
+      same.activeFrameId = user.activeFrameId;
+      return same;
+    }
+
+    // Clear ALL prior seats held by this user or physical device so a user can NEVER duplicate across seats
+    for (const s of matchingSeats) {
+      if (!hasPreferred || s.seatIndex !== targetIdx) {
+        this._clearSeat(s);
+      }
     }
 
     let targetSeat = null;
     if (hasPreferred) {
       const candidate = room.seats[targetIdx];
       if (!candidate) throw new Error('Seat index out of range');
-      if (candidate.userId !== null) throw new Error('Seat is already occupied');
+      if (candidate.userId !== null && candidate.userId !== user.id) throw new Error('Seat is already occupied');
       targetSeat = candidate;
     } else {
       targetSeat = room.seats.slice(2).find((s) => s.userId === null);
@@ -488,16 +547,17 @@ class RoomManager {
   leaveSeat(roomId, userId) {
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
-    const seat = room.seats.find((s) => s.userId === userId);
-    if (!seat) return null;
-    seat.userId = null;
-    seat.displayName = null;
-    seat.avatarUrl = null;
-    seat.isMuted = false;
-    seat.isSpeaking = false;
-    seat.voiceChanger = 'normal';
+    const user = this.authService.getUserById(userId);
+    let cleared = null;
+    for (const s of room.seats) {
+      if (s.userId === userId || (user?.deviceId && s.deviceId && s.deviceId === user.deviceId)) {
+        this._clearSeat(s);
+        if (!cleared) cleared = s;
+      }
+    }
+    if (!cleared) return null;
     this._bumpSyncVersion(room);
-    return seat;
+    return cleared;
   }
 
   updateSeatAudio(roomId, userId, { isMuted, isSpeakerOn, voiceChanger, noiseCancellation, isSpeaking }) {
@@ -770,8 +830,11 @@ class RoomManager {
       }
       for (const seat of room.seats || []) {
         if (seat.userId === user.id) {
-          if (user.displayName) seat.displayName = user.displayName;
-          if (typeof user.avatarUrl === 'string') seat.avatarUrl = user.avatarUrl;
+          if (user.mastiId) seat.mastiId = user.mastiId;
+          if (user.deviceId) seat.deviceId = user.deviceId;
+          if (user.deviceModel) seat.deviceModel = user.deviceModel;
+          if (user.displayName && user.displayName !== 'MastiPlayer') seat.displayName = user.displayName;
+          if (typeof user.avatarUrl === 'string' && user.avatarUrl) seat.avatarUrl = user.avatarUrl;
           if (user.activeFrameId) seat.activeFrameId = user.activeFrameId;
           changed = true;
         }
@@ -1008,6 +1071,7 @@ class RoomManager {
       pendingApprovals: Array.from(room.pendingApprovals),
       chatMessages: room.chatMessages.slice(-40),
       media: this.syncEngine.snapshot(room.media, nowMs),
+      voiceRelayStats: room.voiceRelayStats || { totalFrames: 0, lastFrameAt: 0, byUser: {} },
       previewStatus: viewerUserId ? this.getPreviewStatus(roomId, viewerUserId, nowMs) : null
     };
   }

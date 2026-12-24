@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.30');
+    assert.equal(updJson.latestVersionName, '1.0.31');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.30'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.31'));
 
-    // Cross-ABI build (e.g. arm32 6032 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6032&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6033 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6033&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
   } finally {
@@ -993,6 +993,40 @@ test('Cloud Voice Relay broadcasts ADPCM audio frames to other room users withou
     assert.notEqual(g1.user.mastiId, g2.user.mastiId);
     const sRes = services.roomManager.takeSeat(room.id, g1.user.id, 2);
     assert.equal(sRes.deviceId, 'and_vivo_11112222');
+
+    // Moving seats and re-joining room must NEVER duplicate owner onto Seat 0 or change Masti ID
+    const ownerIdBefore = u1.mastiId;
+    services.roomManager.takeSeat(room.id, u1.id, 3);
+    assert.equal(room.seats[0].userId, null);
+    assert.equal(room.seats[3].userId, u1.id);
+    services.roomManager.joinRoom(room.id, u1.id);
+    assert.equal(room.seats[0].userId, null);
+    assert.equal(room.seats.filter((s) => s.userId === u1.id).length, 1);
+    assert.equal(room.seats[3].mastiId, ownerIdBefore);
+
+    // Distinct phone numbers on OTP get distinct permanent IDs, max 4 accounts (1 Gmail, 1 FB, 2 OTP)
+    const devX = 'and_test_99887766';
+    services.authService.loginOAuth('gmail', { email: 'u@gmail.com', deviceId: devX });
+    assert.throws(() => services.authService.loginOAuth('gmail', { email: 'u2@gmail.com', deviceId: devX }), /Maximum 1 Gmail/);
+    services.authService.loginOAuth('facebook', { email: 'u@fb.com', deviceId: devX });
+    services.authService.requestMobileOtp('+919111111111');
+    const otp1 = services.authService.verifyMobileOtp('+919111111111', '123456', 'P1', devX);
+    services.authService.requestMobileOtp('+919222222222');
+    const otp2 = services.authService.verifyMobileOtp('+919222222222', '123456', 'P2', devX);
+    assert.notEqual(otp1.user.mastiId, otp2.user.mastiId);
+    services.authService.requestMobileOtp('+919333333333');
+    assert.throws(() => services.authService.verifyMobileOtp('+919333333333', '123456', 'P3', devX), /Maximum 4 IDs/);
+
+    // Same OTP phone re-login returns exact same permanent ID
+    services.authService.requestMobileOtp('+919111111111');
+    const otp1Again = services.authService.verifyMobileOtp('+919111111111', '123456', 'P1', devX);
+    assert.equal(otp1Again.user.id, otp1.user.id);
+    assert.equal(otp1Again.user.mastiId, otp1.user.mastiId);
+
+    // Voice relay telemetry tracks frames cleanly
+    const statsRes = await fetch(`${baseUrl}/api/rooms/${room.id}/voice-stats`).then((r) => r.json());
+    assert.equal(statsRes.ok, true);
+    assert.ok(statsRes.voiceRelayStats.totalFrames >= 1);
   } finally {
     s1.disconnect();
     s2.disconnect();
