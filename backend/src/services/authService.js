@@ -747,6 +747,37 @@ class AuthService {
     return userId ? this.users.get(userId) || null : null;
   }
 
+  deleteUserAccount(identifier) {
+    const raw = String(identifier || '').trim();
+    if (!raw) return null;
+    const user = this.users.get(raw) || this.getUserByMastiId(raw);
+    if (!user) return null;
+    const userId = user.id;
+
+    for (const [token, uid] of this.sessions.entries()) {
+      if (uid === userId) this.sessions.delete(token);
+    }
+    this.followingMap.delete(userId);
+    this.followersMap.delete(userId);
+    for (const set of this.followingMap.values()) {
+      set.delete(userId);
+    }
+    for (const set of this.followersMap.values()) {
+      set.delete(userId);
+    }
+    this.onlineSockets.delete(userId);
+    for (const [sid, uid] of this.socketToUser.entries()) {
+      if (uid === userId) this.socketToUser.delete(sid);
+    }
+    this.users.delete(userId);
+    this._notifyChange();
+    return {
+      ok: true,
+      deletedUserId: userId,
+      mastiId: user.mastiId || ''
+    };
+  }
+
   getDeviceDirectorySummary() {
     const devicesMap = new Map();
     for (const u of this.users.values()) {

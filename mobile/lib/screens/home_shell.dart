@@ -2460,13 +2460,78 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 10),
+        Card(
+          color: theme.surface,
+          child: ListTile(
+            leading: Icon(Icons.privacy_tip_rounded, color: theme.accent),
+            title: const Text('Privacy Policy & Play Safety', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text('${app.api.socketOrigin}/privacy-policy', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+            trailing: TextButton(
+              onPressed: () => _openPrivacyPolicyDialog(app),
+              child: const Text('View'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
         OutlinedButton.icon(
           onPressed: app.logout,
           icon: const Icon(Icons.logout),
           label: const Text('Sign Out'),
         ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+          onPressed: () => _confirmDeleteAccount(app),
+          icon: const Icon(Icons.delete_forever_rounded),
+          label: const Text('Delete My Account'),
+        ),
       ],
+    );
+  }
+
+  void _openPrivacyPolicyDialog(AppState app) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('MastiPlay Privacy Policy & Data Safety'),
+        content: SingleChildScrollView(
+          child: Text(
+            'MastiPlay uses your Microphone only while seated in a live voice room, and selected media files only when you host a watch party.\n\n'
+            'We do not sell personal data to third-party advertisers.\n\n'
+            'Public Privacy Policy:\n${app.api.socketOrigin}/privacy-policy\n\n'
+            'Web Account Deletion:\n${app.api.socketOrigin}/account-delete',
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+        actions: [
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteAccount(AppState app) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Account Permanently?'),
+        content: const Text(
+          'This will permanently remove your Masti ID, profile, coins, and personal room from the server. This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final msg = await app.deleteMyAccount();
+              _showSnack(msg);
+            },
+            child: const Text('Delete Forever'),
+          ),
+        ],
+      ),
     );
   }
 

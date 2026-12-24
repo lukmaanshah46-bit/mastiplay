@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.25');
+    assert.equal(updJson.latestVersionName, '1.0.26');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.25'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.26'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -900,6 +900,45 @@ test('Delta lite room snapshot, REST seat fallback & socket same-room reconnect 
     assert.equal(buyJson.user.activeEntryId, 'entry_custom_ferrari');
   } finally {
     s1.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Play Store compliance: Privacy Policy, Web Deletion page & API account deletion work cleanly', async () => {
+  const { server, baseUrl, services } = await startServer();
+  try {
+    const policyRes = await fetch(`${baseUrl}/privacy-policy`);
+    assert.equal(policyRes.status, 200);
+    const policyHtml = await policyRes.text();
+    assert.match(policyHtml, /MastiPlay Privacy Policy/);
+
+    const delPageRes = await fetch(`${baseUrl}/account-delete`);
+    assert.equal(delPageRes.status, 200);
+    const delHtml = await delPageRes.text();
+    assert.match(delHtml, /Delete Your MastiPlay Account/);
+
+    const created = services.authService.upsertSyncedUser({
+      id: 'usr_play_compliance',
+      mastiId: 'MP-990011',
+      displayName: 'PlayTester',
+      deviceId: 'dev_play_compliance',
+      provider: 'gmail'
+    });
+    services.roomManager.ensureUserPersonalRoom(created);
+    assert.ok(services.authService.getUserById(created.id));
+    assert.ok(services.roomManager.getRoom(services.roomManager.personalRoomIdForUser(created.id)));
+
+    const delApiRes = await fetch(`${baseUrl}/api/users/delete-account`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: created.mastiId })
+    });
+    const delJson = await delApiRes.json();
+    assert.equal(delApiRes.status, 200);
+    assert.equal(delJson.ok, true);
+    assert.equal(services.authService.getUserById(created.id), null);
+    assert.equal(services.roomManager.getRoom(services.roomManager.personalRoomIdForUser(created.id)), null);
+  } finally {
     await new Promise((res) => server.close(res));
   }
 });

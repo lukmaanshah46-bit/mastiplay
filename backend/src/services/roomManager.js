@@ -1009,6 +1009,41 @@ class RoomManager {
       previewStatus: viewerUserId ? this.getPreviewStatus(roomId, viewerUserId, nowMs) : null
     };
   }
+
+  removeUserEverywhere(userId) {
+    if (!userId) return;
+    let changed = false;
+    for (const [roomId, room] of Array.from(this.rooms.entries())) {
+      if (room.ownerId === userId && !SEED_ROOM_IDS.has(roomId)) {
+        this.rooms.delete(roomId);
+        changed = true;
+        continue;
+      }
+      let roomDirty = false;
+      for (const seat of room.seats || []) {
+        if (seat.userId === userId) {
+          seat.userId = null;
+          seat.displayName = null;
+          seat.avatarUrl = null;
+          seat.activeFrameId = null;
+          seat.activeMicRingId = null;
+          seat.isMuted = true;
+          seat.isSpeaking = false;
+          seat.giftScore = 0;
+          roomDirty = true;
+        }
+      }
+      if (room.viewers.delete(userId)) roomDirty = true;
+      if (room.superAdmins.delete(userId)) roomDirty = true;
+      if (room.admins.delete(userId)) roomDirty = true;
+      if (room.pendingApprovals.delete(userId)) roomDirty = true;
+      if (roomDirty) {
+        this._bumpRoomSyncVersion(room);
+        changed = true;
+      }
+    }
+    if (changed) this._notifyChange();
+  }
 }
 
 module.exports = { RoomManager, MAX_SEATS, FREE_PREVIEW_SECONDS };

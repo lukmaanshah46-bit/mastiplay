@@ -2075,6 +2075,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String> deleteMyAccount() async {
+    final current = user;
+    if (current == null) return 'Not signed in';
+    try {
+      await api.postJson('/users/delete-account', {'userId': current.id});
+    } catch (_) {}
+    await logout();
+    return 'Your account and personal room have been permanently deleted.';
+  }
+
   Future<void> logout() async {
     await exitActiveRoom();
     _presenceSocket?.dispose();

@@ -84,6 +84,57 @@ function createMastiPlayApp(options = {}) {
     res.redirect('/admin');
   });
 
+  // Public Google Play Console compliance pages
+  app.get('/privacy-policy', (req, res) => {
+    res.type('html').send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MastiPlay Privacy Policy</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:32px auto;padding:0 18px;background:#0d091a;color:#eef;line-height:1.6}h1,h2{color:#ffd54f}a{color:#00e5ff}</style></head>
+<body>
+<h1>MastiPlay Privacy Policy</h1>
+<p>Effective Date: December 2026</p>
+<h2>1. Information We Collect</h2>
+<p>MastiPlay collects only the account details you provide (display name, email or phone identifier, gender/date-of-birth, and optional profile image), room activity, virtual coins/store items, and device identifiers needed to keep multi-device sessions synced.</p>
+<h2>2. Device Permissions Used</h2>
+<ul>
+<li><strong>Microphone (RECORD_AUDIO):</strong> Used strictly when you join a live voice seat in a room to transmit your voice via WebRTC.</li>
+<li><strong>Media Access (READ_MEDIA_AUDIO / READ_MEDIA_VIDEO):</strong> Used only when you choose local music or video files for watch-party playback in your room.</li>
+<li><strong>Notifications (POST_NOTIFICATIONS):</strong> Used for active voice session status and room invites.</li>
+</ul>
+<h2>3. Safety &amp; Content Moderation</h2>
+<p>MastiPlay filters abusive or unsafe text and media uploads, provides room blocking/kick controls, and restricts age-sensitive usage cleanly.</p>
+<h2>4. Data Sharing &amp; Deletion</h2>
+<p>We do not sell your personal data to third-party advertisers. You may permanently delete your account inside the app (<strong>Me Tab &rarr; Delete My Account</strong>) or online via <a href="/account-delete">/account-delete</a>.</p>
+</body></html>`);
+  });
+
+  app.get('/account-delete', (req, res) => {
+    res.type('html').send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MastiPlay Account Deletion</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:32px auto;padding:0 18px;background:#0d091a;color:#eef;line-height:1.6}h1{color:#ff5252}input,button{padding:10px 14px;border-radius:8px;border:1px solid #445;font-size:15px}input{width:100%;box-sizing:border-box;background:#17102c;color:#fff;margin:10px 0}button{background:#ff2e93;color:#fff;border:none;font-weight:bold;cursor:pointer}</style></head>
+<body>
+<h1>Delete Your MastiPlay Account</h1>
+<p>Enter your Masti ID (example: <code>MP-100101</code>) or internal User ID to permanently delete your profile, personal room, and active session.</p>
+<form id="delForm">
+<input id="uid" name="userId" placeholder="MP-xxxxxx or User ID" required />
+<button type="submit">Permanently Delete Account</button>
+</form>
+<p id="status"></p>
+<script>
+document.getElementById('delForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const val = document.getElementById('uid').value.trim();
+  const st = document.getElementById('status');
+  st.textContent = 'Deleting...';
+  const r = await fetch('/api/users/delete-account', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:val})});
+  const j = await r.json();
+  st.textContent = r.ok ? 'Account deleted permanently.' : (j.error || 'Could not delete account');
+});
+</script>
+</body></html>`);
+  });
+
   app.use(
     '/api',
     createApiRouter({
