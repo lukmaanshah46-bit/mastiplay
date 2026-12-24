@@ -277,6 +277,7 @@ class SeatInfo {
   final int seatIndex;
   final String? userId;
   final String? mastiId;
+  final String? deviceId;
   final String? displayName;
   final String? avatarUrl;
   final String? activeFrameId;
@@ -292,6 +293,7 @@ class SeatInfo {
     required this.seatIndex,
     this.userId,
     this.mastiId,
+    this.deviceId,
     this.displayName,
     this.avatarUrl,
     this.activeFrameId,
@@ -308,6 +310,7 @@ class SeatInfo {
         seatIndex: (json['seatIndex'] ?? 0) as int,
         userId: json['userId'],
         mastiId: json['mastiId'],
+        deviceId: json['deviceId']?.toString(),
         displayName: json['displayName'],
         avatarUrl: json['avatarUrl'],
         activeFrameId: json['activeFrameId'],

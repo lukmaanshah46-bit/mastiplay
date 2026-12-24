@@ -475,14 +475,30 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.33');
+    assert.equal(updJson.latestVersionName, '1.0.34');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.33'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.34'));
 
-    // Cross-ABI build (e.g. arm32 6035 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6035&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6036 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6036&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
+
+    // Oversized base64 DP is stored as compact /api/users/:id/avatar URL to protect voice socket latency
+    const bigB64 = 'A'.repeat(24000);
+    const profRes = await fetch(`${app1.baseUrl}/api/users/${savedUser.id}/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: 'Updated Voice Safe',
+        avatarUrl: `data:image/jpeg;base64,${bigB64}`
+      })
+    }).then((r) => r.json());
+    assert.equal(profRes.user.displayName, 'Updated Voice Safe');
+    assert.ok(profRes.user.avatarUrl.includes(`/api/users/${savedUser.id}/avatar`));
+    const avResp = await fetch(profRes.user.avatarUrl);
+    assert.equal(avResp.status, 200);
+    assert.match(avResp.headers.get('content-type') || '', /image\/jpeg/);
   } finally {
     await new Promise((res) => app1.server.close(res));
   }

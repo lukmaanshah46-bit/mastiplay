@@ -868,28 +868,53 @@ class RoomManager {
     for (const room of this.rooms.values()) {
       let changed = false;
       if (room.ownerId === user.id) {
-        if (user.displayName) room.ownerName = user.displayName;
-        if (user.avatarUrl && (!room.coverUrl || room.coverUrl.includes('picsum.photos'))) {
-          room.coverUrl = user.avatarUrl;
+        if (user.displayName && room.ownerName !== user.displayName) {
+          room.ownerName = user.displayName;
+          changed = true;
         }
-        changed = true;
+        if (user.avatarUrl && (!room.coverUrl || room.coverUrl.includes('picsum.photos')) && room.coverUrl !== user.avatarUrl) {
+          room.coverUrl = user.avatarUrl;
+          changed = true;
+        }
       }
       for (const seat of room.seats || []) {
         if (seat.userId === user.id) {
-          if (user.mastiId) seat.mastiId = user.mastiId;
-          if (user.deviceId) seat.deviceId = user.deviceId;
-          if (user.deviceModel) seat.deviceModel = user.deviceModel;
-          if (user.displayName && user.displayName !== 'MastiPlayer') seat.displayName = user.displayName;
-          if (typeof user.avatarUrl === 'string' && user.avatarUrl) seat.avatarUrl = user.avatarUrl;
-          if (user.activeFrameId) seat.activeFrameId = user.activeFrameId;
-          changed = true;
+          if (user.mastiId && seat.mastiId !== user.mastiId) {
+            seat.mastiId = user.mastiId;
+            changed = true;
+          }
+          if (user.deviceId && seat.deviceId !== user.deviceId) {
+            seat.deviceId = user.deviceId;
+            changed = true;
+          }
+          if (user.deviceModel && seat.deviceModel !== user.deviceModel) {
+            seat.deviceModel = user.deviceModel;
+            changed = true;
+          }
+          if (user.displayName && user.displayName !== 'MastiPlayer' && seat.displayName !== user.displayName) {
+            seat.displayName = user.displayName;
+            changed = true;
+          }
+          if (typeof user.avatarUrl === 'string' && user.avatarUrl && seat.avatarUrl !== user.avatarUrl) {
+            seat.avatarUrl = user.avatarUrl;
+            changed = true;
+          }
+          if (user.activeFrameId && seat.activeFrameId !== user.activeFrameId) {
+            seat.activeFrameId = user.activeFrameId;
+            changed = true;
+          }
         }
       }
       for (const visitor of room.visitorHistory || []) {
         if (visitor.userId === user.id) {
-          if (user.displayName) visitor.displayName = user.displayName;
-          if (typeof user.avatarUrl === 'string') visitor.avatarUrl = user.avatarUrl;
-          changed = true;
+          if (user.displayName && visitor.displayName !== user.displayName) {
+            visitor.displayName = user.displayName;
+            changed = true;
+          }
+          if (typeof user.avatarUrl === 'string' && visitor.avatarUrl !== user.avatarUrl) {
+            visitor.avatarUrl = user.avatarUrl;
+            changed = true;
+          }
         }
       }
       if (changed) {

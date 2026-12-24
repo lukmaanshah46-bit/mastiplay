@@ -89,10 +89,23 @@ function createApiRouter({
     }
   });
 
+  const getPublicOrigin = (req) => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    return host ? `${proto}://${host}` : '';
+  };
+
   router.post('/users/sync', (req, res) => {
     try {
+      const incomingBody = { ...(req.body || {}) };
+      if (typeof incomingBody.avatarUrl === 'string' && incomingBody.avatarUrl.startsWith('data:image/') && incomingBody.avatarUrl.length > 16384 && incomingBody.id) {
+        const origin = getPublicOrigin(req);
+        if (origin) {
+          incomingBody.avatarUrl = authService.storeAvatarDataUrl(incomingBody.id, incomingBody.avatarUrl, origin);
+        }
+      }
       const user = authService.upsertSyncedUser({
-        ...(req.body || {}),
+        ...incomingBody,
         clientIp: getClientIp(req)
       });
       const personal = roomManager.ensureUserPersonalRoom(user, {
@@ -146,9 +159,27 @@ function createApiRouter({
     });
   });
 
+  router.get('/users/:userId/avatar', (req, res) => {
+    const blob = authService.getAvatarBlob(req.params.userId);
+    if (!blob) return res.status(404).end();
+    res.set({
+      'Content-Type': blob.mime,
+      'Cache-Control': 'public, max-age=3600',
+      'Content-Length': String(blob.buffer.length)
+    });
+    res.send(blob.buffer);
+  });
+
   router.put('/users/:userId/profile', (req, res) => {
     try {
-      const user = authService.updateUserProfile(req.params.userId, req.body);
+      const body = { ...(req.body || {}) };
+      if (typeof body.avatarUrl === 'string' && body.avatarUrl.startsWith('data:image/') && body.avatarUrl.length > 16384) {
+        const origin = getPublicOrigin(req);
+        if (origin) {
+          body.avatarUrl = authService.storeAvatarDataUrl(req.params.userId, body.avatarUrl, origin);
+        }
+      }
+      const user = authService.updateUserProfile(req.params.userId, body);
       roomManager.ensureUserPersonalRoom(user);
       const touched = roomManager.syncUserProfileAcrossRooms(user);
       if (io) {
@@ -958,7 +989,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9035 : isArm32 ? 6035 : 7035;
+    let latestVersionCode = isX86 ? 9036 : isArm32 ? 6036 : 7036;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -982,7 +1013,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7035;
+        latestVersionCode = 7036;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -992,12 +1023,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Smooth Anti-Jitter Cloud Voice Relay (~8 KB/s Ultra-Low Data, 0 KB Silence DTX)',
-      'Separated Audio MP3 Player & Video Player Modes (Audio Only Stays Audio, Sync Preserved)',
-      'Fixed Android 6-17 Phone Music Library Scan (Audio + Storage Permissions & Downloads Fallback)',
-      'Android 6-17 Bluetooth SCO Routing, Permanent Device/Number IDs & No Duplicate Seats'
+      'Uninterrupted Voice on DP / Name / Profile Changes (Zero Socket Stalls & Hardware Recovery)',
+      'Ultra-Smooth Low-Network Voice (Adaptive Jitter Buffer & Multi-Frame Soft PLC)',
+      'Clean Speaking Ring Indicator (Removed Moving Mic Icon During Speech)',
+      'Auto-Hide 2s Cross (X) Close Button on Video Player & Full Android 6-17 Sync'
     ];
-    const latestVersionName = '1.0.33';
+    const latestVersionName = '1.0.34';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
@@ -1057,7 +1088,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.33.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.34.apk`);
   };
 
   router.get('/app-update/apk', serveApkDownload);

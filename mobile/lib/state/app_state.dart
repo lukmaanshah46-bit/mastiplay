@@ -763,11 +763,12 @@ class AppState extends ChangeNotifier {
         await _saveSession();
         notifyListeners();
         final uNow = user!;
+        final includeInlineAvatar = !uNow.avatarUrl.startsWith('data:') || uNow.avatarUrl.length <= 16384;
         _presenceSocket?.emit('user:online', {
           'userId': uNow.id,
           'mastiId': uNow.mastiId,
           'displayName': uNow.displayName,
-          'avatarUrl': uNow.avatarUrl,
+          if (includeInlineAvatar) 'avatarUrl': uNow.avatarUrl,
           'userProfile': {
             'id': uNow.id,
             'mastiId': uNow.mastiId,
@@ -775,7 +776,7 @@ class AppState extends ChangeNotifier {
             'provider': uNow.provider,
             'email': uNow.email,
             'phone': uNow.phone,
-            'avatarUrl': uNow.avatarUrl,
+            if (includeInlineAvatar) 'avatarUrl': uNow.avatarUrl,
             'activeFrameId': uNow.activeFrameId,
             'activeThemeId': uNow.activeThemeId,
             'deviceId': deviceId,
@@ -1417,11 +1418,12 @@ class AppState extends ChangeNotifier {
     _presenceSocket!.on('connect', (_) {
       final liveUser = user;
       if (liveUser == null) return;
+      final includeInlineAvatar = !liveUser.avatarUrl.startsWith('data:') || liveUser.avatarUrl.length <= 16384;
       _presenceSocket?.emit('user:online', {
         'userId': liveUser.id,
         'mastiId': liveUser.mastiId,
         'displayName': liveUser.displayName,
-        'avatarUrl': liveUser.avatarUrl,
+        if (includeInlineAvatar) 'avatarUrl': liveUser.avatarUrl,
         'userProfile': {
           'id': liveUser.id,
           'mastiId': liveUser.mastiId,
@@ -1429,7 +1431,7 @@ class AppState extends ChangeNotifier {
           'provider': liveUser.provider,
           'email': liveUser.email,
           'phone': liveUser.phone,
-          'avatarUrl': liveUser.avatarUrl,
+          if (includeInlineAvatar) 'avatarUrl': liveUser.avatarUrl,
           'activeFrameId': liveUser.activeFrameId,
           'activeThemeId': liveUser.activeThemeId,
           'deviceId': deviceId,

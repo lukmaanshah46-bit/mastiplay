@@ -770,8 +770,19 @@ class MainActivity : FlutterActivity() {
                     outMap["mime"] = "image/gif"
                     outMap["base64"] = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
                 } else {
+                    val scaleDown = if (bmp.width > 320 || bmp.height > 320) {
+                        val ratio = minOf(320f / bmp.width, 320f / bmp.height)
+                        Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * ratio).toInt().coerceAtLeast(1),
+                            (bmp.height * ratio).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else null
+                    val targetBmp = scaleDown ?: bmp
                     val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                    targetBmp.compress(Bitmap.CompressFormat.JPEG, 68, out)
+                    scaleDown?.recycle()
                     outMap["mime"] = "image/jpeg"
                     outMap["base64"] = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 }

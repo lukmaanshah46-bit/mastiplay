@@ -89,6 +89,7 @@ class MastiAudioEngine(private val context: Context) {
     private val speakerLastActiveMs = ConcurrentHashMap<String, Long>()
     private val speakerPrebuffering = ConcurrentHashMap<String, Boolean>()
     private val speakerLastChunk = ConcurrentHashMap<String, ShortArray>()
+    private val speakerMissCount = ConcurrentHashMap<String, Int>()
     @Volatile
     private var lastRemoteAudioMs: Long = 0L
 
@@ -410,12 +411,14 @@ class MastiAudioEngine(private val context: Context) {
                         if (isBuffering) {
                             if (q.size >= 2 || (q.isNotEmpty() && now - last > 120L)) {
                                 speakerPrebuffering[uid] = false
+                                speakerMissCount[uid] = 0
                             } else {
                                 if (now - last > 20000L && q.isEmpty()) {
                                     speakerQueues.remove(uid)
                                     speakerLastActiveMs.remove(uid)
                                     speakerPrebuffering.remove(uid)
                                     speakerLastChunk.remove(uid)
+                                    speakerMissCount.remove(uid)
                                 }
                                 continue
                             }
@@ -423,6 +426,7 @@ class MastiAudioEngine(private val context: Context) {
                         val chunk = q.poll()
                         if (chunk != null) {
                             activeSpeakers++
+                            speakerMissCount[uid] = 0
                             speakerLastChunk[uid] = chunk
                             val limit = chunk.size.coerceAtMost(FRAME_SAMPLES)
                             for (i in 0 until limit) {
@@ -430,22 +434,35 @@ class MastiAudioEngine(private val context: Context) {
                                 mixed[i] = sum.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                             }
                         } else {
-                            val prev = speakerLastChunk.remove(uid)
-                            if (prev != null && now - last <= 120L) {
+                            val misses = (speakerMissCount[uid] ?: 0) + 1
+                            speakerMissCount[uid] = misses
+                            val prev = speakerLastChunk[uid]
+                            if (prev != null && misses <= 6 && now - last <= 320L) {
                                 activeSpeakers++
+                                val gainPct = when (misses) {
+                                    1 -> 78
+                                    2 -> 58
+                                    3 -> 42
+                                    4 -> 28
+                                    5 -> 16
+                                    else -> 8
+                                }
                                 val limit = prev.size.coerceAtMost(FRAME_SAMPLES)
                                 for (i in 0 until limit) {
-                                    val decayed = (prev[i] * 35) / 100
+                                    val decayed = (prev[i] * gainPct) / 100
                                     val sum = mixed[i].toInt() + decayed
                                     mixed[i] = sum.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                                 }
                             } else {
+                                speakerLastChunk.remove(uid)
+                                speakerMissCount[uid] = 0
                                 speakerPrebuffering[uid] = true
                                 if (now - last > 20000L) {
                                     speakerQueues.remove(uid)
                                     speakerLastActiveMs.remove(uid)
                                     speakerPrebuffering.remove(uid)
                                     speakerLastChunk.remove(uid)
+                                    speakerMissCount.remove(uid)
                                 }
                             }
                         }
@@ -484,7 +501,7 @@ class MastiAudioEngine(private val context: Context) {
                 speakerPrebuffering[fromUserId] = true
                 ConcurrentLinkedQueue()
             }
-            while (q.size >= 10) {
+            while (q.size >= 16) {
                 q.poll()
             }
             q.offer(pcm)
@@ -516,10 +533,11 @@ class MastiAudioEngine(private val context: Context) {
         } catch (_: Throwable) {}
 
         startRelayPlayback(speakerOn)
-        if (isCapturing.getAndSet(true)) {
+        if (isCapturing.get() && audioRecord != null) {
             applySmartRouting()
             return true
         }
+        isCapturing.set(true)
 
         encPredictor = 0
         encIndex = 0
@@ -531,28 +549,31 @@ class MastiAudioEngine(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(FRAME_SAMPLES * 4)
 
-        var openedRecord: AudioRecord? = null
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
-        )
-        for (src in sources) {
-            try {
-                val candidate = AudioRecord(
-                    src,
-                    VOICE_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf
-                )
-                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    openedRecord = candidate
-                    break
-                } else {
-                    candidate.release()
-                }
-            } catch (_: Throwable) {}
+        fun openFreshRecord(): AudioRecord? {
+            val sources = listOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC
+            )
+            for (src in sources) {
+                try {
+                    val candidate = AudioRecord(
+                        src,
+                        VOICE_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                    if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        return candidate
+                    } else {
+                        candidate.release()
+                    }
+                } catch (_: Throwable) {}
+            }
+            return null
         }
+
+        var openedRecord: AudioRecord? = openFreshRecord()
 
         if (openedRecord == null) {
             isCapturing.set(false)
@@ -564,47 +585,87 @@ class MastiAudioEngine(private val context: Context) {
 
         captureExecutor.execute {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            var activeRec: AudioRecord = openedRecord
             try {
-                val sessionId = openedRecord.audioSessionId
-                if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
-                        enabled = noiseCancellationEnabled.get()
+                fun attachEffects(rec: AudioRecord) {
+                    try {
+                        noiseSuppressor?.release()
+                        echoCanceler?.release()
+                        autoGain?.release()
+                    } catch (_: Throwable) {}
+                    val sessionId = rec.audioSessionId
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
+                            enabled = noiseCancellationEnabled.get()
+                        }
+                    }
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
+                            enabled = noiseCancellationEnabled.get()
+                        }
+                    }
+                    if (AutomaticGainControl.isAvailable()) {
+                        autoGain = AutomaticGainControl.create(sessionId)?.apply {
+                            enabled = true
+                        }
                     }
                 }
-                if (AcousticEchoCanceler.isAvailable()) {
-                    echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
-                        enabled = noiseCancellationEnabled.get()
-                    }
-                }
-                if (AutomaticGainControl.isAvailable()) {
-                    autoGain = AutomaticGainControl.create(sessionId)?.apply {
-                        enabled = true
-                    }
-                }
+
+                attachEffects(activeRec)
 
                 val pcm = ShortArray(FRAME_SAMPLES)
                 val outPcm = ShortArray(FRAME_SAMPLES)
                 var phase = 0.0
                 val delayBuffer = ShortArray(1024)
                 val delayCursorRef = intArrayOf(0)
-                var hangFrames = 15
+                var hangFrames = 20
                 var hpPrevIn = 0f
                 var hpPrevOut = 0f
+                var readFailures = 0
 
-                openedRecord.startRecording()
+                activeRec.startRecording()
                 while (isCapturing.get()) {
                     if (isMicMuted.get()) {
                         currentMicLevel = 0.0
+                        readFailures = 0
                         Thread.sleep(60)
                         continue
                     }
                     var totalRead = 0
                     while (totalRead < FRAME_SAMPLES && isCapturing.get()) {
-                        val r = openedRecord.read(pcm, totalRead, FRAME_SAMPLES - totalRead)
+                        val r = activeRec.read(pcm, totalRead, FRAME_SAMPLES - totalRead)
                         if (r <= 0) break
                         totalRead += r
                     }
-                    if (!isCapturing.get() || totalRead <= 0) break
+                    if (!isCapturing.get()) break
+                    if (totalRead <= 0) {
+                        readFailures++
+                        if (readFailures >= 8) {
+                            // Auto-recover capture if external gallery/DP picker or OS focus pause revoked mic
+                            try {
+                                activeRec.stop()
+                                activeRec.release()
+                            } catch (_: Throwable) {}
+                            Thread.sleep(120)
+                            if (!isCapturing.get()) break
+                            applySmartRouting()
+                            val rebuilt = openFreshRecord()
+                            if (rebuilt != null) {
+                                activeRec = rebuilt
+                                audioRecord = rebuilt
+                                captureSessionId = rebuilt.audioSessionId
+                                attachEffects(rebuilt)
+                                try {
+                                    rebuilt.startRecording()
+                                } catch (_: Throwable) {}
+                                readFailures = 0
+                            }
+                        } else {
+                            Thread.sleep(40)
+                        }
+                        continue
+                    }
+                    readFailures = 0
 
                     val ncOn = noiseCancellationEnabled.get()
                     if (ncOn) {
@@ -635,7 +696,7 @@ class MastiAudioEngine(private val context: Context) {
                     }
 
                     if (!ncOn || clampedLevel > 0.001) {
-                        hangFrames = 28
+                        hangFrames = 40
                     } else if (hangFrames > 0) {
                         hangFrames--
                     }
@@ -660,12 +721,12 @@ class MastiAudioEngine(private val context: Context) {
                 }
             } catch (_: Throwable) {
             } finally {
-                if (audioRecord === openedRecord) {
+                if (audioRecord === activeRec || !isCapturing.get()) {
                     releaseCaptureResources()
                 } else {
                     try {
-                        openedRecord.stop()
-                        openedRecord.release()
+                        activeRec.stop()
+                        activeRec.release()
                     } catch (_: Throwable) {}
                 }
             }
@@ -688,6 +749,9 @@ class MastiAudioEngine(private val context: Context) {
         currentMicLevel = 0.0
         speakerQueues.clear()
         speakerLastActiveMs.clear()
+        speakerPrebuffering.clear()
+        speakerLastChunk.clear()
+        speakerMissCount.clear()
         releaseCaptureResources()
         try {
             relayOutputTrack?.stop()

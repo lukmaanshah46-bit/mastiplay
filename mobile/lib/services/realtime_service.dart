@@ -85,8 +85,8 @@ class RealtimeService {
       socketOrigin,
       io.OptionBuilder()
           .setTransports(['websocket', 'polling'])
-          .setReconnectionDelay(500)
-          .setReconnectionDelayMax(2000)
+          .setReconnectionDelay(350)
+          .setReconnectionDelayMax(1500)
           .enableForceNewConnection()
           .enableAutoConnect()
           .enableReconnection()

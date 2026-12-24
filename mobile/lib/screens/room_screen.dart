@@ -305,6 +305,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     return ok;
   }
 
+  Future<void> _ensureSeatVoiceAliveIfUnmuted(AppState app) async {
+    final activeUser = _app.user;
+    if (activeUser == null || _micMuted || !_isMeSeated(activeUser.id)) return;
+    if (app.native.isAndroidNative) {
+      try {
+        final st = await app.native.audioStatus();
+        if (st['running'] != true || st['micMuted'] == true) {
+          await _activateSeatMicHardware(app, activeUser);
+        } else {
+          await app.native.setMicMuted(false);
+        }
+      } catch (_) {}
+    } else {
+      try {
+        _rt.setMicMuted(false);
+      } catch (_) {}
+    }
+  }
+
   Future<void> _releaseMicCompletely(AppState app) async {
     if (app.native.isAndroidNative) {
       try {
@@ -502,8 +521,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       }
     } catch (_) {}
 
-    // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
-    await _releaseMicCompletely(app);
+    if (!_resumedFromMinimize) {
+      // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
+      await _releaseMicCompletely(app);
+    } else {
+      await _ensureSeatVoiceAliveIfUnmuted(app);
+    }
     if (app.native.isAndroidNative) {
       await _voiceTxSub?.cancel();
       _voiceTxSub = app.native.voiceTxFrames.listen((b64Frame) {
@@ -681,7 +704,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
         });
         final seatedIds = _seats.where((s) => s.userId != null).map((s) => s.userId!).toList();
-        if (!_isMeSeated(activeUid)) {
+        final sameDeviceSeated = app.deviceId.isNotEmpty && _seats.any((s) => s.deviceId == app.deviceId && s.userId != null);
+        if (!_isMeSeated(activeUid) && !sameDeviceSeated) {
           _releaseMicCompletely(app);
         }
         if (!app.native.isAndroidNative || _isScreenSharing) {
@@ -914,7 +938,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         if (!mounted || !app.native.isAndroidNative) return;
         final fromId = frame['fromUserId']?.toString() ?? '';
         final data = frame['data']?.toString() ?? '';
-        if (fromId.isEmpty || fromId == user.id || data.isEmpty) return;
+        final activeUid = _app.user?.id ?? user.id;
+        if (fromId.isEmpty || fromId == activeUid || data.isEmpty) return;
         app.native.pushRelayFrame(fromId, data);
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         _remoteSpeakerActiveUntil[fromId] = nowMs + 700;
@@ -1241,7 +1266,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   void _resetControlsAutoHide() {
     _controlsHideTimer?.cancel();
     if (!_videoModeEnabled) return;
-    _controlsHideTimer = Timer(const Duration(seconds: 3), () {
+    _controlsHideTimer = Timer(const Duration(seconds: 2), () {
       if (!mounted || !_videoModeEnabled) return;
       final isShowingMedia = _youtubeMode || _liveTvMode || (_videoCtrl?.value.isInitialized == true);
       if (isShowingMedia && _showPlayerControls) {
@@ -2112,118 +2137,132 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (_youtubeMode)
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              tooltip: 'YouTube Home',
-                              icon: const Icon(Icons.home_rounded, color: Colors.white, size: 18),
-                              onPressed: () {
-                                _resetControlsAutoHide();
-                                app.native.ytGoHome();
-                              },
-                            ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: 'Audio Language ($_movieAudioLanguage)',
-                            icon: Icon(
-                              Icons.translate_rounded,
-                              color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
-                              size: 18,
-                            ),
-                            onPressed: () {
-                              _resetControlsAutoHide();
-                              _openMovieLanguageSheet(app);
-                            },
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: 'Adjust Screen (Half / Fit / Zoom Fill)',
-                            icon: Icon(
-                              Icons.aspect_ratio_rounded,
-                              color: _screenFitMode == 'fit' ? Colors.white : theme.accent,
-                              size: 18,
-                            ),
-                            onPressed: _cycleScreenFitMode,
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: _isMiniPlayer ? 'Normal Player Size' : 'Mini Player Size',
-                            icon: Icon(_isMiniPlayer ? Icons.picture_in_picture_alt : Icons.branding_watermark, color: Colors.white, size: 18),
-                            onPressed: () {
-                              setState(() => _isMiniPlayer = !_isMiniPlayer);
-                              _resetControlsAutoHide();
-                            },
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: 'Horizontal Landscape Fullscreen',
-                            icon: Icon(Icons.screen_rotation, color: _isLandscape ? theme.accent : Colors.white, size: 18),
-                            onPressed: _rotateScreenToggle,
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
-                            icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
-                            onPressed: _toggleFullscreen,
-                          ),
-                          if (!_youtubeMode)
-                            PopupMenuButton<String>(
-                              initialValue: _selectedQuality,
-                              onSelected: (q) {
-                                setState(() => _selectedQuality = q);
-                                _resetControlsAutoHide();
-                                _rt.emitWithAck('media:action', {
-                                  'roomId': widget.roomSummary.id,
-                                  'action': 'quality',
-                                  'quality': q,
-                                });
-                              },
-                              itemBuilder: (_) => _abrQualities.map((q) => PopupMenuItem(value: q, child: Text('Quality: $q'))).toList(),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(color: theme.primary.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(14)),
-                                child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_youtubeMode)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: 'YouTube Home',
+                                  icon: const Icon(Icons.home_rounded, color: Colors.white, size: 18),
+                                  onPressed: () {
+                                    _resetControlsAutoHide();
+                                    app.native.ytGoHome();
+                                  },
+                                ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Audio Language ($_movieAudioLanguage)',
+                                icon: Icon(
+                                  Icons.translate_rounded,
+                                  color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
+                                  size: 18,
+                                ),
+                                onPressed: () {
+                                  _resetControlsAutoHide();
+                                  _openMovieLanguageSheet(app);
+                                },
                               ),
-                            ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: 'Select / Change Video',
-                            icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
-                            onPressed: () {
-                              _resetControlsAutoHide();
-                              _openShareSheet(app);
-                            },
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Adjust Screen (Half / Fit / Zoom Fill)',
+                                icon: Icon(
+                                  Icons.aspect_ratio_rounded,
+                                  color: _screenFitMode == 'fit' ? Colors.white : theme.accent,
+                                  size: 18,
+                                ),
+                                onPressed: _cycleScreenFitMode,
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: _isMiniPlayer ? 'Normal Player Size' : 'Mini Player Size',
+                                icon: Icon(_isMiniPlayer ? Icons.picture_in_picture_alt : Icons.branding_watermark, color: Colors.white, size: 18),
+                                onPressed: () {
+                                  setState(() => _isMiniPlayer = !_isMiniPlayer);
+                                  _resetControlsAutoHide();
+                                },
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Horizontal Landscape Fullscreen',
+                                icon: Icon(Icons.screen_rotation, color: _isLandscape ? theme.accent : Colors.white, size: 18),
+                                onPressed: _rotateScreenToggle,
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                                icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
+                                onPressed: _toggleFullscreen,
+                              ),
+                              if (!_youtubeMode)
+                                PopupMenuButton<String>(
+                                  initialValue: _selectedQuality,
+                                  onSelected: (q) {
+                                    setState(() => _selectedQuality = q);
+                                    _resetControlsAutoHide();
+                                    _rt.emitWithAck('media:action', {
+                                      'roomId': widget.roomSummary.id,
+                                      'action': 'quality',
+                                      'quality': q,
+                                    });
+                                  },
+                                  itemBuilder: (_) => _abrQualities.map((q) => PopupMenuItem(value: q, child: Text('Quality: $q'))).toList(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(color: theme.primary.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(14)),
+                                    child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
+                                  ),
+                                ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Select / Change Video',
+                                icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
+                                onPressed: () {
+                                  _resetControlsAutoHide();
+                                  _openShareSheet(app);
+                                },
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            tooltip: 'Exit Video Player',
-                            icon: const Icon(Icons.close_rounded, color: Colors.redAccent, size: 20),
-                            onPressed: () async {
-                              await _saveCurrentWatchProgress();
-                              _controlsHideTimer?.cancel();
-                              _progressSaveTimer?.cancel();
-                              if (_isFullscreen) {
-                                await _toggleFullscreen();
-                              }
-                              if (_isScreenSharing) {
-                                await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
-                              }
-                              await _videoCtrl?.pause();
-                              if (mounted) {
-                                setState(() {
-                                  _isScreenSharing = false;
-                                  _youtubeMode = false;
-                                  _liveTvMode = false;
-                                  _audioPlayerMode = false;
-                                  _videoModeEnabled = false;
-                                });
-                              }
-                            },
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () async {
+                          await _saveCurrentWatchProgress();
+                          _controlsHideTimer?.cancel();
+                          _progressSaveTimer?.cancel();
+                          if (_isFullscreen) {
+                            await _toggleFullscreen();
+                          }
+                          if (_isScreenSharing) {
+                            await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
+                          }
+                          await _videoCtrl?.pause();
+                          if (mounted) {
+                            setState(() {
+                              _isScreenSharing = false;
+                              _youtubeMode = false;
+                              _liveTvMode = false;
+                              _audioPlayerMode = false;
+                              _videoModeEnabled = false;
+                            });
+                          }
+                        },
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white38, width: 1),
                           ),
-                        ],
+                          child: const Icon(Icons.close_rounded, color: Colors.white, size: 16),
+                        ),
                       ),
                     ],
                   ),
@@ -3281,73 +3320,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       ),
                     ),
                   ),
-                // 3D Animated Speaking Mic Icon next to DP (moves with voice while unmuted!)
-                if (occupied)
+                // Quiet muted dot only; unmuted talking uses the glowing Animated Speaking Ring around DP
+                if (occupied && seat.isMuted)
                   Positioned(
-                    right: -7,
-                    bottom: -5,
+                    right: -2,
+                    bottom: -2,
                     child: IgnorePointer(
-                      child: seat.isMuted
-                          ? Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                color: Colors.redAccent.withValues(alpha: 0.92),
-                                shape: BoxShape.circle,
-                                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2))],
-                              ),
-                              child: Icon(Icons.mic_off_rounded, size: large ? 13 : 10, color: Colors.white),
-                            )
-                          : AnimatedBuilder(
-                              animation: _micWaveCtrl,
-                              builder: (_, _) {
-                                final voiceEnergy = isSpeakingNow ? (isMe ? math.max(micLvl, 0.55) : 0.65) : 0.25;
-                                final bounce = (_micWaveCtrl.value - 0.5) * (isSpeakingNow ? 4.5 : 1.5);
-                                final scale = 1.0 + (_micWaveCtrl.value * voiceEnergy * 0.32);
-                                final m = Matrix4.identity()
-                                  ..setEntry(3, 2, 0.003)
-                                  ..rotateY((_micWaveCtrl.value - 0.5) * (isSpeakingNow ? 0.45 : 0.14))
-                                  ..rotateX((0.5 - _micWaveCtrl.value) * 0.18);
-                                return Transform.translate(
-                                  offset: Offset(0, bounce),
-                                  child: Transform(
-                                    alignment: Alignment.center,
-                                    transform: m,
-                                    child: Transform.scale(
-                                      scale: scale,
-                                      child: Container(
-                                        padding: EdgeInsets.symmetric(horizontal: large ? 5 : 4, vertical: large ? 4 : 3),
-                                        decoration: BoxDecoration(
-                                          gradient: const RadialGradient(
-                                            center: Alignment(-0.3, -0.35),
-                                            colors: [Color(0xFF69F0AE), Color(0xFF00C853), Color(0xFF00695C)],
-                                          ),
-                                          borderRadius: BorderRadius.circular(12),
-                                          border: Border.all(color: Colors.white.withValues(alpha: 0.72), width: 1.0),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: const Color(0xFF00E676).withValues(alpha: isSpeakingNow ? 0.85 : 0.45),
-                                              blurRadius: isSpeakingNow ? 11 : 5,
-                                              spreadRadius: isSpeakingNow ? 1.5 : 0,
-                                            ),
-                                            const BoxShadow(color: Colors.black87, blurRadius: 5, offset: Offset(0, 3)),
-                                          ],
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.mic_rounded, size: large ? 13 : 10, color: Colors.white),
-                                            if (isSpeakingNow) ...[
-                                              const SizedBox(width: 2),
-                                              _LiveMicBars(level: voiceEnergy, anim: _micWaveCtrl),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withValues(alpha: 0.92),
+                          shape: BoxShape.circle,
+                          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 4, offset: Offset(0, 1))],
+                        ),
+                        child: Icon(Icons.mic_off_rounded, size: large ? 10 : 8, color: Colors.white),
+                      ),
                     ),
                   ),
               ],
@@ -3698,21 +3685,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               noiseCancellation: _noiseCancellation,
                             );
                           });
-                          await _rt.emitWithAck('user:online', {
+                          final sendAvatar = (!updated.avatarUrl.startsWith('data:') || updated.avatarUrl.length <= 16384);
+                          unawaited(_rt.emitWithAck('user:online', {
                             'userId': updated.id,
                             'mastiId': updated.mastiId,
                             'displayName': updated.displayName,
-                            'avatarUrl': updated.avatarUrl,
+                            if (sendAvatar) 'avatarUrl': updated.avatarUrl,
                             'userProfile': {
                               'id': updated.id,
                               'mastiId': updated.mastiId,
                               'displayName': updated.displayName,
-                              'avatarUrl': updated.avatarUrl,
+                              if (sendAvatar) 'avatarUrl': updated.avatarUrl,
                               'activeFrameId': updated.activeFrameId,
                               'activeThemeId': updated.activeThemeId,
                               'deviceId': app.deviceId,
                             },
-                          });
+                          }));
+                          await _ensureSeatVoiceAliveIfUnmuted(app);
                           if (ctx.mounted) setSheetState(() {});
                         },
                         child: Container(
@@ -3734,6 +3723,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       label: const Text('Phone Photo DP', style: TextStyle(fontSize: 11)),
                       onPressed: () async {
                         final path = await app.native.pickLocalImagePath();
+                        await _ensureSeatVoiceAliveIfUnmuted(app);
                         if (path != null && path.isNotEmpty) {
                           final err = await app.updateFullProfile(localAvatarPath: path);
                           if (!mounted) return;
@@ -3757,21 +3747,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                 noiseCancellation: _noiseCancellation,
                               );
                             });
-                            await _rt.emitWithAck('user:online', {
+                            final sendAvatar = (!updated.avatarUrl.startsWith('data:') || updated.avatarUrl.length <= 16384);
+                            unawaited(_rt.emitWithAck('user:online', {
                               'userId': updated.id,
                               'mastiId': updated.mastiId,
                               'displayName': updated.displayName,
-                              'avatarUrl': updated.avatarUrl,
+                              if (sendAvatar) 'avatarUrl': updated.avatarUrl,
                               'userProfile': {
                                 'id': updated.id,
                                 'mastiId': updated.mastiId,
                                 'displayName': updated.displayName,
-                                'avatarUrl': updated.avatarUrl,
+                                if (sendAvatar) 'avatarUrl': updated.avatarUrl,
                                 'activeFrameId': updated.activeFrameId,
                                 'activeThemeId': updated.activeThemeId,
                                 'deviceId': app.deviceId,
                               },
-                            });
+                            }));
+                            await _ensureSeatVoiceAliveIfUnmuted(app);
                             if (ctx.mounted) setSheetState(() {});
                           }
                         }
@@ -3866,21 +3858,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             );
                           });
                           if (ctx.mounted) Navigator.pop(ctx);
-                          await _rt.emitWithAck('user:online', {
+                          final sendAvatar = (!updatedUser.avatarUrl.startsWith('data:') || updatedUser.avatarUrl.length <= 16384);
+                          unawaited(_rt.emitWithAck('user:online', {
                             'userId': updatedUser.id,
                             'mastiId': updatedUser.mastiId,
                             'displayName': updatedUser.displayName,
-                            'avatarUrl': updatedUser.avatarUrl,
+                            if (sendAvatar) 'avatarUrl': updatedUser.avatarUrl,
                             'userProfile': {
                               'id': updatedUser.id,
                               'mastiId': updatedUser.mastiId,
                               'displayName': updatedUser.displayName,
-                              'avatarUrl': updatedUser.avatarUrl,
+                              if (sendAvatar) 'avatarUrl': updatedUser.avatarUrl,
                               'activeFrameId': updatedUser.activeFrameId,
                               'activeThemeId': updatedUser.activeThemeId,
                               'deviceId': app.deviceId,
                             },
-                          });
+                          }));
+                          await _ensureSeatVoiceAliveIfUnmuted(app);
                         },
                         child: const Text('Save Profile'),
                       ),
@@ -7129,19 +7123,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       alignment: Alignment.center,
       clipBehavior: Clip.none,
       children: [
-        // Animated Dual-Ring Speaking Wave Halo (Yalla / SoulChill style)
-        if (isSpeakingNow && !_app.reduceRoomAnimations)
+        // Animated Dual-Ring Speaking Wave Halo (clearly indicates active speaker without moving mic icon)
+        if (isSpeakingNow)
           Transform.scale(
-            scale: 1.08 + (_micWaveCtrl.value * 0.22),
+            scale: 1.1 + (_micWaveCtrl.value * 0.24),
             child: Container(
-              width: avatarRadius * 2 + (large ? 16 : 12),
-              height: avatarRadius * 2 + (large ? 16 : 12),
+              width: avatarRadius * 2 + (large ? 18 : 14),
+              height: avatarRadius * 2 + (large ? 18 : 14),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: waveColor.withValues(alpha: (0.72 - _micWaveCtrl.value * 0.4).clamp(0.15, 0.85)),
-                  width: 2.0,
+                  color: waveColor.withValues(alpha: (0.88 - _micWaveCtrl.value * 0.35).clamp(0.25, 0.95)),
+                  width: large ? 2.6 : 2.2,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: waveColor.withValues(alpha: 0.45),
+                    blurRadius: 8,
+                    spreadRadius: 1,
+                  ),
+                ],
               ),
             ),
           ),

@@ -12,6 +12,7 @@ class AuthService {
     this.followersMap = new Map();
     this.onlineSockets = new Map();
     this.socketToUser = new Map();
+    this.avatarBlobs = new Map();
 
     // Seed demo host & users for Discover rooms
     this.seedUser({
@@ -450,7 +451,9 @@ class AuthService {
       this.users.set(user.id, user);
     } else {
       if (safeName && safeName !== 'MastiPlayer') user.displayName = safeName;
-      if (safeAvatar) user.avatarUrl = safeAvatar;
+      if (safeAvatar && (!safeAvatar.includes('dicebear.com') || !user.avatarUrl || user.avatarUrl.includes('dicebear.com'))) {
+        user.avatarUrl = safeAvatar;
+      }
       if (cleanDeviceId) user.deviceId = cleanDeviceId;
       if (cleanIp) user.lastIp = cleanIp;
       if (profile.deviceModel) user.deviceModel = String(profile.deviceModel).trim().slice(0, 64);
@@ -521,6 +524,43 @@ class AuthService {
       ...user,
       ...this.getFeatureEntitlements(user, nowMs)
     };
+  }
+
+  storeAvatarDataUrl(userId, dataUrl, publicOrigin = '') {
+    const raw = String(dataUrl || '').trim();
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(raw);
+    if (!match) return raw;
+    const mime = match[1].toLowerCase();
+    const b64 = match[2];
+    try {
+      const buffer = Buffer.from(b64, 'base64');
+      if (!buffer || buffer.length === 0) return raw;
+      const version = Date.now();
+      this.avatarBlobs.set(String(userId), { mime, buffer, updatedAt: version });
+      if (publicOrigin) {
+        return `${publicOrigin.replace(/\/$/, '')}/api/users/${encodeURIComponent(String(userId))}/avatar?v=${version}`;
+      }
+      return raw;
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  getAvatarBlob(userId) {
+    const existing = this.avatarBlobs.get(String(userId));
+    if (existing) return existing;
+    const user = this.users.get(String(userId));
+    if (user && typeof user.avatarUrl === 'string' && user.avatarUrl.startsWith('data:image/')) {
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(user.avatarUrl);
+      if (match) {
+        try {
+          const blob = { mime: match[1].toLowerCase(), buffer: Buffer.from(match[2], 'base64'), updatedAt: Date.now() };
+          this.avatarBlobs.set(String(userId), blob);
+          return blob;
+        } catch (_) {}
+      }
+    }
+    return null;
   }
 
   updateUserProfile(userId, { displayName, avatarUrl, dob, gender, newPassword, skinRatio = 0 } = {}) {
