@@ -480,6 +480,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       try {
         const targetRoomId = roomId || currentRoomId;
         const actorId = ownerId || currentUserId;
+        if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+          socket.join(targetRoomId);
+          currentRoomId = targetRoomId;
+        }
         const result = roomManager.assignRole(targetRoomId, actorId, targetUserId, role);
         const room = roomManager.getRoom(targetRoomId);
         const actorUser = authService?.getUserById(actorId);
@@ -563,6 +567,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     socket.on('room:assign_admin', ({ roomId, ownerId, targetUserId, makeAdmin }, ack) => {
       try {
         const targetRoomId = roomId || currentRoomId;
+        if (targetRoomId && !socket.rooms.has(targetRoomId)) {
+          socket.join(targetRoomId);
+          currentRoomId = targetRoomId;
+        }
         const result = roomManager.assignAdmin(targetRoomId, ownerId || currentUserId, targetUserId, makeAdmin);
         io.to(targetRoomId).emit('room:admins_updated', result);
         if (typeof ack === 'function') ack({ ok: true, ...result });

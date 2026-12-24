@@ -754,6 +754,43 @@ class RoomManager {
     return this.assignRole(roomId, ownerId, targetUserId, makeAdmin ? 'admin' : 'none');
   }
 
+  syncPersistedRoles(roomId, ownerId, { superAdmins = [], admins = [] } = {}) {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    if (room.ownerId !== ownerId) throw new Error('Only room owner can restore room roles');
+    let changed = false;
+    if (Array.isArray(superAdmins)) {
+      for (const rawId of superAdmins) {
+        const uid = String(rawId || '').trim();
+        if (!uid || uid === room.ownerId) continue;
+        if (!room.superAdmins.has(uid) && room.superAdmins.size < MAX_SUPER_ADMINS) {
+          room.admins.delete(uid);
+          room.superAdmins.add(uid);
+          changed = true;
+        }
+      }
+    }
+    if (Array.isArray(admins)) {
+      for (const rawId of admins) {
+        const uid = String(rawId || '').trim();
+        if (!uid || uid === room.ownerId || room.superAdmins.has(uid)) continue;
+        if (!room.admins.has(uid) && room.admins.size < MAX_NORMAL_ADMINS) {
+          room.admins.add(uid);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this._bumpSyncVersion(room);
+      this._notifyChange();
+    }
+    return {
+      roomId,
+      superAdmins: Array.from(room.superAdmins),
+      admins: Array.from(room.admins)
+    };
+  }
+
   updateRoomSettings(
     roomId,
     actorId,

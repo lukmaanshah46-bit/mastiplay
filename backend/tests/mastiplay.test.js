@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.34');
+    assert.equal(updJson.latestVersionName, '1.0.35');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.34'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.35'));
 
-    // Cross-ABI build (e.g. arm32 6036 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6036&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6037 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6037&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -795,6 +795,27 @@ test('Room chat preserves clientMsgId to stop duplicates and Admin theme changes
     const exported = services.roomManager.exportState();
     const matchExport = exported.find((r) => r.id === room.id);
     assert.equal(matchExport.admins.includes(admin.id), true);
+
+    // Owner can also assign & restore persisted Admin/SuperAdmin roles via REST
+    const restAssign = await fetch(`${baseUrl}/api/rooms/${room.id}/assign-role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerId: host.id, targetUserId: admin.id, role: 'super_admin' })
+    }).then((r) => r.json());
+    assert.equal(restAssign.ok, true);
+    assert.equal(restAssign.superAdmins.includes(admin.id), true);
+
+    // Simulate server memory wipe then restore via /sync-roles
+    const liveRoomObj = services.roomManager.getRoom(room.id);
+    liveRoomObj.superAdmins.clear();
+    liveRoomObj.admins.clear();
+    const syncRoles = await fetch(`${baseUrl}/api/rooms/${room.id}/sync-roles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerId: host.id, superAdmins: [admin.id], admins: [] })
+    }).then((r) => r.json());
+    assert.equal(syncRoles.ok, true);
+    assert.equal(syncRoles.superAdmins.includes(admin.id), true);
   } finally {
     sHost.disconnect();
     sAdmin.disconnect();

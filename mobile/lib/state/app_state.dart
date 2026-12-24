@@ -44,6 +44,8 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> coinLedger = [];
   Map<String, dynamic>? ownerDirectory;
   RealtimeService? activeRealtime;
+  StreamSubscription<String>? activeVoiceTxSub;
+  Timer? _presenceRefreshDebounce;
   RoomSummary? activeMinimizedRoom;
   VideoPlayerController? minimizedVideoCtrl;
   bool minimizedVideoMode = false;
@@ -1399,6 +1401,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void _schedulePresenceRefresh() {
+    if (_presenceRefreshDebounce?.isActive == true) return;
+    _presenceRefreshDebounce = Timer(const Duration(seconds: 5), () {
+      refreshLiveUsers();
+      refreshRooms();
+    });
+  }
+
   void dismissRoomInvite() {
     latestRoomInvite = null;
     notifyListeners();
@@ -1441,12 +1451,10 @@ class AppState extends ChangeNotifier {
       refreshRooms();
     });
     _presenceSocket!.on('users:presence', (_) {
-      refreshLiveUsers();
-      refreshRooms();
+      _schedulePresenceRefresh();
     });
     _presenceSocket!.on('rooms:updated', (_) {
-      refreshRooms();
-      refreshLiveUsers();
+      _schedulePresenceRefresh();
     });
     _presenceSocket!.on('dm:received', (_) {
       inboxUpdateTick++;
@@ -2071,6 +2079,10 @@ class AppState extends ChangeNotifier {
     if (activeRealtime != null && activeMinimizedRoom?.id == room.id) {
       return activeRealtime!;
     }
+    try {
+      activeVoiceTxSub?.cancel();
+    } catch (_) {}
+    activeVoiceTxSub = null;
     activeRealtime?.disposeVoice();
     activeRealtime?.disconnect();
     activeRealtime = RealtimeService();
@@ -2117,7 +2129,23 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> exitActiveRoom() async {
+    final closingRoomId = activeMinimizedRoom?.id;
     activeMinimizedRoom = null;
+    try {
+      await activeVoiceTxSub?.cancel();
+    } catch (_) {}
+    activeVoiceTxSub = null;
+    try {
+      await native.stopRelayAll();
+    } catch (_) {}
+    if (closingRoomId != null && activeRealtime != null) {
+      try {
+        await activeRealtime!.emitWithAck('room:leave', {
+          'roomId': closingRoomId,
+          'userId': user?.id,
+        }).timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
     try {
       await minimizedVideoCtrl?.dispose();
     } catch (_) {}

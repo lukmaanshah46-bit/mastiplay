@@ -712,6 +712,55 @@ function createApiRouter({
     }
   });
 
+  router.post('/rooms/:roomId/assign-role', (req, res) => {
+    try {
+      const { ownerId, targetUserId, role = 'admin' } = req.body || {};
+      const result = roomManager.assignRole(req.params.roomId, ownerId, targetUserId, role);
+      const room = roomManager.getRoom(req.params.roomId);
+      const actorUser = authService.getUserById(ownerId);
+      const targetUser = authService.getUserById(targetUserId);
+      const actorName = actorUser?.displayName || 'Owner';
+      const targetName = targetUser?.displayName || targetUserId;
+      const targetMid = targetUser?.mastiId ? ` (${targetUser.mastiId})` : '';
+      const roleLabel =
+        role === 'super_admin'
+          ? `⭐ ${actorName} made ${targetName}${targetMid} Super Admin! They can now sit on the Super Admin seat.`
+          : role === 'admin'
+            ? `🛡️ ${actorName} made ${targetName}${targetMid} Room Admin.`
+            : `ℹ️ ${actorName} removed Admin role from ${targetName}${targetMid}.`;
+      const noticeMsg = roomManager.addChatMessage(req.params.roomId, ownerId, roleLabel, 'system');
+      if (io && room) {
+        io.to(room.id).emit('room:roles_updated', {
+          ...result,
+          targetUserId,
+          targetName,
+          role,
+          noticeText: roleLabel
+        });
+        io.to(room.id).emit('room:chat_message', noticeMsg);
+        io.to(room.id).emit('room:seats_updated', { seats: room.seats });
+      }
+      res.json({ ok: true, ...result, noticeText: roleLabel });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  router.post('/rooms/:roomId/sync-roles', (req, res) => {
+    try {
+      const { ownerId, superAdmins = [], admins = [] } = req.body || {};
+      const result = roomManager.syncPersistedRoles(req.params.roomId, ownerId, { superAdmins, admins });
+      const room = roomManager.getRoom(req.params.roomId);
+      if (io && room) {
+        io.to(room.id).emit('room:roles_updated', result);
+        io.to(room.id).emit('room:seats_updated', { seats: room.seats });
+      }
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   router.post('/abr/recommend', (req, res) => {
     const profile = syncEngine.recommendQuality({
       bandwidthKbps: Number(req.body.bandwidthKbps || 1500),
@@ -989,7 +1038,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9036 : isArm32 ? 6036 : 7036;
+    let latestVersionCode = isX86 ? 9037 : isArm32 ? 6037 : 7037;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1013,7 +1062,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7036;
+        latestVersionCode = 7037;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1023,12 +1072,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Uninterrupted Voice on DP / Name / Profile Changes (Zero Socket Stalls & Hardware Recovery)',
-      'Ultra-Smooth Low-Network Voice (Adaptive Jitter Buffer & Multi-Frame Soft PLC)',
-      'Clean Speaking Ring Indicator (Removed Moving Mic Icon During Speech)',
-      'Auto-Hide 2s Cross (X) Close Button on Video Player & Full Android 6-17 Sync'
+      'Minimized Room Audio & 2-Way Voice Stay Live While Browsing Other Tabs',
+      'Clean Exit from Minimized Room Bar Properly Releases Mic & Server Seat',
+      'Uninterrupted Voice on DP / Name Changes + Ultra-Smooth Low-Network Voice',
+      'Clean Speaking Ring Indicator & Auto-Hide 2s Cross (X) on Video Player'
     ];
-    const latestVersionName = '1.0.34';
+    const latestVersionName = '1.0.35';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
@@ -1088,7 +1137,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.34.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.35.apk`);
   };
 
   router.get('/app-update/apk', serveApkDownload);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -479,7 +480,110 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       if (roomMap['media'] is Map && !_resumedFromMinimize) {
         await _applySyncedMedia(Map<String, dynamic>.from(roomMap['media'] as Map));
       }
+      if (_isOwner(app)) {
+        await _syncOrPersistOwnerRoles(app);
+      }
     }
+  }
+
+  Future<void> _persistOwnerRoles(AppState app) async {
+    if (!_isOwner(app)) return;
+    try {
+      await app.native.savePref(
+        'room_roles_${widget.roomSummary.id}',
+        jsonEncode({
+          'superAdmins': _superAdmins.toList(),
+          'admins': _normalAdmins.toList(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _syncOrPersistOwnerRoles(AppState app) async {
+    if (!_isOwner(app)) return;
+    final key = 'room_roles_${widget.roomSummary.id}';
+    if (_superAdmins.isNotEmpty || _normalAdmins.isNotEmpty) {
+      await _persistOwnerRoles(app);
+      return;
+    }
+    try {
+      final raw = await app.native.loadPref(key);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final savedSupers = (decoded['superAdmins'] as List? ?? const []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      final savedAdmins = (decoded['admins'] as List? ?? const []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      if (savedSupers.isEmpty && savedAdmins.isEmpty) return;
+      final res = await app.api.postJson(
+        '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/sync-roles',
+        {
+          'ownerId': app.user!.id,
+          'superAdmins': savedSupers,
+          'admins': savedAdmins,
+        },
+      );
+      if (res['ok'] == true && mounted) {
+        setState(() {
+          if (res['superAdmins'] is List) {
+            _superAdmins
+              ..clear()
+              ..addAll((res['superAdmins'] as List).map((e) => e.toString()));
+          }
+          if (res['admins'] is List) {
+            _normalAdmins
+              ..clear()
+              ..addAll((res['admins'] as List).map((e) => e.toString()));
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _assignRoomRole(AppState app, String targetId, String role) async {
+    if (app.user == null || targetId.isEmpty) return false;
+    Map<String, dynamic>? ack = await _rt.emitWithAck('room:assign_role', {
+      'roomId': widget.roomSummary.id,
+      'ownerId': app.user!.id,
+      'targetUserId': targetId,
+      'role': role,
+    });
+    if (ack == null) {
+      try {
+        ack = await app.api.postJson(
+          '/rooms/${Uri.encodeComponent(widget.roomSummary.id)}/assign-role',
+          {
+            'ownerId': app.user!.id,
+            'targetUserId': targetId,
+            'role': role,
+          },
+        );
+      } catch (e) {
+        ack = {'ok': false, 'error': e.toString().replaceFirst('Exception: ', '')};
+      }
+    }
+    if (ack['ok'] == true) {
+      if (mounted) {
+        setState(() {
+          if (ack!['superAdmins'] is List) {
+            _superAdmins
+              ..clear()
+              ..addAll((ack['superAdmins'] as List).map((e) => e.toString()));
+          }
+          if (ack['admins'] is List) {
+            _normalAdmins
+              ..clear()
+              ..addAll((ack['admins'] as List).map((e) => e.toString()));
+          }
+        });
+      }
+      await _persistOwnerRoles(app);
+      return true;
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ack['error']?.toString() ?? 'Could not update role — try again')),
+      );
+    }
+    return false;
   }
 
   Future<void> _initRoom() async {
@@ -529,12 +633,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     if (app.native.isAndroidNative) {
       await _voiceTxSub?.cancel();
+      await _app.activeVoiceTxSub?.cancel();
       _voiceTxSub = app.native.voiceTxFrames.listen((b64Frame) {
         final activeUid = _app.user?.id ?? user.id;
         if (!_micMuted && activeUid.isNotEmpty) {
           _rt.emitVoiceRelayFrame(widget.roomSummary.id, activeUid, b64Frame);
         }
       });
+      _app.activeVoiceTxSub = _voiceTxSub;
+      if (_resumedFromMinimize) {
+        try {
+          final st = await app.native.audioStatus();
+          if (st['running'] == true && st['micMuted'] != true && mounted) {
+            setState(() => _micMuted = false);
+          }
+        } catch (_) {}
+      }
       unawaited(app.native.startRelayPlayback(speakerOn: _speakerOn));
     }
 
@@ -549,8 +663,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       entryVideoPath: _customEntryVideoPath,
     );
 
-    // Lightweight 8-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
-    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 8), (_) async {
+    // Lightweight 12-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
+    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
       if (!mounted) return;
       try {
         final snap = await app.api.getJson(
@@ -859,6 +973,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
           if (_isModerator(app)) _previewUnlocked = true;
         });
+        unawaited(_persistOwnerRoles(app));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -935,12 +1050,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         });
       },
       onVoiceRelayFrame: (frame) {
-        if (!mounted || !app.native.isAndroidNative) return;
+        final keepAliveMinimized = _app.activeMinimizedRoom?.id == widget.roomSummary.id && _app.activeRealtime == _rt;
+        if ((!mounted && !keepAliveMinimized) || !app.native.isAndroidNative) return;
         final fromId = frame['fromUserId']?.toString() ?? '';
         final data = frame['data']?.toString() ?? '';
         final activeUid = _app.user?.id ?? user.id;
         if (fromId.isEmpty || fromId == activeUid || data.isEmpty) return;
         app.native.pushRelayFrame(fromId, data);
+        if (!mounted) return;
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         _remoteSpeakerActiveUntil[fromId] = nowMs + 700;
         final now = DateTime.now();
@@ -4051,38 +4168,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         avatar: const Icon(Icons.security_rounded, size: 16, color: Colors.cyanAccent),
                         label: Text(_normalAdmins.contains(targetId) ? 'Remove Admin' : 'Make Admin (${_normalAdmins.length}/30)'),
                         onPressed: () async {
-                          Navigator.pop(ctx);
                           final make = !_normalAdmins.contains(targetId);
-                          await _rt.emitWithAck('room:assign_role', {
-                            'roomId': widget.roomSummary.id,
-                            'ownerId': app.user!.id,
-                            'targetUserId': targetId,
-                            'role': make ? 'admin' : 'none',
-                          });
-                          if (make && _normalAdmins.length < 30) {
-                            setState(() => _normalAdmins.add(targetId));
-                          } else {
-                            setState(() => _normalAdmins.remove(targetId));
-                          }
+                          Navigator.pop(ctx);
+                          await _assignRoomRole(app, targetId, make ? 'admin' : 'none');
                         },
                       ),
                       ActionChip(
                         avatar: const Icon(Icons.star_rounded, size: 16, color: Colors.amberAccent),
                         label: Text(_superAdmins.contains(targetId) ? 'Remove Super Admin' : 'Make Super Admin (${_superAdmins.length}/4)'),
                         onPressed: () async {
-                          Navigator.pop(ctx);
                           final make = !_superAdmins.contains(targetId);
-                          await _rt.emitWithAck('room:assign_role', {
-                            'roomId': widget.roomSummary.id,
-                            'ownerId': app.user!.id,
-                            'targetUserId': targetId,
-                            'role': make ? 'super_admin' : 'none',
-                          });
-                          if (make && _superAdmins.length < 4) {
-                            setState(() => _superAdmins.add(targetId));
-                          } else {
-                            setState(() => _superAdmins.remove(targetId));
-                          }
+                          Navigator.pop(ctx);
+                          await _assignRoomRole(app, targetId, make ? 'super_admin' : 'none');
                         },
                       ),
                     ],
@@ -5869,42 +5966,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                             label: Text(isSAdmin ? 'Remove S.Admin' : 'Super Admin', style: const TextStyle(fontSize: 10)),
                                             onPressed: () async {
                                               final nextRole = isSAdmin ? 'none' : 'super_admin';
-                                              await _rt.emitWithAck('room:assign_role', {
-                                                'roomId': widget.roomSummary.id,
-                                                'ownerId': app.user!.id,
-                                                'targetUserId': vid,
-                                                'role': nextRole,
-                                              });
-                                              setState(() {
-                                                if (isSAdmin) {
-                                                  _superAdmins.remove(vid);
-                                                } else {
-                                                  _normalAdmins.remove(vid);
-                                                  _superAdmins.add(vid);
-                                                }
-                                              });
-                                              setSheetState(() {});
+                                              await _assignRoomRole(app, vid, nextRole);
+                                              if (ctx.mounted) setSheetState(() {});
                                             },
                                           ),
                                           ActionChip(
                                             label: Text(isAdm ? 'Remove Admin' : 'Admin', style: const TextStyle(fontSize: 10)),
                                             onPressed: () async {
                                               final nextRole = isAdm ? 'none' : 'admin';
-                                              await _rt.emitWithAck('room:assign_role', {
-                                                'roomId': widget.roomSummary.id,
-                                                'ownerId': app.user!.id,
-                                                'targetUserId': vid,
-                                                'role': nextRole,
-                                              });
-                                              setState(() {
-                                                if (isAdm) {
-                                                  _normalAdmins.remove(vid);
-                                                } else {
-                                                  _superAdmins.remove(vid);
-                                                  _normalAdmins.add(vid);
-                                                }
-                                              });
-                                              setSheetState(() {});
+                                              await _assignRoomRole(app, vid, nextRole);
+                                              if (ctx.mounted) setSheetState(() {});
                                             },
                                           ),
                                         ],
