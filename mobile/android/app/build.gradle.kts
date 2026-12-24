@@ -24,8 +24,8 @@ android {
 
     defaultConfig {
         applicationId = "com.mastiplay.mastiplay_app"
-        // Google Play Store (targetSdk 36 / Android 16) + broad Android compatibility (API 24+)
-        minSdk = flutter.minSdkVersion
+        // Google Play Store (targetSdk 36 / Android 16-17) + Android 6.0 Marshmallow (API 23+) compatibility
+        minSdk = 23
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName

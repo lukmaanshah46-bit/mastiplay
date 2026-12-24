@@ -54,6 +54,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Timer? _previewTimer;
   Timer? _micLevelTimer;
   StreamSubscription<String>? _voiceTxSub;
+  final Map<String, int> _remoteSpeakerActiveUntil = {};
+  DateTime _lastRemoteSpeakerUiTick = DateTime.fromMillisecondsSinceEpoch(0);
 
   late String _roomTitle;
   String _roomDpUrl = '';
@@ -856,6 +858,13 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final data = frame['data']?.toString() ?? '';
         if (fromId.isEmpty || fromId == user.id || data.isEmpty) return;
         app.native.pushRelayFrame(fromId, data);
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        _remoteSpeakerActiveUntil[fromId] = nowMs + 700;
+        final now = DateTime.now();
+        if (now.difference(_lastRemoteSpeakerUiTick).inMilliseconds >= 260) {
+          _lastRemoteSpeakerUiTick = now;
+          if (mounted) setState(() {});
+        }
       },
       onReconnect: () {
         if (mounted) _syncRoomPresenceAndJoin(app, user);
@@ -870,13 +879,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         final uid = data['userId']?.toString() ?? '';
         final em = data['emoji']?.toString() ?? '🔥';
         final eId = data['emojiId']?.toString() ?? '';
+        final lbl = data['label']?.toString() ?? '';
         final senderName = data['displayName']?.toString() ?? 'Guest';
         final sIdx = (data['seatIndex'] as num?)?.toInt() ?? -1;
         int resolved = sIdx >= 0 ? sIdx : _seats.indexWhere((s) => s.userId == uid);
         if (resolved >= 0) {
           _flashSeatEmoji(resolved, em);
+        } else if (uid != user.id) {
+          // Audience user reaction -> broadcast clearly via floating hearts + stage ticker
+          _spawnFloatingHearts(count: 3);
         }
-        if (eId.isNotEmpty) {
+        setState(() {
+          _tickerText = lbl.isNotEmpty
+              ? '$senderName: $lbl'
+              : '$senderName reacted $em';
+        });
+        if (eId.isNotEmpty && uid != user.id) {
           _playLiveEmojiEffect(eId, senderName: senderName);
         }
       },
@@ -3056,7 +3074,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     return ValueListenableBuilder<double>(
       valueListenable: _micLevelNotifier,
       builder: (_, micLvl, _) {
-        final isSpeakingNow = occupied && !seat.isMuted && (isMe ? micLvl > 0.08 : seat.isSpeaking);
+        final remoteSpeaking = seat.userId != null &&
+            (_remoteSpeakerActiveUntil[seat.userId] ?? 0) > DateTime.now().millisecondsSinceEpoch;
+        final isSpeakingNow = occupied && !seat.isMuted && (isMe ? micLvl > 0.025 : (seat.isSpeaking || remoteSpeaking));
         return Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,

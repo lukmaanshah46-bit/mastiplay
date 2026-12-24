@@ -926,7 +926,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9031 : isArm32 ? 6031 : 7031;
+    let latestVersionCode = isX86 ? 9032 : isArm32 ? 6032 : 7032;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -950,7 +950,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7031;
+        latestVersionCode = 7032;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -960,16 +960,16 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Built-in Cloud Voice Relay (16kHz ADPCM + VAD) for Instant 2-Way Talk on Vivo V50 (Android 15) & Realme Without TURN/NAT Drops',
-      'Audience & Muted Seat Users Now Hear Stage Speakers Instantly; Hardware AEC + Noise Suppression Enabled',
-      'Google Play Store Compliance Ready: Target SDK 36, Play/Direct Channels, Privacy Policy & Account Deletion',
-      'Four-Dot Masti Store & Bugatti Neon Drift + Golden Wings Glowing DP Entry Animation'
+      'Expanded Android 6.0 (API 23) to Android 17 Compatibility + Multi-Speaker Cloud Voice Relay',
+      'Live In-Room Activity Sync: Real-Time Remote Speaking Waves, Audience Emojis & Stage Ticker Updates',
+      'Unique Hardware ANDROID_ID Binding Prevents Cross-Device Account Mixing',
+      'Play Store Compliance Ready: Target SDK 36, Play/Direct Channels, Privacy Policy & Account Deletion'
     ];
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.29',
+      latestVersionName: '1.0.30',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -979,7 +979,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.29`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.30`
     });
   });
 
@@ -1017,7 +1017,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.29.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.30.apk`);
   });
 
   router.get('/apks', (req, res) => {
