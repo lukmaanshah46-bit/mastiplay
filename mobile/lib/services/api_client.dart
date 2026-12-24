@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class ApiClient {
-  static const String permanentCloudServerUrl = 'https://mastiplay-backend.onrender.com/api';
+  static const String permanentCloudServerUrl = 'https://mastiplay-backend-production-dbc12986.up.railway.app/api';
   static const String defaultPublicServerUrl = permanentCloudServerUrl;
   static const List<String> fallbackUrls = [
     permanentCloudServerUrl,

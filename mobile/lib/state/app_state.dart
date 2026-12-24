@@ -828,7 +828,7 @@ class AppState extends ChangeNotifier {
         api.baseUrl = url;
         final upd = await api.getJson(
           '/app-update?currentVersionCode=$vCode&abi=$abi&t=$ts',
-          timeout: Duration(seconds: url.contains('onrender.com') ? 26 : 5),
+          timeout: Duration(seconds: (url.contains('railway.app') || url.contains('onrender.com')) ? 18 : 5),
         );
         availableUpdate = {
           ...upd,
@@ -872,7 +872,7 @@ class AppState extends ChangeNotifier {
           api.baseUrl = candidate;
           cfg = await api.getJson(
             '/config',
-            timeout: Duration(seconds: candidate.contains('onrender.com') ? 26 : 4),
+            timeout: Duration(seconds: (candidate.contains('railway.app') || candidate.contains('onrender.com')) ? 18 : 4),
           );
           break;
         } catch (_) {}

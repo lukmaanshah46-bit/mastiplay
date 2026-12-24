@@ -958,7 +958,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9033 : isArm32 ? 6033 : 7033;
+    let latestVersionCode = isX86 ? 9034 : isArm32 ? 6034 : 7034;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -982,7 +982,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7033;
+        latestVersionCode = 7034;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -997,7 +997,7 @@ function createApiRouter({
       'Live In-Room Voice Packet Diagnostics (TX/RX Telemetry) & Real-Time Seat Sync',
       'Max 4 Accounts Per Device/IP Policy (1 Gmail, 1 Facebook, 2 Mobile OTP)'
     ];
-    const latestVersionName = '1.0.31';
+    const latestVersionName = '1.0.32';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
