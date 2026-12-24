@@ -475,9 +475,9 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.23');
+    assert.equal(updJson.latestVersionName, '1.0.25');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.23'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.25'));
   } finally {
     await new Promise((res) => app1.server.close(res));
   }
@@ -882,6 +882,22 @@ test('Delta lite room snapshot, REST seat fallback & socket same-room reconnect 
     const liteBody = await liteRes.json();
     assert.equal(liteBody.room.unchanged, true);
     assert.equal(liteBody.room.syncVersion, v);
+
+    // MastiStore catalog purchase & admin dynamic item creation
+    const adminAddRes = await fetch(`${baseUrl}/api/admin/store/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-owner-pin': 'MASTI-OWNER-786' },
+      body: JSON.stringify({ category: 'entry', id: 'entry_custom_ferrari', name: 'Ferrari Blaze', priceCoins: 200 })
+    });
+    assert.equal(adminAddRes.status, 201);
+    const buyRes = await fetch(`${baseUrl}/api/store/purchase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u.id, category: 'entry', itemId: 'entry_custom_ferrari' })
+    });
+    const buyJson = await buyRes.json();
+    assert.equal(buyJson.ok, true);
+    assert.equal(buyJson.user.activeEntryId, 'entry_custom_ferrari');
   } finally {
     s1.disconnect();
     await new Promise((res) => server.close(res));

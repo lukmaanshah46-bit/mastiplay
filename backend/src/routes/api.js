@@ -221,7 +221,7 @@ function createApiRouter({
     const rooms = roomManager.listRooms();
     res.json({
       ok: true,
-      serverVersion: '1.0.23',
+      serverVersion: '1.0.25',
       branding: cfg.branding,
       launchInfo: cfg.launchInfo,
       themes: cfg.themes,
@@ -353,6 +353,77 @@ function createApiRouter({
       res.json({ ok: true, user: authService.withEntitlements(updated) });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/admin/store/items', requireAdminPin, (req, res) => {
+    try {
+      const { category = 'entry', ...rest } = req.body || {};
+      const item = brandingStore.addOrUpdateStoreItem(category, rest);
+      if (io) io.emit('branding:updated', brandingStore.branding);
+      res.status(201).json({ ok: true, category, item, config: brandingStore.getConfig() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/store/purchase', (req, res) => {
+    try {
+      const { userId, category, itemId } = req.body || {};
+      const user = authService.getUserById(userId);
+      if (!user) return res.status(404).json({ ok: false, error: 'User not found' });
+      const cfg = brandingStore.getConfig();
+      const pool =
+        category === 'entry'
+          ? cfg.entryEffects
+          : category === 'frame'
+            ? cfg.dpFrames
+            : category === 'bubble'
+              ? cfg.chatBubbles
+              : category === 'mic_ring'
+                ? cfg.micRings
+                : cfg.themes;
+      const item = (pool || []).find((x) => x.id === itemId);
+      if (!item) return res.status(404).json({ ok: false, error: 'Store item not found' });
+
+      if (!Array.isArray(user.unlockedStoreItems)) user.unlockedStoreItems = [];
+      const storeKey = `${category}:${itemId}`;
+      const price = Math.max(0, Number(item.priceCoins || 0));
+      const ent = authService.getFeatureEntitlements(user);
+      const alreadyOwned =
+        price === 0 ||
+        ent.isNewUserTrialActive ||
+        user.unlockedStoreItems.includes(storeKey) ||
+        (category === 'frame' && (user.frameLevels?.[itemId] || 0) > 0);
+      if (!alreadyOwned) {
+        if ((user.coins || 0) < price) {
+          return res.status(400).json({ ok: false, error: `Need ${price} coins to unlock ${item.name}` });
+        }
+        user.coins -= price;
+        user.unlockedStoreItems.push(storeKey);
+      }
+
+      if (category === 'entry') user.activeEntryId = itemId;
+      else if (category === 'frame') {
+        user.activeFrameId = itemId;
+        if (!user.frameLevels) user.frameLevels = {};
+        if (!user.frameLevels[itemId]) user.frameLevels[itemId] = 1;
+      } else if (category === 'bubble') user.activeBubbleId = itemId;
+      else if (category === 'mic_ring') user.activeMicRingId = itemId;
+      else if (category === 'theme') user.activeThemeId = itemId;
+
+      authService._notifyChange();
+      const touched = roomManager.syncUserProfileAcrossRooms(user);
+      if (io) {
+        const fullUser = authService.withEntitlements(user);
+        io.to(`user:${user.id}`).emit('user:updated', fullUser);
+        for (const rm of touched) {
+          io.to(rm.id).emit('room:seats_updated', { seats: rm.seats });
+        }
+      }
+      res.json({ ok: true, equipped: itemId, category, user: authService.withEntitlements(user) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
     }
   });
 
@@ -855,7 +926,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9025 : isArm32 ? 6025 : 7025;
+    let latestVersionCode = isX86 ? 9027 : isArm32 ? 6027 : 7027;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk'),
       path.resolve(__dirname, '../../updates/MastiPlay-arm32.apk')
@@ -876,7 +947,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7025;
+        latestVersionCode = 7027;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -895,7 +966,7 @@ function createApiRouter({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.23',
+      latestVersionName: '1.0.25',
       latestVersionCode,
       latestOnly: true,
       updateAvailable: latestVersionCode > currentCode,
@@ -905,7 +976,7 @@ function createApiRouter({
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.23`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.25`
     });
   });
 
@@ -939,7 +1010,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.23.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.25.apk`);
   });
 
   router.get('/apks', (req, res) => {

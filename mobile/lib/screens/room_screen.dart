@@ -61,6 +61,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   String _syncedRoomThemeId = '';
   bool _superAdminSeatEnabled = true;
   bool _videoModeEnabled = false;
+  VideoPlayerController? _entryVideoCtrl;
+  String _customEntryVideoPath = '';
   bool _youtubeMode = false;
   String _youtubeWebUrl = 'https://m.youtube.com';
   bool _liveTvMode = false;
@@ -247,7 +249,26 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Future<void> _activateSeatMicHardware(AppState app, MastiUser user) async {
     try {
-      await [Permission.microphone, Permission.bluetoothConnect].request();
+      var micStatus = await Permission.microphone.status;
+      if (!micStatus.isGranted) {
+        micStatus = await Permission.microphone.request();
+      }
+      if (!micStatus.isGranted && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 6),
+            content: const Text('Microphone permission required for live voice chat!'),
+            action: SnackBarAction(
+              label: 'Allow in Settings',
+              onPressed: () => openAppSettings(),
+            ),
+          ),
+        );
+        return;
+      }
+      try {
+        await Permission.bluetoothConnect.request();
+      } catch (_) {}
     } catch (_) {}
     try {
       await app.native.configureAudioSession(speakerOn: _speakerOn);
@@ -375,6 +396,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
     // Load cached Room DP, Data Saver preference & global gaming wins without pulling bulky base64 every poll
     try {
+      final ce = await app.native.loadPref('custom_entry_video_path');
+      if (ce != null && ce.isNotEmpty && File(ce).existsSync()) {
+        _customEntryVideoPath = ce;
+      }
       final ds = await app.native.loadPref('data_saver_enabled');
       if (ds == '0' && mounted) {
         setState(() {
@@ -405,12 +430,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     // Keep hardware mic COMPLETELY RELEASED while in audience so background phone calls work!
     await _releaseMicCompletely(app);
 
-    // Trigger Royal 3D Gender-Matched Entry Animation just above chat area
+    // Trigger Cinematic Animated VIP Entry + Upper-Right Glowing Winged DP
     _enqueueEntryBanner(
       user.displayName,
       entryId: app.activeEntryId,
       level: user.rechargeLevel,
       gender: user.gender,
+      avatarUrl: user.avatarUrl,
+      localAvatarPath: user.localAvatarPath,
+      entryVideoPath: _customEntryVideoPath,
     );
 
     // Lightweight 8-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
@@ -635,6 +663,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           entryId: eId,
           level: lvl,
           gender: viewer['gender']?.toString() ?? 'Male',
+          avatarUrl: viewer['avatarUrl']?.toString() ?? '',
         );
       },
       onViewerLeft: (left) {
@@ -855,25 +884,60 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     });
   }
 
-  void _enqueueEntryBanner(String name, {String entryId = 'entry_royal_car', int level = 1, String gender = 'Male'}) {
+  void _enqueueEntryBanner(
+    String name, {
+    String entryId = 'entry_bugatti_drift',
+    int level = 1,
+    String gender = 'Male',
+    String avatarUrl = '',
+    String? localAvatarPath,
+    String entryVideoPath = '',
+  }) {
     if (_app.reduceRoomAnimations) return;
-    _entryQueue.add({'name': name, 'entryId': entryId, 'level': level, 'gender': gender});
+    _entryQueue.add({
+      'name': name,
+      'entryId': entryId,
+      'level': level,
+      'gender': gender,
+      'avatarUrl': avatarUrl,
+      'localAvatarPath': localAvatarPath ?? '',
+      'entryVideoPath': entryVideoPath,
+    });
     if (_activeEntryItem == null) {
       _playNextEntryFromQueue();
     }
   }
 
-  void _playNextEntryFromQueue() {
+  Future<void> _playNextEntryFromQueue() async {
     if (!mounted || _entryQueue.isEmpty) {
+      await _entryVideoCtrl?.dispose();
+      _entryVideoCtrl = null;
       if (mounted) setState(() => _activeEntryItem = null);
       return;
     }
     final next = _entryQueue.removeAt(0);
+    await _entryVideoCtrl?.dispose();
+    _entryVideoCtrl = null;
+    final vidPath = next['entryVideoPath']?.toString() ?? '';
+    if (vidPath.isNotEmpty && (vidPath.startsWith('content://') || File(vidPath).existsSync())) {
+      try {
+        final c = vidPath.startsWith('content://')
+            ? VideoPlayerController.contentUri(Uri.parse(vidPath), videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true))
+            : VideoPlayerController.file(File(vidPath), videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+        await c.initialize();
+        await c.setVolume(0.0);
+        await c.play();
+        _entryVideoCtrl = c;
+      } catch (_) {}
+    }
+    if (!mounted) return;
     setState(() => _activeEntryItem = next);
     _entryCarCtrl.forward(from: 0);
-    Future.delayed(const Duration(milliseconds: 3500), () {
+    Future.delayed(const Duration(milliseconds: 3800), () async {
       if (!mounted) return;
-      setState(() => _activeEntryItem = null);
+      await _entryVideoCtrl?.dispose();
+      _entryVideoCtrl = null;
+      if (mounted) setState(() => _activeEntryItem = null);
       if (_entryQueue.isNotEmpty) {
         Future.delayed(const Duration(milliseconds: 220), _playNextEntryFromQueue);
       }
@@ -1398,6 +1462,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _giftAnimCtrl.dispose();
     _audioDiscCtrl.dispose();
     _edgeSpectrumCtrl.dispose();
+    _entryVideoCtrl?.dispose();
     _chatCtrl.dispose();
     _chatFocus.dispose();
     _chatScrollCtrl.dispose();
@@ -3802,8 +3867,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           final rawText = msg['text']?.toString() ?? '';
                           final isSystem = msg['type'] == 'system' || msg['type'] == 'gift';
                           final text = rawText.replaceFirst(RegExp(r'^\[EMOJI3D:[a-z0-9_]+\]\s*'), '');
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
+                          final bubbleCfg = _app.chatBubbles.firstWhere(
+                            (b) => b['id']?.toString() == _app.activeBubbleId,
+                            orElse: () => const {'id': 'bubble_clean_transparent'},
+                          );
+                          final hasVipBubble = !isSystem && bubbleCfg['id'] != 'bubble_clean_transparent';
+                          final bColorHex = bubbleCfg['colorHex']?.toString() ?? '#FFD54F';
+                          final bColor = Color(int.tryParse('FF${bColorHex.replaceAll('#', '')}', radix: 16) ?? 0xFFFFD54F);
+                          return Container(
+                            margin: const EdgeInsets.symmetric(vertical: 2),
+                            padding: hasVipBubble ? const EdgeInsets.symmetric(horizontal: 8, vertical: 3) : EdgeInsets.zero,
+                            decoration: hasVipBubble
+                                ? BoxDecoration(
+                                    color: bColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: bColor.withValues(alpha: 0.38), width: 0.8),
+                                  )
+                                : null,
                             child: RichText(
                               text: TextSpan(
                                 children: [
@@ -4030,10 +4110,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         'onTap': () => _openGiftSheet(app),
       },
       {
+        'icon': Icons.storefront_rounded,
+        'label': 'Masti Store',
+        'color': Colors.amberAccent,
+        'onTap': () => _openMastiStoreSheet(app),
+      },
+      {
         'icon': Icons.palette_rounded,
-        'label': 'Themes & GIF',
+        'label': 'Room Themes',
         'color': Colors.amberAccent,
         'onTap': () => _openRoomThemeAndPhotoSheet(app),
+      },
+      {
+        'icon': Icons.directions_car_filled_rounded,
+        'label': 'VIP Entry Video',
+        'color': Colors.deepOrangeAccent,
+        'onTap': () => _openEntryVideoPickerSheet(app),
       },
       {
         'icon': Icons.record_voice_over_rounded,
@@ -4107,9 +4199,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
           ),
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
@@ -4175,6 +4269,290 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         ),
                       ],
                     ),
+                  );
+                },
+              ),
+            ],
+          ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openMastiStoreSheet(AppState app) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF140F26),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setStoreState) => DefaultTabController(
+          length: 4,
+          child: SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(ctx).height * 0.72,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 12, 4),
+                    child: Row(
+                      children: [
+                        const Text(
+                          '🛍️ Masti Store — Entries, Frames & Bubbles',
+                          style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                        const Spacer(),
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('🪙 ${app.formatCoins(app.user?.coins ?? 0)}', style: const TextStyle(fontSize: 11)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const TabBar(
+                    isScrollable: true,
+                    tabs: [
+                      Tab(text: '🏎️ Entries'),
+                      Tab(text: '🖼️ DP Frames'),
+                      Tab(text: '💬 Bubbles'),
+                      Tab(text: '🎤 Mic Rings'),
+                    ],
+                  ),
+                  Expanded(
+                    child: TabBarView(
+                      children: [
+                        // Entries Tab
+                        ListView.builder(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: app.entryEffects.length,
+                          itemBuilder: (_, i) {
+                            final e = app.entryEffects[i];
+                            final eq = app.activeEntryId == e.id;
+                            return Card(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              child: ListTile(
+                                leading: Text(e.emoji, style: const TextStyle(fontSize: 26)),
+                                title: Text(e.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                subtitle: Text(
+                                  e.priceCoins == 0 ? '${e.badge} • Free' : '${e.badge} • ${e.priceCoins} coins',
+                                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: 'Preview Entry',
+                                      icon: const Icon(Icons.play_circle_outline_rounded, color: Colors.cyanAccent),
+                                      onPressed: () {
+                                        Navigator.pop(ctx);
+                                        _enqueueEntryBanner(
+                                          app.user?.displayName ?? 'VIP',
+                                          entryId: e.id,
+                                          level: app.user?.rechargeLevel ?? 4,
+                                          gender: app.user?.gender ?? 'Male',
+                                          avatarUrl: app.user?.avatarUrl ?? '',
+                                          localAvatarPath: app.user?.localAvatarPath,
+                                        );
+                                      },
+                                    ),
+                                    FilledButton(
+                                      onPressed: eq
+                                          ? null
+                                          : () async {
+                                              final msg = await app.purchaseOrEquipStoreItem(
+                                                category: 'entry',
+                                                itemId: e.id,
+                                                name: e.name,
+                                                priceCoins: e.priceCoins,
+                                              );
+                                              setStoreState(() {});
+                                              if (mounted) {
+                                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                              }
+                                            },
+                                      child: Text(eq ? 'Equipped' : (e.priceCoins == 0 ? 'Equip' : 'Buy')),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        // DP Frames Tab
+                        ListView.builder(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: app.dpFrames.length,
+                          itemBuilder: (_, i) {
+                            final f = app.dpFrames[i];
+                            final eq = app.user?.activeFrameId == f.id;
+                            return Card(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              child: ListTile(
+                                leading: Icon(Icons.auto_awesome, color: f.previewColor, size: 28),
+                                title: Text(f.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                subtitle: Text(
+                                  f.priceCoins == 0 ? 'Free • Animated Halo' : '${f.priceCoins} coins • Glowing Crest',
+                                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                                trailing: FilledButton(
+                                  onPressed: eq
+                                      ? null
+                                      : () async {
+                                          final msg = await app.purchaseOrEquipStoreItem(
+                                            category: 'frame',
+                                            itemId: f.id,
+                                            name: f.name,
+                                            priceCoins: f.priceCoins,
+                                          );
+                                          setStoreState(() {});
+                                          setState(() {});
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                          }
+                                        },
+                                  child: Text(eq ? 'Equipped' : (f.priceCoins == 0 ? 'Equip' : 'Buy')),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        // Chat Bubbles Tab
+                        ListView.builder(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: app.chatBubbles.length,
+                          itemBuilder: (_, i) {
+                            final b = app.chatBubbles[i];
+                            final bid = b['id']?.toString() ?? 'bubble_clean_transparent';
+                            final name = b['name']?.toString() ?? 'Bubble';
+                            final price = (b['priceCoins'] as num?)?.toInt() ?? 0;
+                            final hex = b['colorHex']?.toString() ?? '#FFD54F';
+                            final col = Color(int.tryParse('FF${hex.replaceAll('#', '')}', radix: 16) ?? 0xFFFFD54F);
+                            final eq = app.activeBubbleId == bid;
+                            return Card(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              child: ListTile(
+                                leading: Icon(Icons.chat_bubble_outline_rounded, color: col, size: 26),
+                                title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                subtitle: Text(price == 0 ? 'Free • Crystal Clean' : '$price coins • VIP Highlight',
+                                    style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                trailing: FilledButton(
+                                  onPressed: eq
+                                      ? null
+                                      : () async {
+                                          final msg = await app.purchaseOrEquipStoreItem(
+                                            category: 'bubble',
+                                            itemId: bid,
+                                            name: name,
+                                            priceCoins: price,
+                                          );
+                                          setStoreState(() {});
+                                          setState(() {});
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                          }
+                                        },
+                                  child: Text(eq ? 'Equipped' : (price == 0 ? 'Equip' : 'Buy')),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        // Mic Rings Tab
+                        ListView.builder(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: app.micRings.length,
+                          itemBuilder: (_, i) {
+                            final r = app.micRings[i];
+                            final eq = app.activeMicRingId == r.id;
+                            return Card(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              child: ListTile(
+                                leading: Icon(Icons.surround_sound_rounded, color: r.color, size: 28),
+                                title: Text(r.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                subtitle: Text('${r.style} Mic Wave Halo', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                trailing: FilledButton(
+                                  onPressed: eq
+                                      ? null
+                                      : () async {
+                                          final msg = await app.purchaseOrEquipStoreItem(
+                                            category: 'mic_ring',
+                                            itemId: r.id,
+                                            name: r.name,
+                                            priceCoins: 0,
+                                          );
+                                          setStoreState(() {});
+                                          setState(() {});
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                          }
+                                        },
+                                  child: Text(eq ? 'Equipped' : 'Equip'),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openEntryVideoPickerSheet(AppState app) {
+    final user = app.user;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF140F26),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('🏎️ VIP Entry Animation & 3-4s Custom Video Entry',
+                  style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 15.5)),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                icon: const Icon(Icons.play_circle_fill_rounded),
+                label: const Text('Preview Bugatti Neon Night Drift Entry'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _enqueueEntryBanner(
+                    user?.displayName ?? 'VIP',
+                    entryId: 'entry_bugatti_drift',
+                    level: user?.rechargeLevel ?? 4,
+                    gender: user?.gender ?? 'Male',
+                    avatarUrl: user?.avatarUrl ?? '',
+                    localAvatarPath: user?.localAvatarPath,
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.video_file_rounded),
+                label: const Text('Pick 3-4s Custom Entry Video (MP4)'),
+                onPressed: () async {
+                  final picked = await app.native.pickLocalVideoUri();
+                  if (picked == null || picked.isEmpty) return;
+                  _customEntryVideoPath = picked;
+                  await app.native.savePref('custom_entry_video_path', picked);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  _enqueueEntryBanner(
+                    user?.displayName ?? 'VIP',
+                    entryId: 'custom_video',
+                    level: user?.rechargeLevel ?? 4,
+                    gender: user?.gender ?? 'Male',
+                    avatarUrl: user?.avatarUrl ?? '',
+                    localAvatarPath: user?.localAvatarPath,
+                    entryVideoPath: picked,
                   );
                 },
               ),
@@ -6372,11 +6750,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
               width: occupied ? (large ? 3.0 : 2.2) : 1.2,
             ),
-            boxShadow: isSpeakingNow
+            boxShadow: occupied
                 ? [
                     BoxShadow(
-                      color: waveColor.withValues(alpha: 0.7),
-                      blurRadius: glowSpread * 2.2,
+                      color: (isSpeakingNow ? waveColor : frameColor).withValues(alpha: isSpeakingNow ? 0.78 : 0.62),
+                      blurRadius: isSpeakingNow ? (glowSpread * 2.4) : (large ? 14 : 9),
+                      spreadRadius: isSpeakingNow ? 2.0 : 1.0,
                     ),
                   ]
                 : null,
@@ -6513,68 +6892,168 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   Widget _buildVipEntryOverlay(AppState app, MastiTheme theme) {
     final item = _activeEntryItem!;
     final uName = item['name']?.toString() ?? 'Guest';
+    final entryId = item['entryId']?.toString() ?? 'entry_bugatti_drift';
+    final level = (item['level'] as num?)?.toInt() ?? 4;
     final gender = (item['gender']?.toString() ?? 'Male').toLowerCase();
     final isFemale = gender.contains('female') || gender == 'f';
+    final avatarProv = safeAvatarProvider(
+      item['avatarUrl']?.toString(),
+      localPath: (item['localAvatarPath']?.toString().isNotEmpty == true) ? item['localAvatarPath']?.toString() : null,
+    );
+    final isElephant = entryId.contains('elephant');
+    final customVid = _entryVideoCtrl;
 
     return Positioned(
       left: 0,
       right: 0,
-      bottom: 192,
+      bottom: 120,
       child: IgnorePointer(
         child: AnimatedBuilder(
           animation: _entryCarCtrl,
           builder: (ctx, _) {
             final t = _entryCarCtrl.value;
             final w = MediaQuery.sizeOf(ctx).width;
-            final fade = t < 0.12 ? (t / 0.12) : (t > 0.85 ? ((1.0 - t) / 0.15).clamp(0.0, 1.0) : 1.0);
-            // Smooth video-like sweep from off-screen left -> center showcase -> exit right
-            final sweepCurve = t < 0.35
-                ? (-1.0 + Curves.easeOutCubic.transform(t / 0.35))
-                : (t < 0.72 ? 0.0 : Curves.easeInCubic.transform((t - 0.72) / 0.28));
-            final dx = sweepCurve * (w * 0.55);
-            final bobY = math.sin(t * math.pi * 10) * 4.5;
-            final yaw3d = math.sin(t * math.pi * 2) * 0.14;
-            final m = Matrix4.identity()
-              ..setEntry(3, 2, 0.0025)
-              ..rotateY(yaw3d);
+            final fade = t < 0.10 ? (t / 0.10) : (t > 0.86 ? ((1.0 - t) / 0.14).clamp(0.0, 1.0) : 1.0);
+            final pulse = 0.5 + 0.5 * math.sin(t * math.pi * 8);
 
             return Opacity(
               opacity: fade.clamp(0.0, 1.0),
-              child: Transform.translate(
-                offset: Offset(dx, bobY),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+              child: SizedBox(
+                height: 225,
+                width: w,
+                child: Stack(
+                  clipBehavior: Clip.none,
                   children: [
-                    Transform(
-                      alignment: Alignment.center,
-                      transform: m,
-                      child: SizedBox(
-                        width: 210,
-                        height: 118,
-                        child: CustomPaint(
-                          painter: _GoldenElephantEntryPainter(
-                            walkPhase: t * math.pi * 10,
-                            isFemale: isFemale,
-                            sparklePhase: t,
-                          ),
-                        ),
-                      ),
+                    // Main Full-Width Animated Entry Stage (Custom MP4 Video OR Neon Bugatti Drift OR Royal Elephant)
+                    Positioned.fill(
+                      child: (customVid != null && customVid.value.isInitialized)
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(18),
+                              child: FittedBox(
+                                fit: BoxFit.cover,
+                                child: SizedBox(
+                                  width: customVid.value.size.width,
+                                  height: customVid.value.size.height,
+                                  child: VideoPlayer(customVid),
+                                ),
+                              ),
+                            )
+                          : (isElephant
+                              ? Transform.translate(
+                                  offset: Offset(
+                                    (t < 0.35 ? (-1.0 + Curves.easeOutCubic.transform(t / 0.35)) : (t < 0.72 ? 0.0 : Curves.easeInCubic.transform((t - 0.72) / 0.28))) * (w * 0.55),
+                                    math.sin(t * math.pi * 10) * 4.5,
+                                  ),
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 220,
+                                      height: 125,
+                                      child: CustomPaint(
+                                        painter: _GoldenElephantEntryPainter(
+                                          walkPhase: t * math.pi * 10,
+                                          isFemale: isFemale,
+                                          sparklePhase: t,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : RepaintBoundary(
+                                  child: CustomPaint(
+                                    painter: _BugattiNeonDriftPainter(progress: t),
+                                  ),
+                                )),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      uName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.4,
-                        shadows: [
-                          Shadow(color: Color(0xFFFFD54F), blurRadius: 14),
-                          Shadow(color: Colors.black, blurRadius: 8, offset: Offset(0, 2)),
-                        ],
+                    // Upper-Right Corner Glowing Winged User DP + Crown + Level Shield + Glowing Name
+                    Positioned(
+                      right: 14,
+                      top: 6,
+                      child: Transform.scale(
+                        scale: 0.94 + pulse * 0.07,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 112,
+                              height: 92,
+                              child: Stack(
+                                alignment: Alignment.center,
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned.fill(
+                                    child: CustomPaint(
+                                      painter: _GoldenWingsCrestPainter(glowPhase: pulse),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: const LinearGradient(
+                                        colors: [Color(0xFFFFEA00), Color(0xFFFF9100), Color(0xFFFF2E93)],
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: const Color(0xFFFFD54F).withValues(alpha: 0.75 + pulse * 0.25),
+                                          blurRadius: 18 + pulse * 8,
+                                          spreadRadius: 2,
+                                        ),
+                                      ],
+                                    ),
+                                    child: CircleAvatar(
+                                      radius: 25,
+                                      backgroundColor: const Color(0xFF1F123A),
+                                      backgroundImage: avatarProv,
+                                      child: avatarProv == null
+                                          ? Text(uName.characters.first.toUpperCase(),
+                                              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))
+                                          : null,
+                                    ),
+                                  ),
+                                  const Positioned(
+                                    top: 2,
+                                    child: Text('👑', style: TextStyle(fontSize: 16)),
+                                  ),
+                                  Positioned(
+                                    bottom: 0,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(colors: [Color(0xFF4A148C), Color(0xFF7C4DFF)]),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: Colors.amberAccent, width: 1.4),
+                                      ),
+                                      child: Text(
+                                        '$level',
+                                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Container(
+                              constraints: const BoxConstraints(maxWidth: 138),
+                              child: Text(
+                                uName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w900,
+                                  shadows: [
+                                    Shadow(color: Color(0xFFFFD54F), blurRadius: 14),
+                                    Shadow(color: Color(0xFF00E5FF), blurRadius: 8),
+                                    Shadow(color: Colors.black, blurRadius: 8, offset: Offset(0, 2)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -7611,4 +8090,148 @@ class _GoldenElephantEntryPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GoldenElephantEntryPainter old) =>
       old.walkPhase != walkPhase || old.isFemale != isFemale || old.sparklePhase != sparklePhase;
+}
+
+class _GoldenWingsCrestPainter extends CustomPainter {
+  final double glowPhase;
+  _GoldenWingsCrestPainter({required this.glowPhase});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width * 0.5;
+    final cy = size.height * 0.48;
+    final wingPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFFFFF59D), Color(0xFFFFD54F), Color(0xFFFF8F00)],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..maskFilter = MaskFilter.blur(BlurStyle.solid, 2 + glowPhase * 3);
+
+    for (final dir in [-1.0, 1.0]) {
+      for (var feather = 0; feather < 4; feather++) {
+        final angle = dir * (0.28 + feather * 0.22);
+        final len = size.width * (0.46 - feather * 0.05);
+        final path = Path()
+          ..moveTo(cx + dir * 16, cy - 6 + feather * 5)
+          ..quadraticBezierTo(
+            cx + dir * (22 + len * 0.65),
+            cy - 24 + feather * 9 - math.sin(angle) * 6,
+            cx + dir * (16 + len),
+            cy - 18 + feather * 11,
+          )
+          ..quadraticBezierTo(
+            cx + dir * (20 + len * 0.5),
+            cy + 4 + feather * 7,
+            cx + dir * 14,
+            cy + 6 + feather * 4,
+          )
+          ..close();
+        canvas.drawPath(path, wingPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GoldenWingsCrestPainter old) => old.glowPhase != glowPhase;
+}
+
+class _BugattiNeonDriftPainter extends CustomPainter {
+  final double progress;
+  _BugattiNeonDriftPainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+
+    final bgShader = const LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [Color(0x00070B24), Color(0xCC0A1138), Color(0xDD10082B), Color(0x00070B24)],
+      stops: [0.0, 0.22, 0.78, 1.0],
+    ).createShader(Rect.fromLTWH(0, 0, w, h));
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), Paint()..shader = bgShader);
+
+    final bldgPaint = Paint()..color = const Color(0xFF141E4A).withValues(alpha: 0.75);
+    for (var i = 0; i < 9; i++) {
+      final bx = w * (0.04 + i * 0.11);
+      final bh = h * (0.22 + ((i * 17) % 5) * 0.06);
+      canvas.drawRect(Rect.fromLTWH(bx, h * 0.48 - bh, w * 0.075, bh), bldgPaint);
+    }
+
+    final streakPaint = Paint()..strokeWidth = 2.6..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 7; i++) {
+      final offset = ((progress * 2.4 + i * 0.17) % 1.0);
+      final sx = w * (1.0 - offset);
+      final sy = h * (0.56 + (i % 4) * 0.08);
+      streakPaint.color = (i.isEven ? const Color(0xFF00E5FF) : const Color(0xFFFF2E93)).withValues(alpha: 0.65);
+      canvas.drawLine(Offset(sx - 44, sy), Offset(sx + 26, sy), streakPaint);
+    }
+
+    final sweep = progress < 0.32
+        ? (-0.35 + Curves.easeOutCubic.transform(progress / 0.32) * 0.85)
+        : (progress < 0.75 ? 0.50 : 0.50 + Curves.easeInCubic.transform((progress - 0.75) / 0.25) * 0.75);
+    final carCx = w * sweep;
+    final carCy = h * 0.68 + math.sin(progress * math.pi * 12) * 1.6;
+    const carW = 196.0;
+    const carH = 62.0;
+
+    final smokePaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.34)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12);
+    canvas.drawOval(Rect.fromCenter(center: Offset(carCx - 84, carCy + 20), width: 64, height: 22), smokePaint);
+    canvas.drawOval(Rect.fromCenter(center: Offset(carCx - 115, carCy + 16), width: 48, height: 18), smokePaint);
+
+    final bodyRect = Rect.fromCenter(center: Offset(carCx, carCy), width: carW, height: carH);
+    final bodyPath = Path()
+      ..moveTo(carCx - carW * 0.46, carCy + carH * 0.22)
+      ..quadraticBezierTo(carCx - carW * 0.42, carCy - carH * 0.24, carCx - carW * 0.14, carCy - carH * 0.42)
+      ..quadraticBezierTo(carCx + carW * 0.12, carCy - carH * 0.44, carCx + carW * 0.34, carCy - carH * 0.08)
+      ..quadraticBezierTo(carCx + carW * 0.50, carCy + carH * 0.04, carCx + carW * 0.48, carCy + carH * 0.26)
+      ..close();
+    canvas.drawPath(
+      bodyPath,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF0B0E17), Color(0xFF28324D), Color(0xFF090B12)],
+        ).createShader(bodyRect),
+    );
+    canvas.drawArc(
+      Rect.fromCenter(center: Offset(carCx - 10, carCy + 3), width: 58, height: 38),
+      -math.pi * 0.55,
+      math.pi * 1.1,
+      false,
+      Paint()
+        ..color = const Color(0xFFE0E6F8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.2,
+    );
+
+    for (final wx in [carCx - 54, carCx + 52]) {
+      canvas.drawCircle(Offset(wx, carCy + 18), 16, Paint()..color = const Color(0xFF0D0F16));
+      canvas.drawCircle(
+        Offset(wx, carCy + 18),
+        10,
+        Paint()
+          ..color = const Color(0xFFCFD8DC)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2,
+      );
+    }
+
+    final headPaint = Paint()
+      ..color = const Color(0xFF80D8FF)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.solid, 6);
+    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(carCx + carW * 0.36, carCy - 2, 16, 4.5), const Radius.circular(2)), headPaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(carCx - carW * 0.45, carCy - 3, 22, 4), const Radius.circular(2)),
+      Paint()
+        ..color = const Color(0xFFFF1744)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.solid, 6),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BugattiNeonDriftPainter old) => old.progress != progress;
 }

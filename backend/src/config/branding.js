@@ -212,6 +212,24 @@ const ENTRY_EFFECTS = [
     priceCoins: 0
   },
   {
+    id: 'entry_bugatti_drift',
+    name: 'Bugatti Neon Night Drift',
+    badge: 'VIP Reference',
+    emoji: '🏎️',
+    primaryHex: '#00E5FF',
+    secondaryHex: '#FF2E93',
+    priceCoins: 0
+  },
+  {
+    id: 'entry_golden_elephant',
+    name: 'Royal Golden Elephant',
+    badge: 'Royal 3D',
+    emoji: '🐘',
+    primaryHex: '#FFD54F',
+    secondaryHex: '#FF8F00',
+    priceCoins: 500
+  },
+  {
     id: 'entry_new_year_2027',
     name: '2027 Fireworks Chariot',
     badge: '2027 Gala',
@@ -250,11 +268,19 @@ const ENTRY_EFFECTS = [
 ];
 
 const MIC_RINGS = [
-  { id: 'ring_neon_pulse', name: 'Neon Pulse Wave', colorHex: '#00E5FF', style: 'double_wave' },
-  { id: 'ring_golden_throne', name: 'Royal Gold Halo', colorHex: '#FFD54F', style: 'crown_halo' },
-  { id: 'ring_fire_flame', name: 'Blazing Spectrum', colorHex: '#FF5722', style: 'flame_burst' },
-  { id: 'ring_pink_couple', name: 'Love Heart Wave', colorHex: '#FF4081', style: 'love_pulse' },
-  { id: 'ring_ny_2027', name: '2027 Starlight Ring', colorHex: '#B388FF', style: 'starlight' }
+  { id: 'ring_neon_pulse', name: 'Neon Pulse Wave', colorHex: '#00E5FF', style: 'double_wave', priceCoins: 0 },
+  { id: 'ring_golden_throne', name: 'Royal Gold Halo', colorHex: '#FFD54F', style: 'crown_halo', priceCoins: 300 },
+  { id: 'ring_fire_flame', name: 'Blazing Spectrum', colorHex: '#FF5722', style: 'flame_burst', priceCoins: 450 },
+  { id: 'ring_pink_couple', name: 'Love Heart Wave', colorHex: '#FF4081', style: 'love_pulse', priceCoins: 400 },
+  { id: 'ring_ny_2027', name: '2027 Starlight Ring', colorHex: '#B388FF', style: 'starlight', priceCoins: 600 }
+];
+
+const CHAT_BUBBLES = [
+  { id: 'bubble_clean_transparent', name: 'Crystal Transparent', colorHex: '#FFFFFF', priceCoins: 0 },
+  { id: 'bubble_gold_vip', name: 'Royal Gold Aura', colorHex: '#FFD54F', priceCoins: 250 },
+  { id: 'bubble_cyber_cyan', name: 'Cyber Neon Glow', colorHex: '#00E5FF', priceCoins: 350 },
+  { id: 'bubble_purple_galaxy', name: 'Galaxy Purple', colorHex: '#B388FF', priceCoins: 400 },
+  { id: 'bubble_rose_heart', name: 'Sweetheart Rose', colorHex: '#FF4081', priceCoins: 500 }
 ];
 
 class BrandingStore {
@@ -282,6 +308,7 @@ class BrandingStore {
     this.dpFrames = DP_FRAMES.map((f) => ({ ...f }));
     this.entryEffects = ENTRY_EFFECTS.map((e) => ({ ...e }));
     this.micRings = MIC_RINGS.map((r) => ({ ...r }));
+    this.chatBubbles = CHAT_BUBBLES.map((b) => ({ ...b }));
     this._onChange = null;
   }
 
@@ -301,6 +328,7 @@ class BrandingStore {
       dpFrames: this.dpFrames,
       entryEffects: this.entryEffects,
       micRings: this.micRings,
+      chatBubbles: this.chatBubbles,
       abrProfiles: ABR_PROFILES,
       voiceChangers: VOICE_CHANGERS
     };
@@ -412,11 +440,61 @@ class BrandingStore {
       upgradeCostCoins: Math.max(0, Math.round(Number(input.upgradeCostCoins || 150))),
       priceCoins: Math.max(0, Math.round(Number(input.priceCoins || 0)))
     };
-    const idx = this.dpFrames.findIndex((f) => f.id === cleanId);
-    if (idx >= 0) this.dpFrames[idx] = frame;
-    else this.dpFrames.unshift(frame);
+    this.dpFrames.unshift(frame);
     this._notify();
     return frame;
+  }
+
+  addOrUpdateStoreItem(category, input = {}) {
+    const cleanName = String(input.name || '').trim().slice(0, 40);
+    if (!cleanName) throw new Error('Item name is required');
+    const cleanId =
+      String(input.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') ||
+      `${category}_${Date.now().toString(36).slice(-5)}`;
+    const priceCoins = Math.max(0, Math.round(Number(input.priceCoins || 0)));
+    if (category === 'entry') {
+      const item = {
+        id: cleanId,
+        name: cleanName,
+        badge: String(input.badge || 'New Entry').slice(0, 20),
+        emoji: String(input.emoji || '🏎️').slice(0, 6),
+        primaryHex: String(input.primaryHex || '#00E5FF'),
+        secondaryHex: String(input.secondaryHex || '#FF2E93'),
+        videoUrl: String(input.videoUrl || '').trim(),
+        priceCoins
+      };
+      const idx = this.entryEffects.findIndex((x) => x.id === cleanId);
+      if (idx >= 0) this.entryEffects[idx] = item;
+      else this.entryEffects.unshift(item);
+      this._notify();
+      return item;
+    }
+    if (category === 'bubble') {
+      const item = { id: cleanId, name: cleanName, colorHex: String(input.colorHex || '#FFD54F'), priceCoins };
+      const idx = this.chatBubbles.findIndex((x) => x.id === cleanId);
+      if (idx >= 0) this.chatBubbles[idx] = item;
+      else this.chatBubbles.unshift(item);
+      this._notify();
+      return item;
+    }
+    if (category === 'mic_ring') {
+      const item = {
+        id: cleanId,
+        name: cleanName,
+        colorHex: String(input.colorHex || '#00E5FF'),
+        style: String(input.style || 'double_wave'),
+        priceCoins
+      };
+      const idx = this.micRings.findIndex((x) => x.id === cleanId);
+      if (idx >= 0) this.micRings[idx] = item;
+      else this.micRings.unshift(item);
+      this._notify();
+      return item;
+    }
+    return this.addOrUpdateFrame({ ...input, id: cleanId, name: cleanName, priceCoins });
   }
 
   exportState() {
@@ -424,7 +502,10 @@ class BrandingStore {
       branding: { ...this.branding },
       launchInfo: { ...this.launchInfo },
       themes: this.themes,
-      dpFrames: this.dpFrames
+      dpFrames: this.dpFrames,
+      entryEffects: this.entryEffects,
+      micRings: this.micRings,
+      chatBubbles: this.chatBubbles
     };
   }
 
@@ -441,6 +522,15 @@ class BrandingStore {
     }
     if (Array.isArray(saved.dpFrames) && saved.dpFrames.length > 0) {
       this.dpFrames = saved.dpFrames;
+    }
+    if (Array.isArray(saved.entryEffects) && saved.entryEffects.length > 0) {
+      this.entryEffects = saved.entryEffects;
+    }
+    if (Array.isArray(saved.micRings) && saved.micRings.length > 0) {
+      this.micRings = saved.micRings;
+    }
+    if (Array.isArray(saved.chatBubbles) && saved.chatBubbles.length > 0) {
+      this.chatBubbles = saved.chatBubbles;
     }
   }
 }

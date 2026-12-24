@@ -27,8 +27,11 @@ class AppState extends ChangeNotifier {
   List<DpFrame> dpFrames = _fallbackFrames;
   List<EntryEffectItem> entryEffects = _fallbackEntries;
   List<MicRingItem> micRings = _fallbackMicRings;
-  String activeEntryId = 'entry_royal_car';
+  List<Map<String, dynamic>> chatBubbles = _fallbackChatBubbles;
+  String activeEntryId = 'entry_bugatti_drift';
   String activeMicRingId = 'ring_neon_pulse';
+  String activeBubbleId = 'bubble_clean_transparent';
+  Set<String> unlockedStoreItems = {};
   bool reduceRoomAnimations = false;
   List<RoomSummary> rooms = _fallbackRooms;
   List<GiftItem> gifts = _fallbackGifts;
@@ -892,6 +895,11 @@ class AppState extends ChangeNotifier {
             .map((e) => MicRingItem.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
       }
+      if (cfg['chatBubbles'] is List) {
+        chatBubbles = (cfg['chatBubbles'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
 
       if (user != null) {
         await syncUserToServer();
@@ -1428,6 +1436,9 @@ class AppState extends ChangeNotifier {
         if (cfg['micRings'] is List) {
           micRings = (cfg['micRings'] as List).map((e) => MicRingItem.fromJson(Map<String, dynamic>.from(e as Map))).toList();
         }
+        if (cfg['chatBubbles'] is List) {
+          chatBubbles = (cfg['chatBubbles'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
         await refreshRooms();
         notifyListeners();
       } catch (_) {}
@@ -1436,6 +1447,12 @@ class AppState extends ChangeNotifier {
       if (data is Map && user != null) {
         final updated = MastiUser.fromJson(Map<String, dynamic>.from(data));
         if (updated.id == user!.id) {
+          if (data['activeEntryId'] != null) activeEntryId = data['activeEntryId'].toString();
+          if (data['activeMicRingId'] != null) activeMicRingId = data['activeMicRingId'].toString();
+          if (data['activeBubbleId'] != null) activeBubbleId = data['activeBubbleId'].toString();
+          if (data['unlockedStoreItems'] is List) {
+            unlockedStoreItems = (data['unlockedStoreItems'] as List).map((e) => e.toString()).toSet();
+          }
           user = MastiUser(
             id: updated.id,
             mastiId: updated.mastiId,
@@ -1732,6 +1749,52 @@ class AppState extends ChangeNotifier {
         'launcherAlias': launcherAlias,
       });
     } catch (_) {}
+  }
+
+  Future<String> purchaseOrEquipStoreItem({
+    required String category,
+    required String itemId,
+    required String name,
+    int priceCoins = 0,
+  }) async {
+    if (user == null) return 'Login first';
+    try {
+      final res = await api.postJson('/store/purchase', {
+        'userId': user!.id,
+        'category': category,
+        'itemId': itemId,
+      });
+      if (res['user'] is Map) {
+        final m = Map<String, dynamic>.from(res['user'] as Map);
+        user = MastiUser.fromJson(m);
+        if (m['activeEntryId'] != null) activeEntryId = m['activeEntryId'].toString();
+        if (m['activeMicRingId'] != null) activeMicRingId = m['activeMicRingId'].toString();
+        if (m['activeBubbleId'] != null) activeBubbleId = m['activeBubbleId'].toString();
+        if (m['unlockedStoreItems'] is List) {
+          unlockedStoreItems = (m['unlockedStoreItems'] as List).map((e) => e.toString()).toSet();
+        }
+      }
+      await _saveSession();
+      notifyListeners();
+      return '$name equipped!';
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      if (msg.contains('coins')) return msg;
+      final key = '$category:$itemId';
+      final isOwned = priceCoins == 0 || user!.isNewUserTrialActive || unlockedStoreItems.contains(key);
+      if (!isOwned) {
+        if (user!.coins < priceCoins) return 'Need $priceCoins coins for $name';
+        user!.coins -= priceCoins;
+        unlockedStoreItems.add(key);
+      }
+      if (category == 'entry') activeEntryId = itemId;
+      if (category == 'frame') user!.activeFrameId = itemId;
+      if (category == 'bubble') activeBubbleId = itemId;
+      if (category == 'mic_ring') activeMicRingId = itemId;
+      await _saveSession();
+      notifyListeners();
+      return '$name equipped!';
+    }
   }
 
   Future<String> selectOrUnlockTheme(MastiTheme theme) async {
@@ -2304,5 +2367,13 @@ class AppState extends ChangeNotifier {
       category: 'Sports APK',
       downloadUrl: '/api/apks/mod_cricket_blitz/package',
     ),
+  ];
+
+  static final List<Map<String, dynamic>> _fallbackChatBubbles = [
+    {'id': 'bubble_clean_transparent', 'name': 'Crystal Transparent', 'colorHex': '#FFFFFF', 'priceCoins': 0},
+    {'id': 'bubble_gold_vip', 'name': 'Royal Gold Aura', 'colorHex': '#FFD54F', 'priceCoins': 250},
+    {'id': 'bubble_cyber_cyan', 'name': 'Cyber Neon Glow', 'colorHex': '#00E5FF', 'priceCoins': 350},
+    {'id': 'bubble_purple_galaxy', 'name': 'Galaxy Purple', 'colorHex': '#B388FF', 'priceCoins': 400},
+    {'id': 'bubble_rose_heart', 'name': 'Sweetheart Rose', 'colorHex': '#FF4081', 'priceCoins': 500},
   ];
 }

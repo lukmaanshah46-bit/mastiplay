@@ -136,10 +136,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           userId,
           mastiId: latestVisitor?.mastiId || 'MP-GUEST',
           displayName: latestVisitor?.displayName || 'Guest',
-          avatarUrl: latestVisitor?.avatarUrl || '',
+          avatarUrl: latestVisitor?.avatarUrl || joinedUser?.avatarUrl || '',
           gender: joinedUser?.gender || 'Male',
           activeFrameId: latestVisitor?.activeFrameId || 'frame_starter_glow',
-          activeEntryId: joinedUser?.activeEntryId || 'entry_royal_car',
+          activeEntryId: joinedUser?.activeEntryId || 'entry_bugatti_drift',
           rechargeLevel: joinedUser?.rechargeLevel || 1,
           viewerCount: snapshot.viewerCount,
           visitorHistory: snapshot.visitorHistory

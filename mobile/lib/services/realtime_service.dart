@@ -511,6 +511,15 @@ class RealtimeService {
       }
     };
 
+    pc.onAddStream = (stream) async {
+      for (final track in stream.getAudioTracks()) {
+        track.enabled = true;
+      }
+      try {
+        await Helper.setSpeakerphoneOn(_speakerEnabled);
+      } catch (_) {}
+    };
+
     pc.onIceCandidate = (candidate) {
       if ((candidate.candidate ?? '').isEmpty) return;
       _socket?.emit('webrtc:ice-candidate', {
@@ -608,6 +617,10 @@ class RealtimeService {
         RTCSessionDescription(sdpMap['sdp']?.toString(), sdpMap['type']?.toString()),
       );
       await _drainPendingIce(fromUser, pc);
+
+      if (!_micMuted && (_localVoiceStream == null || _localVoiceStream!.getAudioTracks().isEmpty)) {
+        await initLocalVoiceTrack(speakerOn: _speakerEnabled);
+      }
 
       if (_localVoiceStream != null && !_micMuted && _localVoiceStream!.getAudioTracks().isNotEmpty) {
         final audioTrack = _localVoiceStream!.getAudioTracks().first;

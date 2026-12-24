@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import '../models/masti_models.dart';
 import '../services/api_client.dart';
@@ -48,6 +49,17 @@ class _HomeShellState extends State<HomeShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final app = context.read<AppState>();
+      try {
+        // Request Microphone permission immediately after install/launch so 2-way voice works on every seat
+        final micStatus = await Permission.microphone.status;
+        if (!micStatus.isGranted) {
+          await Permission.microphone.request();
+        }
+        try {
+          await Permission.bluetoothConnect.request();
+        } catch (_) {}
+      } catch (_) {}
+      if (!mounted) return;
       final upd = await app.checkForAppUpdate();
       if (!mounted) return;
       if (upd != null && upd['updateAvailable'] == true) {
