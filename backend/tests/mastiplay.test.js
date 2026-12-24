@@ -478,6 +478,11 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     assert.equal(updJson.latestVersionName, '1.0.30');
     assert.equal(updJson.updateAvailable, true);
     assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.30'));
+
+    // Cross-ABI build (e.g. arm32 6032 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6032&abi=arm64-v8a`);
+    const crossAbiJson = await crossAbiResp.json();
+    assert.equal(crossAbiJson.updateAvailable, false);
   } finally {
     await new Promise((res) => app1.server.close(res));
   }

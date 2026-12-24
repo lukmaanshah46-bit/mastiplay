@@ -921,6 +921,7 @@ function createApiRouter({
       Expires: '0'
     });
     const currentCode = Number(req.query.currentVersionCode || 1);
+    const currentVersionName = String(req.query.currentVersionName || '').trim();
     const abiRaw = String(req.query.abi || 'arm64-v8a').toLowerCase();
     const isX86 = abiRaw.includes('x86_64') || abiRaw.includes('x86');
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
@@ -965,21 +966,28 @@ function createApiRouter({
       'Unique Hardware ANDROID_ID Binding Prevents Cross-Device Account Mixing',
       'Play Store Compliance Ready: Target SDK 36, Play/Direct Channels, Privacy Policy & Account Deletion'
     ];
+    const latestVersionName = '1.0.30';
+    const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
+    const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
+    const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
+    const isSameOrNewerBase = currentCode >= 5000 && baseCurrent >= baseLatest;
+    const updateAvailable = !isSameOrNewerName && !isSameOrNewerBase && (latestVersionCode > currentCode);
+
     res.json({
       packageName: 'com.mastiplay.mastiplay_app',
       currentVersionCode: currentCode,
       abi: abiKey,
-      latestVersionName: '1.0.30',
+      latestVersionName,
       latestVersionCode,
       latestOnly: true,
-      updateAvailable: latestVersionCode > currentCode,
+      updateAvailable,
       apkSizeBytes,
       apkSizeKb,
       apkSizeMb,
       apkSizeLabel,
       fixes,
       releaseNotes: `Update Size: ${apkSizeLabel}\n• ${fixes.join('\n• ')}`,
-      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=1.0.30`
+      apkDownloadUrl: `/api/app-update/apk?abi=${abiKey}&v=${latestVersionCode}&ver=${latestVersionName}`
     });
   });
 
