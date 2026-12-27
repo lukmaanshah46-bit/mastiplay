@@ -244,6 +244,30 @@ class RoomManager {
         status: 'Join White or Black seat to start a Royal 2-Player Match!',
         updatedAt: Date.now()
       },
+      gameLobbies: {
+        carrom: {
+          gameId: 'carrom',
+          phase: 'idle',
+          players: { p1: null, p2: null },
+          invitedUserIds: [],
+          turn: 'p1',
+          status: 'Invite a friend or Join seat to play Carrom together!',
+          updatedAt: Date.now()
+        },
+        ludo: {
+          gameId: 'ludo',
+          phase: 'idle',
+          players: { p1: null, p2: null },
+          invitedUserIds: [],
+          turn: 'p1',
+          redTokens: [-1, -1, -1, -1],
+          yellowTokens: [-1, -1, -1, -1],
+          p1Dice: null,
+          p2Dice: null,
+          status: 'Invite a friend or Join seat to play Royal Ludo together!',
+          updatedAt: Date.now()
+        }
+      },
       syncVersion: 1,
       freePreviewSeconds: FREE_PREVIEW_SECONDS,
       accessMode: 'preview_3m', // 'preview_3m' | 'open_all' | 'approved_only'

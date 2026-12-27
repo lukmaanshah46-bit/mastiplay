@@ -965,6 +965,42 @@ function createApiRouter({
     }
   });
 
+  router.get('/rooms/:roomId/game-lobby', (req, res) => {
+    const room = roomManager.getRoom(req.params.roomId);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    res.json({ ok: true, gameLobbies: room.gameLobbies || {}, carromState: room.carromState || null });
+  });
+
+  router.post('/rooms/:roomId/game-lobby/invite', (req, res) => {
+    const room = roomManager.getRoom(req.params.roomId);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    const { gameId = 'ludo', fromUserId, targetUserId } = req.body || {};
+    const gid = gameId === 'ludo' ? 'ludo' : 'carrom';
+    if (!room.gameLobbies) room.gameLobbies = {};
+    const lobby = room.gameLobbies[gid] || { gameId: gid, phase: 'waiting', players: { p1: null, p2: null }, invitedUserIds: [] };
+    const sender = authService.getUserById(fromUserId || room.ownerId);
+    if (targetUserId && !lobby.invitedUserIds.includes(targetUserId)) {
+      lobby.invitedUserIds.push(targetUserId);
+    }
+    lobby.phase = lobby.players.p1 && lobby.players.p2 ? 'ready' : 'waiting';
+    lobby.updatedAt = Date.now();
+    room.gameLobbies[gid] = lobby;
+    const payload = {
+      roomId: room.id,
+      roomTitle: room.title,
+      gameId: gid,
+      fromUserId: sender?.id || fromUserId || room.ownerId,
+      fromName: sender?.displayName || 'Player',
+      lobby,
+      timestamp: Date.now()
+    };
+    if (io) {
+      if (targetUserId) io.to(`user:${targetUserId}`).emit('game:invite_received', payload);
+      io.to(room.id).emit('game:lobby_updated', { lobby });
+    }
+    res.json({ ok: true, lobby });
+  });
+
   router.put('/rooms/:roomId/notice', (req, res) => {
     try {
       const { actorId, notice, noticeFont } = req.body || {};

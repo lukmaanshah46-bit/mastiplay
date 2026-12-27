@@ -415,6 +415,213 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       }
     });
 
+    // Server-side Game Matchmaking Lobby (Invite -> Join -> Ready -> Auto Play Together for Ludo & Carrom)
+    const ensureLobby = (room, gameId) => {
+      const gid = gameId === 'ludo' ? 'ludo' : 'carrom';
+      if (!room.gameLobbies) room.gameLobbies = {};
+      if (!room.gameLobbies[gid]) {
+        room.gameLobbies[gid] = {
+          gameId: gid,
+          phase: 'idle',
+          players: { p1: null, p2: null },
+          invitedUserIds: [],
+          turn: 'p1',
+          redTokens: [-1, -1, -1, -1],
+          yellowTokens: [-1, -1, -1, -1],
+          p1Dice: null,
+          p2Dice: null,
+          status: `Invite or Join to play ${gid === 'ludo' ? 'Royal Ludo' : 'Royal Carrom'}!`,
+          updatedAt: Date.now()
+        };
+      }
+      return room.gameLobbies[gid];
+    };
+
+    socket.on('game:lobby_state', ({ roomId, gameId } = {}, ack) => {
+      const room = roomManager.getRoom(roomId || currentRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const lobby = ensureLobby(room, gameId);
+      if (typeof ack === 'function') ack({ ok: true, lobby });
+    });
+
+    socket.on('game:invite', ({ roomId, gameId = 'ludo', fromUserId, fromName, targetUserId } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const lobby = ensureLobby(room, gameId);
+      const senderId = fromUserId || currentUserId;
+      const sender = authService?.getUserById(senderId);
+      const senderName = fromName || sender?.displayName || 'Player';
+      if (!lobby.players.p1) {
+        lobby.players.p1 = {
+          userId: senderId,
+          displayName: senderName,
+          avatarUrl: sender?.avatarUrl || '',
+          ready: true
+        };
+      }
+      if (targetUserId && !lobby.invitedUserIds.includes(targetUserId)) {
+        lobby.invitedUserIds.push(targetUserId);
+      }
+      lobby.phase = lobby.players.p1 && lobby.players.p2 ? 'ready' : 'waiting';
+      const gameLabel = lobby.gameId === 'ludo' ? 'Royal Ludo' : 'Royal Carrom';
+      lobby.status = targetUserId
+        ? `${senderName} invited opponent to ${gameLabel}! Tap Join & Play.`
+        : `${senderName} opened ${gameLabel} Challenge! Tap Join to Play.`;
+      lobby.updatedAt = Date.now();
+
+      const invitePayload = {
+        roomId: targetRoomId,
+        roomTitle: room.title || 'Live Room',
+        gameId: lobby.gameId,
+        gameLabel,
+        fromUserId: senderId,
+        fromName: senderName,
+        fromMastiId: sender?.mastiId || '',
+        fromAvatarUrl: sender?.avatarUrl || '',
+        lobby,
+        timestamp: Date.now()
+      };
+      if (targetUserId) {
+        io.to(`user:${targetUserId}`).emit('game:invite_received', invitePayload);
+        io.to(`user:${targetUserId}`).emit('portal:room_invite', invitePayload);
+      } else {
+        socket.to(targetRoomId).emit('game:invite_received', invitePayload);
+      }
+      io.to(targetRoomId).emit('room:chat_message', {
+        id: `sys_gm_${Date.now()}`,
+        userId: senderId,
+        displayName: 'Game Arena',
+        text: `🎮 ${senderName} invited you to ${gameLabel}! Open Arcade -> ${gameLabel} & tap Join!`,
+        type: 'system',
+        timestamp: Date.now()
+      });
+      io.to(targetRoomId).emit('game:lobby_updated', { lobby });
+      if (typeof ack === 'function') ack({ ok: true, lobby });
+    });
+
+    socket.on('game:join', ({ roomId, gameId = 'ludo', userId, displayName, slot, autoReady = true } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const lobby = ensureLobby(room, gameId);
+      const uid = userId || currentUserId;
+      const user = authService?.getUserById(uid);
+      const name = displayName || user?.displayName || 'Player';
+      const entry = {
+        userId: uid,
+        displayName: name,
+        avatarUrl: user?.avatarUrl || '',
+        ready: Boolean(autoReady)
+      };
+      if (slot === 'p1' || (!lobby.players.p1 && slot !== 'p2' && lobby.players.p2?.userId !== uid)) {
+        if (lobby.players.p2?.userId === uid) lobby.players.p2 = null;
+        lobby.players.p1 = entry;
+      } else {
+        if (lobby.players.p1?.userId === uid) lobby.players.p1 = null;
+        lobby.players.p2 = entry;
+      }
+      if (lobby.players.p1 && lobby.players.p2 && lobby.players.p1.ready && lobby.players.p2.ready) {
+        lobby.phase = 'playing';
+        lobby.status = `🔴 Match LIVE: ${lobby.players.p1.displayName} vs ${lobby.players.p2.displayName}!`;
+        io.to(targetRoomId).emit('game:match_started', { gameId: lobby.gameId, lobby });
+      } else if (lobby.players.p1 && lobby.players.p2) {
+        lobby.phase = 'ready';
+        lobby.status = `${lobby.players.p2.displayName} joined! Press Ready / Play to begin.`;
+      } else {
+        lobby.phase = 'waiting';
+        lobby.status = `${name} is Ready! Waiting for Player 2...`;
+      }
+      lobby.updatedAt = Date.now();
+      io.to(targetRoomId).emit('game:lobby_updated', { lobby });
+      if (typeof ack === 'function') ack({ ok: true, lobby });
+    });
+
+    socket.on('game:ready', ({ roomId, gameId = 'ludo', userId, ready = true } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const lobby = ensureLobby(room, gameId);
+      const uid = userId || currentUserId;
+      if (lobby.players.p1?.userId === uid) lobby.players.p1.ready = Boolean(ready);
+      if (lobby.players.p2?.userId === uid) lobby.players.p2.ready = Boolean(ready);
+      if (lobby.players.p1 && lobby.players.p2 && lobby.players.p1.ready && lobby.players.p2.ready) {
+        lobby.phase = 'playing';
+        lobby.status = `🎮 Both Players Ready! Match Started (${lobby.players.p1.displayName} vs ${lobby.players.p2.displayName})`;
+        io.to(targetRoomId).emit('game:match_started', { gameId: lobby.gameId, lobby });
+      } else {
+        lobby.status = 'Waiting for other player to be Ready...';
+      }
+      lobby.updatedAt = Date.now();
+      io.to(targetRoomId).emit('game:lobby_updated', { lobby });
+      if (typeof ack === 'function') ack({ ok: true, lobby });
+    });
+
+    socket.on('game:reset', ({ roomId, gameId = 'ludo' } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (room) {
+        const lobby = ensureLobby(room, gameId);
+        lobby.turn = 'p1';
+        lobby.redTokens = [-1, -1, -1, -1];
+        lobby.yellowTokens = [-1, -1, -1, -1];
+        lobby.p1Dice = null;
+        lobby.p2Dice = null;
+        lobby.phase = (lobby.players.p1 && lobby.players.p2) ? 'playing' : 'waiting';
+        lobby.status = lobby.phase === 'playing' ? 'New Match Started!' : 'Waiting for opponent...';
+        lobby.updatedAt = Date.now();
+        io.to(targetRoomId).emit('game:lobby_updated', { lobby, reset: true });
+        if (typeof ack === 'function') ack({ ok: true, lobby });
+      }
+    });
+
+    socket.on('ludo:roll', ({ roomId, userId, byRole, dice, rolling = false } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (!targetRoomId) return;
+      const room = roomManager.getRoom(targetRoomId);
+      if (room) {
+        const lobby = ensureLobby(room, 'ludo');
+        if (!rolling && typeof dice === 'number') {
+          if (byRole === 'p2') lobby.p2Dice = dice;
+          else lobby.p1Dice = dice;
+        }
+        lobby.updatedAt = Date.now();
+      }
+      socket.to(targetRoomId).emit('ludo:roll', {
+        userId: userId || currentUserId,
+        byRole: byRole || 'p1',
+        dice: typeof dice === 'number' ? dice : null,
+        rolling: Boolean(rolling)
+      });
+    });
+
+    socket.on('ludo:sync_snapshot', ({ roomId, redTokens, yellowTokens, turn, p1Dice, p2Dice, status } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) return;
+      const lobby = ensureLobby(room, 'ludo');
+      if (Array.isArray(redTokens)) lobby.redTokens = redTokens;
+      if (Array.isArray(yellowTokens)) lobby.yellowTokens = yellowTokens;
+      if (turn === 'p1' || turn === 'p2') lobby.turn = turn;
+      if (p1Dice !== undefined) lobby.p1Dice = p1Dice;
+      if (p2Dice !== undefined) lobby.p2Dice = p2Dice;
+      if (typeof status === 'string' && status) lobby.status = status;
+      lobby.updatedAt = Date.now();
+      socket.to(targetRoomId).emit('ludo:updated', { lobby });
+    });
+
     // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync (Host / Admin / Super Admin only)
     socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, mediaType, title, durationMs }, ack) => {
       try {

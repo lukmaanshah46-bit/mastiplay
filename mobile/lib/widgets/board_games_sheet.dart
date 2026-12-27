@@ -5,7 +5,7 @@ import 'package:flutter/scheduler.dart';
 import '../services/realtime_service.dart';
 import '../state/app_state.dart';
 
-/// Opens Royal 2-Player Room Multiplayer Carrom & Custom Horse-Knight Royal Ludo.
+/// Opens Pro Carrom Pool & Pro Royal Ludo with Invite -> Join -> Ready -> Auto-Play Matchmaking.
 Future<void> openRealBoardGamesSheet(
   BuildContext context,
   AppState app, {
@@ -21,7 +21,7 @@ Future<void> openRealBoardGamesSheet(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
     builder: (ctx) => SizedBox(
-      height: MediaQuery.of(ctx).size.height * 0.90,
+      height: MediaQuery.of(ctx).size.height * 0.92,
       child: _BoardGamesHubSheet(
         app: app,
         initialGame: initialGame,
@@ -72,8 +72,8 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
     final payout = (res['payout'] as num?)?.toInt() ?? 0;
     setState(() {
       _payoutNotice = won
-          ? '👑 Royal Win! +$payout Coins credited in ${gameId == 'ludo' ? 'Royal Ludo' : 'Royal Carrom'}!'
-          : 'Match finished (-$_stakeCoins stake). Ready for next round!';
+          ? '👑 Royal Win! +$payout Coins credited!'
+          : 'Match finished (-$_stakeCoins stake). Ready for rematch!';
     });
   }
 
@@ -81,13 +81,13 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
   Widget build(BuildContext context) {
     final coins = widget.app.user?.coins ?? 0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       child: Column(
         children: [
           Container(
             width: 44,
             height: 4,
-            margin: const EdgeInsets.only(bottom: 10),
+            margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(color: Colors.amberAccent.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(4)),
           ),
           Row(
@@ -97,7 +97,7 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
               const Expanded(
                 child: Text(
                   'MastiPlay Royal Board Arena',
-                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: Colors.white, fontSize: 15.5, fontWeight: FontWeight.bold),
                 ),
               ),
               Container(
@@ -112,7 +112,6 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
                   style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12),
                 ),
               ),
-              const SizedBox(width: 4),
               IconButton(
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded, color: Colors.white70),
@@ -163,7 +162,7 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
             Container(
               width: double.infinity,
               margin: const EdgeInsets.only(top: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
                 color: Colors.amber.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(10),
@@ -175,7 +174,7 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
                 style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.w600),
               ),
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Expanded(
             child: _activeTab == 'carrom'
                 ? _RealCarromArena(
@@ -184,7 +183,12 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
                     rt: widget.rt,
                     onMatchFinished: (won) => _recordMatchResult('carrom', won),
                   )
-                : _RoyalLudoArena(onMatchFinished: (won) => _recordMatchResult('ludo', won)),
+                : _RoyalLudoArena(
+                    app: widget.app,
+                    roomId: widget.roomId,
+                    rt: widget.rt,
+                    onMatchFinished: (won) => _recordMatchResult('ludo', won),
+                  ),
           ),
         ],
       ),
@@ -192,8 +196,122 @@ class _BoardGamesHubSheetState extends State<_BoardGamesHubSheet> {
   }
 }
 
+/// Shared Invite / Join / Ready -> Play Together Bar for Carrom & Ludo
+class _MultiplayerLobbyStrip extends StatelessWidget {
+  final String gameId;
+  final Map<String, dynamic> lobby;
+  final String myUid;
+  final VoidCallback onInvite;
+  final void Function(String slot) onJoinSlot;
+  final VoidCallback onToggleReady;
+
+  const _MultiplayerLobbyStrip({
+    required this.gameId,
+    required this.lobby,
+    required this.myUid,
+    required this.onInvite,
+    required this.onJoinSlot,
+    required this.onToggleReady,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final players = lobby['players'] is Map ? Map<String, dynamic>.from(lobby['players'] as Map) : <String, dynamic>{};
+    final p1 = players['p1'] is Map ? Map<String, dynamic>.from(players['p1'] as Map) : null;
+    final p2 = players['p2'] is Map ? Map<String, dynamic>.from(players['p2'] as Map) : null;
+    final phase = lobby['phase']?.toString() ?? 'idle';
+    final amP1 = p1?['userId']?.toString() == myUid && myUid.isNotEmpty;
+    final amP2 = p2?['userId']?.toString() == myUid && myUid.isNotEmpty;
+    final amSeated = amP1 || amP2;
+    final amReady = (amP1 && p1?['ready'] == true) || (amP2 && p2?['ready'] == true);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: phase == 'playing' ? Colors.greenAccent.withValues(alpha: 0.55) : Colors.amberAccent.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () => onJoinSlot('p1'),
+              child: Text(
+                p1 != null ? '👑 ${p1['displayName']} ${p1['ready'] == true ? "✓" : ""}' : '+ Join P1',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: amP1 ? Colors.amberAccent : Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const Text(' VS ', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+          Expanded(
+            child: InkWell(
+              onTap: () => onJoinSlot('p2'),
+              child: Text(
+                p2 != null ? '⚔️ ${p2['displayName']} ${p2['ready'] == true ? "✓" : ""}' : '+ Join P2',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: amP2 ? Colors.cyanAccent : Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            onTap: onInvite,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.purpleAccent.withValues(alpha: 0.28),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.6)),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.person_add_alt_1_rounded, size: 13, color: Colors.white),
+                  SizedBox(width: 3),
+                  Text('Invite', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+          ),
+          if (amSeated && phase != 'playing') ...[
+            const SizedBox(width: 4),
+            InkWell(
+              onTap: onToggleReady,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: amReady ? Colors.green : Colors.amberAccent,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  amReady ? 'Ready ✓' : 'Play ▶',
+                  style: TextStyle(
+                    color: amReady ? Colors.white : Colors.black,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 // ============================================================================
-// 1. ROYAL 2-PLAYER ROOM MULTIPLAYER CARROM PHYSICS ARENA
+// 1. PRO CARROM POOL ARENA (4-Side Baselines, Foul Arrows, Queen Cover Rule, 2P Sync)
 // ============================================================================
 enum _CarromPieceKind { white, black, queen, striker }
 
@@ -213,13 +331,7 @@ class _CarromDisc {
     required this.radius,
   });
 
-  Map<String, dynamic> toJson() => {
-        'k': kind.name,
-        'x': x,
-        'y': y,
-        'r': radius,
-        'p': pocketed,
-      };
+  Map<String, dynamic> toJson() => {'k': kind.name, 'x': x, 'y': y, 'r': radius, 'p': pocketed};
 }
 
 class _RealCarromArena extends StatefulWidget {
@@ -247,18 +359,18 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
   Offset? _dragCurrent;
   Offset? _remoteAimDelta;
   bool _moving = false;
-  bool _playerTurn = true; // true = White (Host/P1), false = Black (P2 or AI)
+  bool _playerTurn = true;
   bool _matchEnded = false;
   int _playerScore = 0;
   int _aiScore = 0;
-  String _status = 'Royal Table Ready • Join White or Black!';
+  bool _pendingQueenCoverByWhite = false;
+  bool _pendingQueenCoverByBlack = false;
+  String _status = 'Pro Carrom • Invite a friend or shoot vs AI!';
 
-  // 2-Player Room Sync State
-  String? _hostUserId;
-  String _hostName = 'Player 1';
-  String? _guestUserId;
-  String _guestName = 'Join Black';
+  Map<String, dynamic> _lobby = {};
   int _lastAimSentMs = 0;
+  StreamSubscription<Map<String, dynamic>>? _subLobby;
+  StreamSubscription<Map<String, dynamic>>? _subStarted;
   StreamSubscription<Map<String, dynamic>>? _subUpdated;
   StreamSubscription<Map<String, dynamic>>? _subAim;
   StreamSubscription<Map<String, dynamic>>? _subShot;
@@ -273,22 +385,24 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
 
   bool get _hasLiveRoom => widget.rt != null && widget.roomId != null && widget.roomId!.isNotEmpty;
   String get _myUid => widget.app.user?.id ?? '';
+
+  String? get _p1Uid => ((_lobby['players'] as Map?)?['p1'] as Map?)?['userId']?.toString();
+  String? get _p2Uid => ((_lobby['players'] as Map?)?['p2'] as Map?)?['userId']?.toString();
+  String get _p1Name => ((_lobby['players'] as Map?)?['p1'] as Map?)?['displayName']?.toString() ?? 'Player 1';
+  String get _p2Name => ((_lobby['players'] as Map?)?['p2'] as Map?)?['displayName']?.toString() ?? 'AI Bot';
+
   String get _myRole {
-    if (_myUid.isNotEmpty && _hostUserId == _myUid) return 'white';
-    if (_myUid.isNotEmpty && _guestUserId == _myUid) return 'black';
+    if (_myUid.isNotEmpty && _p1Uid == _myUid) return 'white';
+    if (_myUid.isNotEmpty && _p2Uid == _myUid) return 'black';
     return 'spectator';
   }
-  bool get _isTwoPlayerLive => _hasLiveRoom && _hostUserId != null && _guestUserId != null;
+
+  bool get _isTwoPlayerLive => _hasLiveRoom && _p1Uid != null && _p2Uid != null;
 
   bool get _canLocalShoot {
     if (_moving || _matchEnded) return false;
-    if (!_hasLiveRoom) return _playerTurn;
-    if (_isTwoPlayerLive) {
-      return (_playerTurn && _myRole == 'white') || (!_playerTurn && _myRole == 'black');
-    }
-    if (_myRole == 'black') return !_playerTurn;
-    if (_myRole == 'white') return _playerTurn;
-    return _playerTurn && _hostUserId == null;
+    if (!_hasLiveRoom || !_isTwoPlayerLive) return _playerTurn;
+    return (_playerTurn && _myRole == 'white') || (!_playerTurn && _myRole == 'black');
   }
 
   @override
@@ -296,13 +410,13 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
     super.initState();
     _resetLocalDiscs();
     _ticker = createTicker(_onTick)..start();
-    if (_hasLiveRoom) {
-      _wireRoomCarromSync();
-    }
+    if (_hasLiveRoom) _wireRoomSync();
   }
 
   @override
   void dispose() {
+    _subLobby?.cancel();
+    _subStarted?.cancel();
     _subUpdated?.cancel();
     _subAim?.cancel();
     _subShot?.cancel();
@@ -310,16 +424,57 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
     super.dispose();
   }
 
-  Future<void> _wireRoomCarromSync() async {
+  Future<void> _wireRoomSync() async {
     final rt = widget.rt!;
+    _subLobby = rt.gameLobbyUpdatedStream.listen((data) {
+      final l = data['lobby'];
+      if (l is Map && l['gameId'] == 'carrom' && mounted) {
+        setState(() {
+          _lobby = Map<String, dynamic>.from(l);
+          if (l['status'] != null) _status = l['status'].toString();
+          if (data['reset'] == true) _resetLocalDiscs();
+        });
+      }
+    });
+    _subStarted = rt.gameMatchStartedStream.listen((data) {
+      if (data['gameId'] == 'carrom' && mounted) {
+        final l = data['lobby'];
+        setState(() {
+          if (l is Map) _lobby = Map<String, dynamic>.from(l);
+          _resetLocalDiscs();
+          _status = '🔴 Both Players Ready! $_p1Name (White) Break Shot!';
+        });
+      }
+    });
     _subUpdated = rt.carromUpdatedStream.listen((payload) {
       if (!mounted) return;
       final c = payload['carrom'] is Map ? Map<String, dynamic>.from(payload['carrom'] as Map) : payload;
-      _applyServerCarromState(c, forceReset: payload['reset'] == true);
+      setState(() {
+        _playerScore = (c['hostScore'] as num?)?.toInt() ?? _playerScore;
+        _aiScore = (c['guestScore'] as num?)?.toInt() ?? _aiScore;
+        _playerTurn = c['turn']?.toString() != 'black';
+        _strikerX = (c['strikerX'] as num?)?.toDouble() ?? _strikerX;
+        if (c['status'] != null) _status = c['status'].toString();
+        if (payload['reset'] == true) {
+          _resetLocalDiscs();
+        } else if (!_moving && c['discs'] is List && (c['discs'] as List).isNotEmpty) {
+          _discs.clear();
+          for (final raw in (c['discs'] as List)) {
+            if (raw is! Map) continue;
+            final kStr = raw['k']?.toString() ?? 'white';
+            final kind = _CarromPieceKind.values.firstWhere((e) => e.name == kStr, orElse: () => _CarromPieceKind.white);
+            _discs.add(_CarromDisc(
+              kind: kind,
+              x: (raw['x'] as num?)?.toDouble() ?? 0.5,
+              y: (raw['y'] as num?)?.toDouble() ?? 0.5,
+              radius: (raw['r'] as num?)?.toDouble() ?? 0.026,
+            )..pocketed = raw['p'] == true);
+          }
+        }
+      });
     });
     _subAim = rt.carromAimStream.listen((data) {
-      if (!mounted) return;
-      if (data['userId']?.toString() == _myUid) return;
+      if (!mounted || data['userId']?.toString() == _myUid) return;
       setState(() {
         _strikerX = (data['strikerX'] as num?)?.toDouble() ?? _strikerX;
         if (!_moving) {
@@ -332,8 +487,7 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
       });
     });
     _subShot = rt.carromShotStream.listen((data) {
-      if (!mounted) return;
-      if (data['userId']?.toString() == _myUid) return;
+      if (!mounted || data['userId']?.toString() == _myUid) return;
       final s = _striker;
       s.pocketed = false;
       s.x = (data['strikerX'] as num?)?.toDouble() ?? s.x;
@@ -345,69 +499,56 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
       setState(() {});
     });
 
-    final ack = await rt.emitWithAck('carrom:state', {'roomId': widget.roomId});
-    if (mounted && ack?['ok'] == true && ack?['carrom'] is Map) {
-      _applyServerCarromState(Map<String, dynamic>.from(ack!['carrom'] as Map));
+    final ack = await rt.emitWithAck('game:lobby_state', {'roomId': widget.roomId, 'gameId': 'carrom'});
+    if (mounted && ack?['ok'] == true && ack?['lobby'] is Map) {
+      setState(() => _lobby = Map<String, dynamic>.from(ack!['lobby'] as Map));
     }
   }
 
-  void _applyServerCarromState(Map<String, dynamic> c, {bool forceReset = false}) {
-    setState(() {
-      _hostUserId = c['hostUserId']?.toString();
-      _hostName = c['hostName']?.toString() ?? 'Player 1';
-      _guestUserId = c['guestUserId']?.toString();
-      _guestName = c['guestName']?.toString() ?? 'Join Black';
-      _playerScore = (c['hostScore'] as num?)?.toInt() ?? _playerScore;
-      _aiScore = (c['guestScore'] as num?)?.toInt() ?? _aiScore;
-      _playerTurn = c['turn']?.toString() != 'black';
-      _strikerX = (c['strikerX'] as num?)?.toDouble() ?? _strikerX;
-      if (c['status'] != null) _status = c['status'].toString();
-      if (forceReset) {
-        _resetLocalDiscs();
-      } else if (!_moving && c['discs'] is List && (c['discs'] as List).isNotEmpty) {
-        _discs.clear();
-        for (final raw in (c['discs'] as List)) {
-          if (raw is! Map) continue;
-          final kStr = raw['k']?.toString() ?? 'white';
-          final kind = _CarromPieceKind.values.firstWhere((e) => e.name == kStr, orElse: () => _CarromPieceKind.white);
-          final disc = _CarromDisc(
-            kind: kind,
-            x: (raw['x'] as num?)?.toDouble() ?? 0.5,
-            y: (raw['y'] as num?)?.toDouble() ?? 0.5,
-            radius: (raw['r'] as num?)?.toDouble() ?? 0.026,
-          )..pocketed = raw['p'] == true;
-          _discs.add(disc);
-        }
-      }
+  Future<void> _sendRoomInvite() async {
+    if (!_hasLiveRoom) return;
+    await widget.rt!.emitWithAck('game:invite', {
+      'roomId': widget.roomId,
+      'gameId': 'carrom',
+      'fromUserId': _myUid,
+      'fromName': widget.app.user?.displayName ?? 'Player',
     });
+    if (mounted) setState(() => _status = '📩 Invitation sent in room chat! Waiting for challenger...');
   }
 
-  Future<void> _joinRole(String role) async {
+  Future<void> _joinSlot(String slot) async {
     if (!_hasLiveRoom) return;
-    final ack = await widget.rt!.emitWithAck('carrom:join', {
+    await widget.rt!.emitWithAck('game:join', {
       'roomId': widget.roomId,
+      'gameId': 'carrom',
       'userId': _myUid,
       'displayName': widget.app.user?.displayName ?? 'Player',
-      'preferredRole': role,
+      'slot': slot,
+      'autoReady': true,
     });
-    if (mounted && ack?['ok'] == true && ack?['carrom'] is Map) {
-      _applyServerCarromState(Map<String, dynamic>.from(ack!['carrom'] as Map));
-    }
+  }
+
+  Future<void> _toggleReady() async {
+    if (!_hasLiveRoom) return;
+    await widget.rt!.emitWithAck('game:ready', {
+      'roomId': widget.roomId,
+      'gameId': 'carrom',
+      'userId': _myUid,
+      'ready': true,
+    });
   }
 
   void _resetLocalDiscs() {
     _discs.clear();
     _playerScore = 0;
     _aiScore = 0;
+    _pendingQueenCoverByWhite = false;
+    _pendingQueenCoverByBlack = false;
     _playerTurn = true;
     _matchEnded = false;
     _moving = false;
     _strikerX = 0.5;
     _remoteAimDelta = null;
-    _status = _isTwoPlayerLive
-        ? 'LIVE 2P Match • $_hostName (White) Turn!'
-        : 'Royal Match • Slide striker & pull back to shoot!';
-    // Ruby Crown Queen in dead center
     _discs.add(_CarromDisc(kind: _CarromPieceKind.queen, x: 0.5, y: 0.5, radius: 0.027));
     for (int i = 0; i < 6; i++) {
       final a = i * math.pi / 3;
@@ -426,18 +567,6 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
       ));
     }
     _discs.add(_CarromDisc(kind: _CarromPieceKind.striker, x: _strikerX, y: 0.825, radius: 0.036));
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _resetBoard() async {
-    _resetLocalDiscs();
-    if (_hasLiveRoom) {
-      await widget.rt!.emitWithAck('carrom:reset', {
-        'roomId': widget.roomId,
-        'hostScore': 0,
-        'guestScore': 0,
-      });
-    }
   }
 
   _CarromDisc get _striker => _discs.firstWhere((d) => d.kind == _CarromPieceKind.striker);
@@ -452,7 +581,6 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
         if (d.pocketed) continue;
         d.x += d.vx / 3.0;
         d.y += d.vy / 3.0;
-
         final minC = 0.055 + d.radius;
         final maxC = 0.945 - d.radius;
         if (d.x < minC) {
@@ -469,7 +597,6 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
           d.y = maxC;
           d.vy = -d.vy.abs() * 0.85;
         }
-
         for (final p in _pockets) {
           final dx = d.x - p.dx;
           final dy = d.y - p.dy;
@@ -482,7 +609,6 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
           }
         }
       }
-
       for (int i = 0; i < _discs.length; i++) {
         final a = _discs[i];
         if (a.pocketed) continue;
@@ -502,19 +628,16 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
             a.y -= ny * overlap;
             b.x += nx * overlap;
             b.y += ny * overlap;
-
-            final rvx = b.vx - a.vx;
-            final rvy = b.vy - a.vy;
-            final velAlongNormal = rvx * nx + rvy * ny;
+            final velAlongNormal = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
             if (velAlongNormal < 0) {
               const restitution = 0.91;
-              final massA = a.kind == _CarromPieceKind.striker ? 1.55 : 1.0;
-              final massB = b.kind == _CarromPieceKind.striker ? 1.55 : 1.0;
-              final impulse = -(1 + restitution) * velAlongNormal / (1 / massA + 1 / massB);
-              a.vx -= (impulse / massA) * nx;
-              a.vy -= (impulse / massA) * ny;
-              b.vx += (impulse / massB) * nx;
-              b.vy += (impulse / massB) * ny;
+              final mA = a.kind == _CarromPieceKind.striker ? 1.55 : 1.0;
+              final mB = b.kind == _CarromPieceKind.striker ? 1.55 : 1.0;
+              final imp = -(1 + restitution) * velAlongNormal / (1 / mA + 1 / mB);
+              a.vx -= (imp / mA) * nx;
+              a.vy -= (imp / mA) * ny;
+              b.vx += (imp / mB) * nx;
+              b.vy += (imp / mB) * ny;
             }
           }
         }
@@ -534,6 +657,7 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
     }
 
     bool scoredOwn = false;
+    bool strikerFouled = false;
     for (final pk in pocketedKinds) {
       if (pk == _CarromPieceKind.white) {
         _playerScore += 10;
@@ -543,12 +667,16 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
         if (!_playerTurn) scoredOwn = true;
       } else if (pk == _CarromPieceKind.queen) {
         if (_playerTurn) {
-          _playerScore += 25;
+          _pendingQueenCoverByWhite = true;
+          scoredOwn = true;
+          _status = '👑 Queen Pocketed! Cover by sinking a White coin!';
         } else {
-          _aiScore += 25;
+          _pendingQueenCoverByBlack = true;
+          scoredOwn = true;
+          _status = '👑 Queen Pocketed! Cover by sinking a Black coin!';
         }
-        scoredOwn = true;
       } else if (pk == _CarromPieceKind.striker) {
+        strikerFouled = true;
         if (_playerTurn) {
           _playerScore = math.max(0, _playerScore - 5);
         } else {
@@ -559,20 +687,46 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
 
     if (!anyMoving) {
       _moving = false;
+      // Queen Cover Rule check
+      if (_playerTurn && _pendingQueenCoverByWhite) {
+        if (pocketedKinds.contains(_CarromPieceKind.white) && !strikerFouled) {
+          _playerScore += 25;
+          _pendingQueenCoverByWhite = false;
+          _status = '👑 Queen Covered! +25 Bonus!';
+        } else if (!pocketedKinds.contains(_CarromPieceKind.queen)) {
+          _pendingQueenCoverByWhite = false;
+          final q = _discs.firstWhere((d) => d.kind == _CarromPieceKind.queen);
+          q.pocketed = false;
+          q.x = 0.5;
+          q.y = 0.5;
+          _status = 'Queen not covered — returned to center spot.';
+        }
+      } else if (!_playerTurn && _pendingQueenCoverByBlack) {
+        if (pocketedKinds.contains(_CarromPieceKind.black) && !strikerFouled) {
+          _aiScore += 25;
+          _pendingQueenCoverByBlack = false;
+          _status = '👑 Queen Covered by Black! +25 Bonus!';
+        } else if (!pocketedKinds.contains(_CarromPieceKind.queen)) {
+          _pendingQueenCoverByBlack = false;
+          final q = _discs.firstWhere((d) => d.kind == _CarromPieceKind.queen);
+          q.pocketed = false;
+          q.x = 0.5;
+          q.y = 0.5;
+        }
+      }
+
       final whitesLeft = _discs.where((d) => !d.pocketed && d.kind == _CarromPieceKind.white).length;
       final blacksLeft = _discs.where((d) => !d.pocketed && d.kind == _CarromPieceKind.black).length;
       if (whitesLeft == 0 || blacksLeft == 0) {
         _matchEnded = true;
         final whiteWon = whitesLeft == 0 || _playerScore >= _aiScore;
         final iWon = _myRole == 'black' ? !whiteWon : whiteWon;
-        _status = whiteWon ? '👑 $_hostName (White) Crowned Winner!' : '👑 ${_isTwoPlayerLive ? _guestName : "AI"} (Black) Won!';
+        _status = whiteWon ? '👑 $_p1Name (White) Won!' : '👑 $_p2Name (Black) Won!';
         if (_myRole != 'spectator' || !_hasLiveRoom) {
           widget.onMatchFinished(iWon);
         }
       } else {
-        if (!scoredOwn) {
-          _playerTurn = !_playerTurn;
-        }
+        if (!scoredOwn || strikerFouled) _playerTurn = !_playerTurn;
         final s = _striker;
         s.pocketed = false;
         s.vx = 0;
@@ -580,9 +734,9 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
         s.x = _strikerX.clamp(0.18, 0.82);
         s.y = _playerTurn ? 0.825 : 0.175;
         if (_isTwoPlayerLive) {
-          _status = _playerTurn ? 'White Turn: $_hostName' : 'Black Turn: $_guestName';
+          _status = _playerTurn ? 'White Turn: $_p1Name' : 'Black Turn: $_p2Name';
         } else if (_playerTurn) {
-          _status = 'Your Turn (White) • Aim & strike!';
+          _status = 'Your Turn (White) • Pull striker back to shoot!';
         } else {
           _status = '🤖 AI Striker aiming...';
           Future.delayed(const Duration(milliseconds: 650), _executeAiShot);
@@ -627,78 +781,37 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
     return Column(
       children: [
         if (_hasLiveRoom)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _joinRole('white'),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: _myRole == 'white' ? Colors.amber.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: _playerTurn ? Colors.amberAccent : Colors.white24),
-                      ),
-                      child: Text(
-                        '👑 ${_hostUserId != null ? _hostName : "Join White"} ($_playerScore)',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  onPressed: _resetBoard,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  constraints: const BoxConstraints(),
-                  tooltip: 'Reset Match',
-                  icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.amberAccent),
-                ),
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _joinRole('black'),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: _myRole == 'black' ? Colors.cyan.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: !_playerTurn ? Colors.cyanAccent : Colors.white24),
-                      ),
-                      child: Text(
-                        '⚔️ ${_guestUserId != null ? _guestName : "Challenge P2"} ($_aiScore)',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          )
-        else
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _scorePill('You (White)', _playerScore, Colors.white),
-              TextButton.icon(
-                onPressed: _resetBoard,
-                icon: const Icon(Icons.refresh_rounded, size: 16, color: Colors.amberAccent),
-                label: const Text('Reset', style: TextStyle(color: Colors.amberAccent, fontSize: 12)),
-              ),
-              _scorePill('AI (Black)', _aiScore, Colors.orangeAccent),
-            ],
+          _MultiplayerLobbyStrip(
+            gameId: 'carrom',
+            lobby: _lobby,
+            myUid: _myUid,
+            onInvite: _sendRoomInvite,
+            onJoinSlot: _joinSlot,
+            onToggleReady: _toggleReady,
           ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('⚪ $_p1Name: $_playerScore', style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold)),
+            TextButton.icon(
+              onPressed: () {
+                setState(_resetLocalDiscs);
+                if (_hasLiveRoom) {
+                  widget.rt!.emitWithAck('carrom:reset', {'roomId': widget.roomId, 'hostScore': 0, 'guestScore': 0});
+                }
+              },
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              icon: const Icon(Icons.refresh_rounded, size: 15, color: Colors.amberAccent),
+              label: const Text('Reset', style: TextStyle(color: Colors.amberAccent, fontSize: 11.5)),
+            ),
+            Text('⚫ $_p2Name: $_aiScore', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11.5, fontWeight: FontWeight.bold)),
+          ],
+        ),
         Text(
           _status,
           textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 5),
@@ -815,19 +928,6 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
       ],
     );
   }
-
-  Widget _scorePill(String title, int score, Color color) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.45)),
-        ),
-        child: Text(
-          '$title: $score',
-          style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.bold),
-        ),
-      );
 }
 
 class _CarromBoardPainter extends CustomPainter {
@@ -853,7 +953,6 @@ class _CarromBoardPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
     final rect = Rect.fromLTWH(0, 0, s, s);
-    // Royal Rosewood Carved Frame with Metallic Gold Bevel
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, const Radius.circular(20)),
       Paint()
@@ -871,7 +970,6 @@ class _CarromBoardPainter extends CustomPainter {
         ..strokeWidth = 2.0,
     );
 
-    // Satin Hand-Polished Royal Playing Wood Surface with Radial Glow
     final inner = rect.deflate(s * 0.052);
     canvas.drawRRect(
       RRect.fromRectAndRadius(inner, const Radius.circular(11)),
@@ -889,9 +987,27 @@ class _CarromBoardPainter extends CustomPainter {
         ..strokeWidth = 2.2,
     );
 
-    // Ornate Royal Mandala Center Star & Circles
+    // Pro 4 Corner Diagonal Foul Arrows + Semi-Circular Arcs
+    final foulPaint = Paint()
+      ..color = const Color(0xFF5D2A13).withValues(alpha: 0.65)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    final diagOffsets = [
+      const Offset(0.145, 0.145),
+      const Offset(0.855, 0.145),
+      const Offset(0.145, 0.855),
+      const Offset(0.855, 0.855),
+    ];
+    for (int i = 0; i < 4; i++) {
+      final start = Offset(s * 0.5 + (diagOffsets[i].dx - 0.5) * s * 0.45, s * 0.5 + (diagOffsets[i].dy - 0.5) * s * 0.45);
+      final end = Offset(diagOffsets[i].dx * s, diagOffsets[i].dy * s);
+      canvas.drawLine(start, end, foulPaint);
+      canvas.drawCircle(end, s * 0.025, foulPaint);
+    }
+
+    // Center Mandala Star
     final center = Offset(s * 0.5, s * 0.5);
-    canvas.drawCircle(center, s * 0.15, Paint()..color = const Color(0xFF9E1F28).withValues(alpha: 0.10));
+    canvas.drawCircle(center, s * 0.148, Paint()..color = const Color(0xFF9E1F28).withValues(alpha: 0.10));
     canvas.drawCircle(
       center,
       s * 0.148,
@@ -908,32 +1024,24 @@ class _CarromBoardPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.2,
     );
-    // 8-Point Royal Starburst
     for (int i = 0; i < 8; i++) {
       final a = i * math.pi / 4;
       final tip = Offset(center.dx + math.cos(a) * s * 0.125, center.dy + math.sin(a) * s * 0.125);
       final left = Offset(center.dx + math.cos(a + 0.22) * s * 0.038, center.dy + math.sin(a + 0.22) * s * 0.038);
-      final right = Offset(center.dx + math.cos(a - 0.22) * s * 0.038, center.dy + math.sin(a - 0.22) * s * 0.038);
       final p = Path()
         ..moveTo(center.dx, center.dy)
         ..lineTo(left.dx, left.dy)
         ..lineTo(tip.dx, tip.dy)
         ..close();
       canvas.drawPath(p, Paint()..color = (i.isEven ? const Color(0xFFB71C1C) : const Color(0xFFD4AF37)).withValues(alpha: 0.72));
-      final p2 = Path()
-        ..moveTo(center.dx, center.dy)
-        ..lineTo(right.dx, right.dy)
-        ..lineTo(tip.dx, tip.dy)
-        ..close();
-      canvas.drawPath(p2, Paint()..color = const Color(0xFF4A180D).withValues(alpha: 0.25));
     }
     canvas.drawCircle(center, s * 0.030, Paint()..color = const Color(0xFFD4AF37));
     canvas.drawCircle(center, s * 0.022, Paint()..color = const Color(0xFFB71C1C));
 
-    // Gold & Rosewood Royal Baselines + Corner Diagonal Foul Arrows
+    // Official 4-Side Baselines & Red-Gold End Circles
     final linePaint = Paint()
       ..color = const Color(0xFF4A2511)
-      ..strokeWidth = 1.6;
+      ..strokeWidth = 1.5;
     for (final yFrac in [0.175, 0.825]) {
       canvas.drawLine(Offset(s * 0.19, s * yFrac - s * 0.015), Offset(s * 0.81, s * yFrac - s * 0.015), linePaint);
       canvas.drawLine(Offset(s * 0.19, s * yFrac + s * 0.015), Offset(s * 0.81, s * yFrac + s * 0.015), linePaint);
@@ -942,15 +1050,23 @@ class _CarromBoardPainter extends CustomPainter {
         canvas.drawCircle(Offset(s * xFrac, s * yFrac), s * 0.012, Paint()..color = const Color(0xFFB71C1C));
       }
     }
+    for (final xFrac in [0.175, 0.825]) {
+      canvas.drawLine(Offset(s * xFrac - s * 0.015, s * 0.21), Offset(s * xFrac - s * 0.015, s * 0.79), linePaint);
+      canvas.drawLine(Offset(s * xFrac + s * 0.015, s * 0.21), Offset(s * xFrac + s * 0.015, s * 0.79), linePaint);
+      for (final yFrac in [0.21, 0.79]) {
+        canvas.drawCircle(Offset(s * xFrac, s * yFrac), s * 0.015, Paint()..color = const Color(0xFFD4AF37));
+        canvas.drawCircle(Offset(s * xFrac, s * yFrac), s * 0.010, Paint()..color = const Color(0xFFB71C1C));
+      }
+    }
 
-    // 4 Brass-Rimmed Recessed Corner Pockets
+    // 4 Brass-Rimmed Corner Pockets
     for (final p in pockets) {
       final pc = Offset(p.dx * s, p.dy * s);
       canvas.drawCircle(pc, pocketRadius * s * 1.12, Paint()..color = const Color(0xFFD4AF37));
       canvas.drawCircle(pc, pocketRadius * s, Paint()..color = const Color(0xFF120B12));
     }
 
-    // Aim Laser Sight + Power Ring (Local Drag OR Remote Challenger Aim)
+    // Aim Laser + Power Halo
     Offset? aimVec;
     if (dragStart != null && dragCurrent != null) {
       aimVec = dragStart! - dragCurrent!;
@@ -966,9 +1082,9 @@ class _CarromBoardPainter extends CustomPainter {
         origin,
         s * 0.055 + math.min(aimVec.distance * 0.18, s * 0.05),
         Paint()
-          ..color = const Color(0xFFFFD54F).withValues(alpha: 0.45)
+          ..color = const Color(0xFFFFD54F).withValues(alpha: 0.50)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5,
+          ..strokeWidth = 2.6,
       );
       canvas.drawLine(
         origin,
@@ -981,7 +1097,7 @@ class _CarromBoardPainter extends CustomPainter {
       canvas.drawCircle(guideEnd, 5.0, Paint()..color = const Color(0xFFFFD54F));
     }
 
-    // Glossy Carved Coins & Striker
+    // Coins & Striker
     for (final d in discs) {
       if (d.pocketed) continue;
       final c = Offset(d.x * s, d.y * s);
@@ -1016,7 +1132,6 @@ class _CarromBoardPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.0,
       );
-      // Specular metallic highlight arc
       canvas.drawCircle(Offset(c.dx - r * 0.25, c.dy - r * 0.25), r * 0.22, Paint()..color = Colors.white.withValues(alpha: 0.32));
     }
   }
@@ -1026,12 +1141,20 @@ class _CarromBoardPainter extends CustomPainter {
 }
 
 // ============================================================================
-// 2. ROYAL LUDO BOARD WITH SCULPTED HORSE KNIGHT GOTI + 3D ANIMATED DICE
+// 2. PRO ROYAL LUDO BOARD (Corner Dual 3D Spinning Dice, No Clutter Text, Horse Knights, 2P Sync)
 // ============================================================================
 class _RoyalLudoArena extends StatefulWidget {
+  final AppState app;
+  final String? roomId;
+  final RealtimeService? rt;
   final ValueChanged<bool> onMatchFinished;
 
-  const _RoyalLudoArena({required this.onMatchFinished});
+  const _RoyalLudoArena({
+    required this.app,
+    this.roomId,
+    this.rt,
+    required this.onMatchFinished,
+  });
 
   @override
   State<_RoyalLudoArena> createState() => _RoyalLudoArenaState();
@@ -1058,37 +1181,138 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
   List<int> _redTokens = [-1, -1, -1, -1];
   List<int> _yellowTokens = [-1, -1, -1, -1];
   bool _redTurn = true;
-  int? _dice;
-  bool _rollingDice = false;
+  int? _p1Dice;
+  int? _p2Dice;
+  bool _p1Rolling = false;
+  bool _p2Rolling = false;
   bool _waitingMove = false;
   bool _ended = false;
-  String _status = 'Royal Ludo • Tap 3D Dice to start your Knights!';
+  Map<String, dynamic> _lobby = {};
+  StreamSubscription<Map<String, dynamic>>? _subLobby;
+  StreamSubscription<Map<String, dynamic>>? _subStarted;
+  StreamSubscription<Map<String, dynamic>>? _subRoll;
+  StreamSubscription<Map<String, dynamic>>? _subUpdated;
 
   static const Set<int> _safeGlobalIndices = {0, 8, 13, 21, 26, 34, 39, 47};
+
+  bool get _hasLiveRoom => widget.rt != null && widget.roomId != null && widget.roomId!.isNotEmpty;
+  String get _myUid => widget.app.user?.id ?? '';
+  String? get _p1Uid => ((_lobby['players'] as Map?)?['p1'] as Map?)?['userId']?.toString();
+  String? get _p2Uid => ((_lobby['players'] as Map?)?['p2'] as Map?)?['userId']?.toString();
+  String get _p1Name => ((_lobby['players'] as Map?)?['p1'] as Map?)?['displayName']?.toString() ?? 'You (Red)';
+  String get _p2Name => ((_lobby['players'] as Map?)?['p2'] as Map?)?['displayName']?.toString() ?? 'AI (Gold)';
+  bool get _isTwoPlayerLive => _hasLiveRoom && _p1Uid != null && _p2Uid != null;
+  String get _myRole {
+    if (_myUid.isNotEmpty && _p1Uid == _myUid) return 'p1';
+    if (_myUid.isNotEmpty && _p2Uid == _myUid) return 'p2';
+    return 'spectator';
+  }
+
+  bool get _canRollMyDice {
+    if (_ended || _waitingMove || _p1Rolling || _p2Rolling) return false;
+    if (!_isTwoPlayerLive) return _redTurn;
+    return (_redTurn && _myRole == 'p1') || (!_redTurn && _myRole == 'p2');
+  }
 
   @override
   void initState() {
     super.initState();
-    _diceCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
+    _diceCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+    if (_hasLiveRoom) _wireLudoSync();
   }
 
   @override
   void dispose() {
+    _subLobby?.cancel();
+    _subStarted?.cancel();
+    _subRoll?.cancel();
+    _subUpdated?.cancel();
     _diceCtrl.dispose();
     super.dispose();
   }
 
-  void _resetLudo() {
-    setState(() {
-      _redTokens = [-1, -1, -1, -1];
-      _yellowTokens = [-1, -1, -1, -1];
-      _redTurn = true;
-      _dice = null;
-      _rollingDice = false;
-      _waitingMove = false;
-      _ended = false;
-      _status = 'Royal Ludo • Roll the 3D Dice!';
+  Future<void> _wireLudoSync() async {
+    final rt = widget.rt!;
+    _subLobby = rt.gameLobbyUpdatedStream.listen((data) {
+      final l = data['lobby'];
+      if (l is Map && l['gameId'] == 'ludo' && mounted) {
+        _applyLobbySnapshot(Map<String, dynamic>.from(l));
+      }
     });
+    _subStarted = rt.gameMatchStartedStream.listen((data) {
+      if (data['gameId'] == 'ludo' && mounted) {
+        final l = data['lobby'];
+        setState(() {
+          if (l is Map) _lobby = Map<String, dynamic>.from(l);
+          _resetLudoStateOnly();
+        });
+      }
+    });
+    _subRoll = rt.ludoRollStream.listen((data) {
+      if (!mounted || data['userId']?.toString() == _myUid) return;
+      final isP2 = data['byRole']?.toString() == 'p2';
+      final isRolling = data['rolling'] == true;
+      final rolled = (data['dice'] as num?)?.toInt();
+      if (isRolling) {
+        setState(() {
+          if (isP2) {
+            _p2Rolling = true;
+          } else {
+            _p1Rolling = true;
+          }
+        });
+        _diceCtrl.forward(from: 0);
+      } else {
+        setState(() {
+          _p1Rolling = false;
+          _p2Rolling = false;
+          if (rolled != null) {
+            if (isP2) {
+              _p2Dice = rolled;
+            } else {
+              _p1Dice = rolled;
+            }
+          }
+        });
+      }
+    });
+    _subUpdated = rt.ludoUpdatedStream.listen((data) {
+      final l = data['lobby'];
+      if (l is Map && mounted) _applyLobbySnapshot(Map<String, dynamic>.from(l));
+    });
+
+    final ack = await rt.emitWithAck('game:lobby_state', {'roomId': widget.roomId, 'gameId': 'ludo'});
+    if (mounted && ack?['ok'] == true && ack?['lobby'] is Map) {
+      _applyLobbySnapshot(Map<String, dynamic>.from(ack!['lobby'] as Map));
+    }
+  }
+
+  void _applyLobbySnapshot(Map<String, dynamic> l) {
+    setState(() {
+      _lobby = l;
+      if (l['redTokens'] is List) _redTokens = (l['redTokens'] as List).map((e) => (e as num).toInt()).toList();
+      if (l['yellowTokens'] is List) _yellowTokens = (l['yellowTokens'] as List).map((e) => (e as num).toInt()).toList();
+      _redTurn = l['turn']?.toString() != 'p2';
+      if (l['p1Dice'] is num) _p1Dice = (l['p1Dice'] as num).toInt();
+      if (l['p2Dice'] is num) _p2Dice = (l['p2Dice'] as num).toInt();
+    });
+  }
+
+  void _resetLudoStateOnly() {
+    _redTokens = [-1, -1, -1, -1];
+    _yellowTokens = [-1, -1, -1, -1];
+    _redTurn = true;
+    _p1Dice = null;
+    _p2Dice = null;
+    _p1Rolling = false;
+    _p2Rolling = false;
+    _waitingMove = false;
+    _ended = false;
+  }
+
+  void _resetLudo() {
+    setState(_resetLudoStateOnly);
+    if (_hasLiveRoom) widget.rt!.emitWithAck('game:reset', {'roomId': widget.roomId, 'gameId': 'ludo'});
   }
 
   List<int> _movableIndices(List<int> tokens, int roll) {
@@ -1104,34 +1328,77 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
     return res;
   }
 
-  Future<void> _rollDice() async {
-    if (_ended || _waitingMove || !_redTurn || _rollingDice) return;
-    setState(() => _rollingDice = true);
+  Future<void> _rollActiveDice() async {
+    if (!_canRollMyDice) return;
+    final myIsP1 = _redTurn;
+    setState(() {
+      if (myIsP1) {
+        _p1Rolling = true;
+      } else {
+        _p2Rolling = true;
+      }
+    });
     _diceCtrl.forward(from: 0);
-    await Future.delayed(const Duration(milliseconds: 340));
+    if (_hasLiveRoom) {
+      widget.rt!.emitRaw('ludo:roll', {
+        'roomId': widget.roomId,
+        'userId': _myUid,
+        'byRole': myIsP1 ? 'p1' : 'p2',
+        'rolling': true,
+      });
+    }
+    await Future.delayed(const Duration(milliseconds: 380));
     if (!mounted) return;
     final roll = 1 + math.Random().nextInt(6);
-    final movable = _movableIndices(_redTokens, roll);
+    if (_hasLiveRoom) {
+      widget.rt!.emitRaw('ludo:roll', {
+        'roomId': widget.roomId,
+        'userId': _myUid,
+        'byRole': myIsP1 ? 'p1' : 'p2',
+        'dice': roll,
+        'rolling': false,
+      });
+    }
+    final activeTokens = myIsP1 ? _redTokens : _yellowTokens;
+    final movable = _movableIndices(activeTokens, roll);
     setState(() {
-      _rollingDice = false;
-      _dice = roll;
+      _p1Rolling = false;
+      _p2Rolling = false;
+      if (myIsP1) {
+        _p1Dice = roll;
+      } else {
+        _p2Dice = roll;
+      }
       if (movable.isEmpty) {
-        _status = 'Rolled $roll • No moves. Switching to Royal AI...';
-        _redTurn = false;
-        Future.delayed(const Duration(milliseconds: 650), _aiTurn);
+        _redTurn = !myIsP1;
+        _syncLudoRoom();
+        if (!_isTwoPlayerLive && !_redTurn) {
+          Future.delayed(const Duration(milliseconds: 620), _aiTurn);
+        }
       } else if (movable.length == 1) {
         _waitingMove = true;
-        _moveToken(true, movable.first);
+        _moveToken(myIsP1, movable.first);
       } else {
         _waitingMove = true;
-        _status = 'Rolled $roll! Tap a glowing Horse Knight to gallop!';
       }
+    });
+  }
+
+  void _syncLudoRoom() {
+    if (!_hasLiveRoom) return;
+    widget.rt!.emitRaw('ludo:sync_snapshot', {
+      'roomId': widget.roomId,
+      'redTokens': _redTokens,
+      'yellowTokens': _yellowTokens,
+      'turn': _redTurn ? 'p1' : 'p2',
+      'p1Dice': _p1Dice,
+      'p2Dice': _p2Dice,
     });
   }
 
   void _moveToken(bool isRed, int idx) {
     if (_ended) return;
-    final roll = _dice ?? 1;
+    final roll = (isRed ? _p1Dice : _p2Dice) ?? 1;
     final mine = isRed ? _redTokens : _yellowTokens;
     final opp = isRed ? _yellowTokens : _redTokens;
     final startOffset = isRed ? 0 : 26;
@@ -1163,55 +1430,43 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
     final yellowWon = _yellowTokens.every((p) => p == 56);
     if (redWon || yellowWon) {
       _ended = true;
-      _status = redWon ? '👑 Your Red Horse Knights Won!' : '🤖 Golden AI Knights reached Home!';
-      widget.onMatchFinished(redWon);
+      _syncLudoRoom();
+      final iWon = _myRole == 'p2' ? yellowWon : redWon;
+      widget.onMatchFinished(iWon);
       setState(() {});
       return;
     }
 
     final bonusTurn = roll == 6 || captured || next == 56;
-    if (isRed) {
-      if (bonusTurn) {
-        _redTurn = true;
-        _status = captured
-            ? '💥 Knight Captured AI! Bonus Dice Roll!'
-            : '🎯 Bonus Roll (${roll == 6 ? "Rolled 6" : "Knight Home!"})!';
-      } else {
-        _redTurn = false;
-        _status = '🤖 Golden AI Knights rolling...';
-        Future.delayed(const Duration(milliseconds: 650), _aiTurn);
-      }
-    } else {
-      if (bonusTurn) {
-        Future.delayed(const Duration(milliseconds: 650), _aiTurn);
-      } else {
-        _redTurn = true;
-        _status = 'Your Turn (Red Knights) • Roll 3D Dice!';
-      }
+    if (!bonusTurn) {
+      _redTurn = !isRed;
+    }
+    _syncLudoRoom();
+    if (!_isTwoPlayerLive && !_redTurn) {
+      Future.delayed(const Duration(milliseconds: 620), _aiTurn);
     }
     setState(() {});
   }
 
   Future<void> _aiTurn() async {
-    if (!mounted || _ended || _redTurn) return;
-    setState(() => _rollingDice = true);
+    if (!mounted || _ended || _redTurn || _isTwoPlayerLive) return;
+    setState(() => _p2Rolling = true);
     _diceCtrl.forward(from: 0);
-    await Future.delayed(const Duration(milliseconds: 300));
+    await Future.delayed(const Duration(milliseconds: 360));
     if (!mounted || _ended || _redTurn) return;
     final roll = 1 + math.Random().nextInt(6);
     final movable = _movableIndices(_yellowTokens, roll);
     setState(() {
-      _rollingDice = false;
-      _dice = roll;
+      _p2Rolling = false;
+      _p2Dice = roll;
     });
     if (movable.isEmpty) {
       _redTurn = true;
-      _status = 'AI rolled $roll (No move). Your Turn!';
       setState(() {});
       return;
     }
     movable.sort((a, b) => _yellowTokens[b].compareTo(_yellowTokens[a]));
-    Future.delayed(const Duration(milliseconds: 450), () {
+    Future.delayed(const Duration(milliseconds: 420), () {
       if (!mounted) return;
       _moveToken(false, movable.first);
     });
@@ -1235,27 +1490,132 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
     return _trackCoords[globalIdx] + const Offset(0.5, 0.5);
   }
 
+  Widget _buildCornerDiceTray({
+    required String playerName,
+    required Color color,
+    required int? diceVal,
+    required bool isRolling,
+    required bool isTurn,
+    required bool canTap,
+    required int homeCount,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: isTurn ? color.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: isTurn ? Colors.amberAccent : Colors.white24, width: isTurn ? 1.6 : 1.0),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                playerName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 11.5),
+              ),
+              Text('🐴 $homeCount/4', style: const TextStyle(color: Colors.white70, fontSize: 10)),
+            ],
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: canTap ? _rollActiveDice : null,
+            child: AnimatedBuilder(
+              animation: _diceCtrl,
+              builder: (_, _) {
+                final t = _diceCtrl.value;
+                final angle = isRolling ? math.sin(t * math.pi * 6) * 0.52 : 0.0;
+                final sc = isRolling ? (1.0 + math.sin(t * math.pi) * 0.24) : 1.0;
+                return Transform.scale(
+                  scale: sc,
+                  child: Transform.rotate(
+                    angle: angle,
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: CustomPaint(
+                        painter: _Royal3DDicePainter(
+                          value: isRolling ? (1 + (t * 6).floor() % 6) : (diceVal ?? 6),
+                          active: isTurn,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final redFinished = _redTokens.where((e) => e == 56).length;
     final yellowFinished = _yellowTokens.where((e) => e == 56).length;
-    final redMovable = (_redTurn && _waitingMove && _dice != null) ? _movableIndices(_redTokens, _dice!).toSet() : <int>{};
+    final redMovable = (_redTurn && _waitingMove && _p1Dice != null && (!_isTwoPlayerLive || _myRole == 'p1'))
+        ? _movableIndices(_redTokens, _p1Dice!).toSet()
+        : <int>{};
+    final yellowMovable = (!_redTurn && _waitingMove && _p2Dice != null && _isTwoPlayerLive && _myRole == 'p2')
+        ? _movableIndices(_yellowTokens, _p2Dice!).toSet()
+        : <int>{};
+
     return Column(
       children: [
+        if (_hasLiveRoom)
+          _MultiplayerLobbyStrip(
+            gameId: 'ludo',
+            lobby: _lobby,
+            myUid: _myUid,
+            onInvite: () => widget.rt!.emitWithAck('game:invite', {
+              'roomId': widget.roomId,
+              'gameId': 'ludo',
+              'fromUserId': _myUid,
+              'fromName': widget.app.user?.displayName ?? 'Player',
+            }),
+            onJoinSlot: (slot) => widget.rt!.emitWithAck('game:join', {
+              'roomId': widget.roomId,
+              'gameId': 'ludo',
+              'userId': _myUid,
+              'displayName': widget.app.user?.displayName ?? 'Player',
+              'slot': slot,
+              'autoReady': true,
+            }),
+            onToggleReady: () => widget.rt!.emitWithAck('game:ready', {
+              'roomId': widget.roomId,
+              'gameId': 'ludo',
+              'userId': _myUid,
+              'ready': true,
+            }),
+          ),
+        // Top Corner: Opponent Player 2 Dice Tray + Refresh
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('🐴 Red Knights: $redFinished/4', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 12)),
             TextButton.icon(
               onPressed: _resetLudo,
-              icon: const Icon(Icons.refresh_rounded, size: 16, color: Colors.amberAccent),
-              label: const Text('New Match', style: TextStyle(color: Colors.amberAccent, fontSize: 12)),
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              icon: const Icon(Icons.refresh_rounded, size: 15, color: Colors.amberAccent),
+              label: const Text('New', style: TextStyle(color: Colors.amberAccent, fontSize: 11.5)),
             ),
-            Text('🐴 Gold AI: $yellowFinished/4', style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12)),
+            _buildCornerDiceTray(
+              playerName: _p2Name,
+              color: Colors.amberAccent,
+              diceVal: _p2Dice,
+              isRolling: _p2Rolling,
+              isTurn: !_redTurn,
+              canTap: !_redTurn && _canRollMyDice,
+              homeCount: yellowFinished,
+            ),
           ],
         ),
-        Text(_status, style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
         Expanded(
           child: Center(
             child: AspectRatio(
@@ -1272,7 +1632,7 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
                       ),
                       for (int i = 0; i < 4; i++) ...[
                         _buildHorseTokenWidget(isRed: true, idx: i, cell: cell, movable: redMovable.contains(i)),
-                        _buildHorseTokenWidget(isRed: false, idx: i, cell: cell, movable: false),
+                        _buildHorseTokenWidget(isRed: false, idx: i, cell: cell, movable: yellowMovable.contains(i)),
                       ],
                     ],
                   );
@@ -1281,66 +1641,26 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
+        // Bottom Corner: Self / Player 1 Pure Spinning 3D Dice Tray (zero text clutter!)
         Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            GestureDetector(
-              onTap: (_redTurn && !_waitingMove && !_ended && !_rollingDice) ? _rollDice : null,
-              child: AnimatedBuilder(
-                animation: _diceCtrl,
-                builder: (_, _) {
-                  final t = _diceCtrl.value;
-                  final angle = _rollingDice ? math.sin(t * math.pi * 6) * 0.45 : 0.0;
-                  final sc = _rollingDice ? (1.0 + math.sin(t * math.pi) * 0.22) : 1.0;
-                  return Transform.scale(
-                    scale: sc,
-                    child: Transform.rotate(
-                      angle: angle,
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 52,
-                            height: 52,
-                            child: CustomPaint(
-                              painter: _Royal3DDicePainter(
-                                value: _rollingDice ? (1 + (t * 6).floor() % 6) : (_dice ?? 6),
-                                active: _redTurn && !_waitingMove && !_ended,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: (_redTurn && !_waitingMove && !_ended)
-                                    ? [const Color(0xFFFFD54F), const Color(0xFFFF8F00)]
-                                    : [Colors.white12, Colors.white10],
-                              ),
-                              borderRadius: BorderRadius.circular(16),
-                              boxShadow: (_redTurn && !_waitingMove)
-                                  ? [BoxShadow(color: Colors.amberAccent.withValues(alpha: 0.45), blurRadius: 10)]
-                                  : null,
-                            ),
-                            child: Text(
-                              _rollingDice
-                                  ? 'Rolling...'
-                                  : (_dice == null ? 'Tap to Roll 3D Dice' : 'Rolled: $_dice • ${_redTurn ? "Your Turn" : "AI Turn"}'),
-                              style: TextStyle(
-                                color: (_redTurn && !_waitingMove && !_ended) ? Colors.black : Colors.white70,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
+            _buildCornerDiceTray(
+              playerName: _p1Name,
+              color: Colors.redAccent,
+              diceVal: _p1Dice,
+              isRolling: _p1Rolling,
+              isTurn: _redTurn,
+              canTap: _redTurn && _canRollMyDice,
+              homeCount: redFinished,
             ),
+            if (_ended)
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
+                onPressed: _resetLudo,
+                child: const Text('Play Again', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+              ),
           ],
         ),
       ],
@@ -1361,7 +1681,7 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
       left: pos.dx * cell - tokenSize * 0.5,
       top: pos.dy * cell - tokenSize * 0.5,
       child: GestureDetector(
-        onTap: movable ? () => _moveToken(true, idx) : null,
+        onTap: movable ? () => _moveToken(isRed, idx) : null,
         child: Container(
           width: tokenSize,
           height: tokenSize,
@@ -1384,7 +1704,6 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
   }
 }
 
-/// Sculpted Royal Horse Knight Chess Piece (घोड़ा गोटी) Painter
 class _RoyalHorseGotiPainter extends CustomPainter {
   final Color primaryColor;
   final Color highlightColor;
@@ -1402,7 +1721,6 @@ class _RoyalHorseGotiPainter extends CustomPainter {
     final h = size.height;
     final c = Offset(w * 0.5, h * 0.52);
 
-    // Pedestal Shadow + Gold Medallion Rim
     canvas.drawCircle(c + const Offset(1, 2), w * 0.42, Paint()..color = Colors.black45);
     canvas.drawCircle(
       c,
@@ -1422,15 +1740,14 @@ class _RoyalHorseGotiPainter extends CustomPainter {
         ..strokeWidth = movable ? 2.2 : 1.4,
     );
 
-    // Horse Knight Silhouette facing Left-Up inside Medallion
     final horse = Path()
       ..moveTo(w * 0.30, h * 0.76)
       ..lineTo(w * 0.70, h * 0.76)
-      ..quadraticBezierTo(w * 0.72, h * 0.54, w * 0.62, h * 0.36) // arched neck & mane
-      ..quadraticBezierTo(w * 0.62, h * 0.22, w * 0.50, h * 0.16) // pointed ear tip
+      ..quadraticBezierTo(w * 0.72, h * 0.54, w * 0.62, h * 0.36)
+      ..quadraticBezierTo(w * 0.62, h * 0.22, w * 0.50, h * 0.16)
       ..lineTo(w * 0.43, h * 0.25)
-      ..quadraticBezierTo(w * 0.30, h * 0.28, w * 0.24, h * 0.40) // stallion snout
-      ..quadraticBezierTo(w * 0.29, h * 0.48, w * 0.40, h * 0.45) // jawline
+      ..quadraticBezierTo(w * 0.30, h * 0.28, w * 0.24, h * 0.40)
+      ..quadraticBezierTo(w * 0.29, h * 0.48, w * 0.40, h * 0.45)
       ..quadraticBezierTo(w * 0.34, h * 0.58, w * 0.30, h * 0.76)
       ..close();
 
@@ -1442,7 +1759,6 @@ class _RoyalHorseGotiPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0,
     );
-    // Horse Eye + Golden Crown Crest Accent
     canvas.drawCircle(Offset(w * 0.39, h * 0.34), math.max(1.1, w * 0.04), Paint()..color = const Color(0xFF1A0E0A));
   }
 
@@ -1451,7 +1767,6 @@ class _RoyalHorseGotiPainter extends CustomPainter {
       old.primaryColor != primaryColor || old.movable != movable;
 }
 
-/// Beveled 3D Ivory-Gold Royal Dice Painter
 class _Royal3DDicePainter extends CustomPainter {
   final int value;
   final bool active;
@@ -1506,7 +1821,7 @@ class _Royal3DDicePainter extends CustomPainter {
         pips = const [Offset(a, a), Offset(b, a), Offset(a, mid), Offset(b, mid), Offset(a, b), Offset(b, b)];
     }
 
-    final pipR = value == 1 ? s * 0.10 : s * 0.072;
+    final pipR = value == 1 ? s * 0.105 : s * 0.075;
     final pipPaint = Paint()..color = value == 1 ? const Color(0xFFD50000) : const Color(0xFF1A237E);
     for (final p in pips) {
       canvas.drawCircle(Offset(rect.left + p.dx * rect.width, rect.top + p.dy * rect.height), pipR, pipPaint);
@@ -1523,11 +1838,26 @@ class _LudoBoardPainter extends CustomPainter {
 
   _LudoBoardPainter({required this.safeIndices, required this.trackCoords});
 
+  void _drawStar(Canvas canvas, Offset c, double r, Paint paint) {
+    final path = Path();
+    for (int i = 0; i < 10; i++) {
+      final rad = i.isEven ? r : r * 0.44;
+      final a = -math.pi / 2 + i * math.pi / 5;
+      final pt = Offset(c.dx + math.cos(a) * rad, c.dy + math.sin(a) * rad);
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+    path.close();
+    canvas.drawPath(path, paint);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final side = size.shortestSide;
     final cell = side / 15.0;
-    // Outer Gold-Trimmed Board Base
     canvas.drawRRect(
       RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, side, side), const Radius.circular(12)),
       Paint()..color = const Color(0xFFFFFDF7),
@@ -1566,12 +1896,11 @@ class _LudoBoardPainter extends CustomPainter {
       }
     }
 
-    yard(0, 0, const Color(0xFF2E7D32)); // Royal Emerald Green
-    yard(9, 0, const Color(0xFFF9A825)); // Sovereign Gold Yellow
-    yard(0, 9, const Color(0xFFC62828)); // Royal Ruby Red
-    yard(9, 9, const Color(0xFF1565C0)); // Sapphire Blue
+    yard(0, 0, const Color(0xFF2E7D32));
+    yard(9, 0, const Color(0xFFF9A825));
+    yard(0, 9, const Color(0xFFC62828));
+    yard(9, 9, const Color(0xFF1565C0));
 
-    // Home Stretch Lanes
     for (int i = 1; i <= 5; i++) {
       canvas.drawRect(Rect.fromLTWH(7 * cell, (14 - i) * cell, cell, cell), Paint()..color = const Color(0xFFE53935).withValues(alpha: 0.78));
       canvas.drawRect(Rect.fromLTWH(7 * cell, i * cell, cell, cell), Paint()..color = const Color(0xFFFBC02D).withValues(alpha: 0.78));
@@ -1579,25 +1908,24 @@ class _LudoBoardPainter extends CustomPainter {
       canvas.drawRect(Rect.fromLTWH((14 - i) * cell, 7 * cell, cell, cell), Paint()..color = const Color(0xFF1E88E5).withValues(alpha: 0.78));
     }
 
-    // Colored Start Squares
     canvas.drawRect(Rect.fromLTWH(6 * cell, 13 * cell, cell, cell), Paint()..color = const Color(0xFFC62828));
     canvas.drawRect(Rect.fromLTWH(8 * cell, 1 * cell, cell, cell), Paint()..color = const Color(0xFFF9A825));
     canvas.drawRect(Rect.fromLTWH(1 * cell, 6 * cell, cell, cell), Paint()..color = const Color(0xFF2E7D32));
     canvas.drawRect(Rect.fromLTWH(13 * cell, 8 * cell, cell, cell), Paint()..color = const Color(0xFF1565C0));
 
-    // Safe Stars on Safe Squares
+    // Crisp 5-Pointed Gold Safe Stars ★ on Safe Squares
     for (final sIdx in safeIndices) {
       if (sIdx >= 0 && sIdx < trackCoords.length) {
         final sq = trackCoords[sIdx];
-        canvas.drawCircle(
+        _drawStar(
+          canvas,
           Offset((sq.dx + 0.5) * cell, (sq.dy + 0.5) * cell),
-          cell * 0.28,
-          Paint()..color = const Color(0xFFD4AF37).withValues(alpha: 0.85),
+          cell * 0.36,
+          Paint()..color = const Color(0xFFD4AF37),
         );
       }
     }
 
-    // Center 4-Color Crown Home
     final c = Offset(7.5 * cell, 7.5 * cell);
     void tri(Offset p1, Offset p2, Color col) {
       final path = Path()

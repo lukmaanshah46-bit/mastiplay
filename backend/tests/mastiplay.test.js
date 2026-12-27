@@ -1253,6 +1253,31 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     assert.equal(roomAfterAudio.media.isPlaying, false);
     assert.equal(roomAfterAudio.media.mediaUrl, '');
 
+    // Server-side Game Matchmaking: Invite -> Join -> Auto-Start Playing + Ludo 2P Dice/Move Sync
+    const invAck = await new Promise((res) =>
+      speaker.emit('game:invite', { roomId: room.id, gameId: 'ludo', fromUserId: u1.id, targetUserId: u2.id }, res)
+    );
+    assert.equal(invAck.ok, true);
+    assert.equal(invAck.lobby.phase, 'waiting');
+
+    const startedPromise = new Promise((resolve) => speaker.once('game:match_started', resolve));
+    const j2Ack = await new Promise((res) =>
+      listener.emit('game:join', { roomId: room.id, gameId: 'ludo', userId: u2.id, displayName: 'King2', autoReady: true }, res)
+    );
+    const started = await startedPromise;
+    assert.equal(j2Ack.ok, true);
+    assert.equal(started.lobby.phase, 'playing');
+
+    const rollPromise = new Promise((resolve) => listener.once('ludo:roll', resolve));
+    speaker.emit('ludo:roll', { roomId: room.id, userId: u1.id, byRole: 'p1', dice: 6, rolling: false });
+    const rolledData = await rollPromise;
+    assert.equal(rolledData.dice, 6);
+    assert.equal(rolledData.byRole, 'p1');
+
+    const lobbyHttp = await fetch(`${baseUrl}/api/rooms/${room.id}/game-lobby`).then((r) => r.json());
+    assert.equal(lobbyHttp.ok, true);
+    assert.equal(lobbyHttp.gameLobbies.ludo.p1Dice, 6);
+
   } finally {
     normClient?.disconnect();
     speaker.disconnect();

@@ -28,10 +28,20 @@ class RealtimeService {
   final StreamController<Map<String, dynamic>> _carromUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _carromAimCtrl = StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _carromShotCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _gameLobbyCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _gameMatchStartedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _gameInviteCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _ludoRollCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _ludoUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
   Stream<Map<String, dynamic>> get carromUpdatedStream => _carromUpdatedCtrl.stream;
   Stream<Map<String, dynamic>> get carromAimStream => _carromAimCtrl.stream;
   Stream<Map<String, dynamic>> get carromShotStream => _carromShotCtrl.stream;
+  Stream<Map<String, dynamic>> get gameLobbyUpdatedStream => _gameLobbyCtrl.stream;
+  Stream<Map<String, dynamic>> get gameMatchStartedStream => _gameMatchStartedCtrl.stream;
+  Stream<Map<String, dynamic>> get gameInviteStream => _gameInviteCtrl.stream;
+  Stream<Map<String, dynamic>> get ludoRollStream => _ludoRollCtrl.stream;
+  Stream<Map<String, dynamic>> get ludoUpdatedStream => _ludoUpdatedCtrl.stream;
 
   void emitRaw(String event, Map<String, dynamic> data) {
     _socket?.emit(event, data);
@@ -255,6 +265,21 @@ class RealtimeService {
     });
     _socket!.on('carrom:shot', (data) {
       if (data is Map) _carromShotCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('game:lobby_updated', (data) {
+      if (data is Map) _gameLobbyCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('game:match_started', (data) {
+      if (data is Map) _gameMatchStartedCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('game:invite_received', (data) {
+      if (data is Map) _gameInviteCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('ludo:roll', (data) {
+      if (data is Map) _ludoRollCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('ludo:updated', (data) {
+      if (data is Map) _ludoUpdatedCtrl.add(Map<String, dynamic>.from(data));
     });
 
     _socket!.on('screen:share_started', (data) {
