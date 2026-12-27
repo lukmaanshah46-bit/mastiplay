@@ -1043,7 +1043,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9039 : isArm32 ? 6039 : 7039;
+    let latestVersionCode = isX86 ? 9040 : isArm32 ? 6040 : 7040;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1067,7 +1067,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7039;
+        latestVersionCode = 7040;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1077,12 +1077,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
+      '60fps Hologram Live Toon Emojis Inside User DP (Cat & Mouse, Dance, Run, Angry, Love, Kiss, Thinking)',
       'Moderator-Only Music, Video, Movies, Live TV & Room Settings Lock',
       'Crystal-Clear Bubble-Free Top/Bottom Bars & Steady Speaking Rings',
-      'Centered Royal User Profile Popup with Follow, Add Friend, Message & Gift',
-      'Low-Network Cloud Voice Relay Tuning & Clean Room HUD Strip'
+      'Centered Royal User Profile Popup & Low-Network Cloud Voice Relay'
     ];
-    const latestVersionName = '1.0.37';
+    const latestVersionName = '1.0.38';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
@@ -1142,7 +1142,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.37.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.38.apk`);
   };
 
   router.get('/app-update/apk', serveApkDownload);

@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import '../models/masti_models.dart';
 import '../services/realtime_service.dart';
 import '../state/app_state.dart';
+import '../widgets/holo_toon_emoji.dart';
 import '../widgets/masti_ai_sheet.dart';
 import '../widgets/social_inbox_sheets.dart';
 
@@ -1139,7 +1140,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ? '$senderName: $lbl'
               : '$senderName reacted $em';
         });
-        if (eId.isNotEmpty && uid != user.id) {
+        if (eId.isNotEmpty && !eId.startsWith('holo_toon_') && uid != user.id) {
           _playLiveEmojiEffect(eId, senderName: senderName);
         }
       },
@@ -3441,41 +3442,52 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           theme: theme,
                         ),
                 ),
-                // Floating 3D Animated Seat Emoji Reaction — right in front of User's DP (NOT in comments!)
+                // Reaction Emoji / Hologram Toon — strictly aligned & clipped inside User's circular DP frame above Name
                 if (_seatEmojis[idx] != null || (isMe && _seatReactionEmoji != null))
                   Positioned.fill(
                     child: IgnorePointer(
                       child: Center(
-                        child: AnimatedBuilder(
-                          animation: _micWaveCtrl,
-                          builder: (_, _) {
-                            final em = _seatEmojis[idx] ?? _seatReactionEmoji!;
-                            final isKiss = em == '💋' || em == '😘' || em == '😍';
-                            final m = Matrix4.identity()
-                              ..setEntry(3, 2, 0.0036)
-                              ..rotateY((_micWaveCtrl.value - 0.5) * 0.72)
-                              ..rotateX((0.5 - _micWaveCtrl.value) * 0.32);
-                            return Transform(
-                              alignment: Alignment.center,
-                              transform: m,
-                              child: Transform.scale(
-                                scale: 1.05 + _micWaveCtrl.value * (isKiss ? 0.38 : 0.24),
-                                child: Text(
-                                  em,
-                                  style: TextStyle(
-                                    fontSize: large ? 38 : 30,
-                                    shadows: [
-                                      Shadow(
-                                        color: (isKiss ? Colors.pinkAccent : Colors.amberAccent).withValues(alpha: 0.95),
-                                        blurRadius: 16,
-                                      ),
-                                      const Shadow(color: Colors.black87, blurRadius: 8, offset: Offset(0, 3)),
-                                    ],
+                        child: SizedBox(
+                          width: avatarRadius * 2,
+                          height: avatarRadius * 2,
+                          child: ClipOval(
+                            child: Builder(
+                              builder: (_) {
+                                final em = _seatEmojis[idx] ?? _seatReactionEmoji!;
+                                if (em.startsWith('HOLO:')) {
+                                  return Container(
+                                    color: const Color(0xE8070314),
+                                    alignment: Alignment.center,
+                                    child: HoloToonEmoji(code: em, size: avatarRadius * 2),
+                                  );
+                                }
+                                return Center(
+                                  child: AnimatedBuilder(
+                                    animation: _micWaveCtrl,
+                                    builder: (_, _) {
+                                      final isKiss = em == '💋' || em == '😘' || em == '😍';
+                                      return Transform.scale(
+                                        scale: 0.96 + _micWaveCtrl.value * (isKiss ? 0.22 : 0.16),
+                                        child: Text(
+                                          em,
+                                          style: TextStyle(
+                                            fontSize: large ? 34 : 21,
+                                            shadows: [
+                                              Shadow(
+                                                color: (isKiss ? Colors.pinkAccent : Colors.amberAccent).withValues(alpha: 0.95),
+                                                blurRadius: 12,
+                                              ),
+                                              const Shadow(color: Colors.black87, blurRadius: 6, offset: Offset(0, 2)),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
                                   ),
-                                ),
-                              ),
-                            );
-                          },
+                                );
+                              },
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -5267,6 +5279,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     },
                   ),
                 ],
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                '✨ Live Hologram Toons (Tom & Jerry Style • Smooth 60fps):',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.cyanAccent),
+              ),
+              const SizedBox(height: 8),
+              HoloToonPickerSection(
+                onSelected: (spec) {
+                  Navigator.pop(ctx);
+                  _sendSeatEmoji(app, mySeatIdx, spec.code, '${spec.label} • ${spec.subtitle}', emojiId: spec.id);
+                },
               ),
               const SizedBox(height: 14),
               const Text('Hello Yo Mic Seat Emojis (24 Reactions):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
@@ -8510,6 +8534,38 @@ class _Live3DEmojiOverlay extends StatelessWidget {
                   ),
                 ),
             ],
+          );
+        } else if (emojiId.startsWith('holo_toon_')) {
+          final spec = resolveHoloToonSpec(emojiId);
+          final pop = Curves.easeOutBack.transform((t / 0.22).clamp(0.0, 1.0));
+          final floatX = emojiId == 'holo_toon_chase' ? (math.sin(t * math.pi * 2) * 32.0) : 0.0;
+          caption = '$senderName: ${spec.label} • ${spec.subtitle}';
+          content = Transform.translate(
+            offset: Offset(floatX, -14 + math.sin(t * math.pi * 4) * 8),
+            child: Transform.scale(
+              scale: 0.72 + pop * 0.36,
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      spec.glowColor.withValues(alpha: 0.28),
+                      const Color(0xCC0A0518),
+                      Colors.transparent,
+                    ],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: spec.glowColor.withValues(alpha: 0.55),
+                      blurRadius: 36,
+                      spreadRadius: 6,
+                    ),
+                  ],
+                ),
+                child: HoloToonEmoji(code: spec.code, size: 175),
+              ),
+            ),
           );
         } else {
           final Map<String, Map<String, dynamic>> meta = {
