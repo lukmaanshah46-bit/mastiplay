@@ -86,3 +86,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// App & plugins ship prebuilt .so binaries only; skip Flutter's synthetic CMake NDK download trick when local NDK is absent.
+val syntheticCmake = android.externalNativeBuild.cmake.path?.path ?: ""
+if (syntheticCmake.contains("flutter_tools") && syntheticCmake.endsWith("CMakeLists.txt")) {
+    android.externalNativeBuild.cmake.path = null
+}

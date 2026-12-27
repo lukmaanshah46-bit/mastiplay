@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.36');
+    assert.equal(updJson.latestVersionName, '1.0.37');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.36'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.37'));
 
-    // Cross-ABI build (e.g. arm32 6038 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6038&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6039 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6039&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1118,6 +1118,64 @@ test('Cloud Voice Relay broadcasts ADPCM audio frames to other room users withou
   } finally {
     s1.disconnect();
     s2.disconnect();
+    await new Promise((res) => server.close(res));
+  }
+});
+
+test('Low-network voice tuning disables frame compression and replays recent frames on quick reconnect', async () => {
+  const { server, io, baseUrl, services } = await startServer();
+  assert.equal(io.opts.perMessageDeflate, false);
+  assert.equal(io.opts.httpCompression, false);
+  assert.equal(io.opts.pingTimeout, 60000);
+  assert.equal(io.opts.pingInterval, 20000);
+  assert.equal(io.opts.connectTimeout, 25000);
+
+  const speaker = Client(baseUrl);
+  const listener = Client(baseUrl);
+  try {
+    const u1 = services.authService.upsertSyncedUser({ id: 'usr_low_spk', mastiId: 'MP-LOW01', displayName: 'Speaker' });
+    const u2 = services.authService.upsertSyncedUser({ id: 'usr_low_lst', mastiId: 'MP-LOW02', displayName: 'Listener' });
+    const room = services.roomManager.ensureUserPersonalRoom(u1);
+
+    await Promise.all([
+      new Promise((res) => speaker.on('connect', res)),
+      new Promise((res) => listener.on('connect', res))
+    ]);
+    await new Promise((res) => speaker.emit('room:join', { roomId: room.id, userId: u1.id }, res));
+
+    speaker.emit('voice:relay_frame', { roomId: room.id, userId: u1.id, seq: 77, codec: 'adpcm16k', data: 'REPLAYTESTFRAME' });
+    for (let i = 0; i < 20; i += 1) {
+      const stats = await fetch(`${baseUrl}/api/rooms/${room.id}/voice-stats`).then((r) => r.json());
+      if (stats?.voiceRelayStats?.totalFrames >= 1) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    const replayedPromise = new Promise((resolve) => listener.once('voice:relay_frame', resolve));
+    await new Promise((res) => listener.emit('room:join', { roomId: room.id, userId: u2.id }, res));
+    const replayed = await replayedPromise;
+    assert.equal(replayed.data, 'REPLAYTESTFRAME');
+    assert.equal(replayed.seq, 77);
+
+    // Normal users are blocked from media:action and screen:share_start; assigned Admin succeeds
+    const deniedMedia = await new Promise((res) =>
+      listener.emit('media:action', { roomId: room.id, userId: u2.id, action: 'play', mediaUrl: 'https://example.com/a.mp3', mediaType: 'audio' }, res)
+    );
+    assert.equal(deniedMedia.ok, false);
+    assert.match(deniedMedia.error, /Host, Admin, or Super Admin/);
+
+    const deniedShare = await new Promise((res) =>
+      listener.emit('screen:share_start', { roomId: room.id, userId: u2.id }, res)
+    );
+    assert.equal(deniedShare.ok, false);
+
+    services.roomManager.assignRole(room.id, u1.id, u2.id, 'admin');
+    const adminMedia = await new Promise((res) =>
+      listener.emit('media:action', { roomId: room.id, userId: u2.id, action: 'play', mediaUrl: 'https://example.com/a.mp3', mediaType: 'audio' }, res)
+    );
+    assert.equal(adminMedia.ok, true);
+  } finally {
+    speaker.disconnect();
+    listener.disconnect();
     await new Promise((res) => server.close(res));
   }
 });

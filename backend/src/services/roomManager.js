@@ -243,7 +243,7 @@ class RoomManager {
           id: `msg_${uuidv4().slice(0, 6)}`,
           userId: ownerId,
           displayName: owner?.displayName || ownerName || 'Host',
-          text: 'Welcome to MastiPlay! Enjoy 3 min free preview + 10-seat HD voice.',
+          text: 'Room live • 10-seat HD voice active.',
           type: 'system',
           timestamp: Date.now()
         }

@@ -2,6 +2,68 @@ const { checkContentSafety } = require('../services/inboxService');
 
 function attachSocketHandlers(io, { authService, syncEngine, roomManager, monetizationService, inboxService }) {
   const pendingDisconnectTimers = new Map();
+  const recentVoiceFrames = new Map();
+  const VOICE_REPLAY_WINDOW_MS = 400;
+  const VOICE_BACKPRESSURE_BYTES = 24576;
+
+  const isRoomModerator = (room, actorId) => {
+    if (!room || !actorId) return false;
+    return (
+      room.ownerId === actorId ||
+      Boolean(room.superAdmins && room.superAdmins.has(actorId)) ||
+      Boolean(room.admins && room.admins.has(actorId))
+    );
+  };
+
+  const getSocketBufferedBytes = (sock) => {
+    const raw = sock?.conn?.transport?.socket;
+    const n = raw?._socket?.bufferedAmount ?? raw?.bufferedAmount ?? 0;
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const emitVoiceFrameToSocket = (sock, payload) => {
+    if (!sock || !sock.connected) return false;
+    // Skip frames only when a WebSocket send pipe is severely backed up (>24KB),
+    // preventing multi-second stale audio buildup without breaking polling fallback.
+    if (getSocketBufferedBytes(sock) > VOICE_BACKPRESSURE_BYTES) {
+      return false;
+    }
+    sock.emit('voice:relay_frame', payload);
+    return true;
+  };
+
+  const cacheVoiceFrame = (rId, senderId, payload) => {
+    if (!rId || !senderId) return;
+    let bySender = recentVoiceFrames.get(rId);
+    if (!bySender) {
+      bySender = new Map();
+      recentVoiceFrames.set(rId, bySender);
+    }
+    const now = Date.now();
+    const list = (bySender.get(senderId) || []).filter((item) => now - item.ts <= VOICE_REPLAY_WINDOW_MS);
+    list.push({ ts: now, payload });
+    if (list.length > 2) list.splice(0, list.length - 2);
+    bySender.set(senderId, list);
+  };
+
+  const replayRecentVoiceFrames = (sock, rId, receiverId) => {
+    const bySender = recentVoiceFrames.get(rId);
+    if (!bySender || !sock || !sock.connected) return;
+    const now = Date.now();
+    for (const [senderId, list] of bySender.entries()) {
+      if (senderId === receiverId) continue;
+      const fresh = list.filter((item) => now - item.ts <= VOICE_REPLAY_WINDOW_MS);
+      if (fresh.length === 0) {
+        bySender.delete(senderId);
+        continue;
+      }
+      bySender.set(senderId, fresh);
+      for (const item of fresh) {
+        emitVoiceFrameToSocket(sock, item.payload);
+      }
+    }
+  };
+
   const clearPendingLeave = (rId, uId) => {
     if (!uId) return;
     const suffix = `::${uId}`;
@@ -61,8 +123,11 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             const ens = roomManager.ensureUserPersonalRoom(canonicalUser, { title: roomTitle });
             personalRoom = ens ? roomManager.getRoomSnapshot(ens.id, effectiveId) : null;
             for (const rm of roomManager.rooms.values()) {
-              if (rm.viewers && rm.viewers.has(effectiveId) && !socket.rooms.has(rm.id)) {
-                socket.join(rm.id);
+              if (rm.viewers && rm.viewers.has(effectiveId)) {
+                if (!socket.rooms.has(rm.id)) {
+                  socket.join(rm.id);
+                }
+                replayRecentVoiceFrames(socket, rm.id, effectiveId);
               }
             }
             const touchedRooms = roomManager.syncUserProfileAcrossRooms(canonicalUser);
@@ -161,12 +226,12 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           activeEntryId: joinedUser?.activeEntryId || 'entry_bugatti_drift',
           rechargeLevel: joinedUser?.rechargeLevel || 1,
           viewerCount: snapshot.viewerCount,
-          visitorHistory: snapshot.visitorHistory
+          visitorHistory: (snapshot.visitorHistory || []).slice(0, 15)
         });
         io.to(roomId).emit('room:visitors_updated', {
           roomId,
           viewerCount: snapshot.viewerCount,
-          visitorHistory: snapshot.visitorHistory,
+          visitorHistory: (snapshot.visitorHistory || []).slice(0, 15),
           seats: snapshot.seats
         });
         io.emit('rooms:updated', { reason: 'room_joined', roomId });
@@ -182,6 +247,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             timestamp: Date.now()
           });
         }
+        replayRecentVoiceFrames(socket, roomId, userId);
         if (typeof ack === 'function') ack({ ok: true, room: snapshot });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
@@ -204,16 +270,19 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       if (typeof ack === 'function') ack({ ok: true });
     });
 
-    // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync
+    // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync (Host / Admin / Super Admin only)
     socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, mediaType, title }, ack) => {
       try {
         const room = roomManager.getRoom(roomId || currentRoomId);
         if (!room) throw new Error('Room not found');
+        const actorId = userId || currentUserId;
+        if (!isRoomModerator(room, actorId)) {
+          throw new Error('Only Host, Admin, or Super Admin can control room music and video');
+        }
         if (room.id && !socket.rooms.has(room.id)) {
           socket.join(room.id);
           currentRoomId = room.id;
         }
-        // Allow room owner or seated speakers to control media; owner always has authority
         const mediaSnapshot = syncEngine.applyAction(room.media, {
           action,
           positionMs,
@@ -224,7 +293,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           title
         });
         io.to(room.id).emit('media:sync', {
-          actorUserId: userId || currentUserId,
+          actorUserId: actorId,
           action,
           media: mediaSnapshot
         });
@@ -234,27 +303,39 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       }
     });
 
-    // Display / Screen Sharing state broadcast for room
+    // Display / Screen Sharing state broadcast for room (Host / Admin / Super Admin only)
     socket.on('screen:share_start', ({ roomId, userId, label }, ack) => {
       const targetRoomId = roomId || currentRoomId;
-      if (targetRoomId) {
-        io.to(targetRoomId).emit('screen:share_started', {
-          roomId: targetRoomId,
-          userId: userId || currentUserId,
-          label: label || 'Display Share Live'
-        });
+      const room = targetRoomId ? roomManager.getRoom(targetRoomId) : null;
+      const actorId = userId || currentUserId;
+      if (!room || !isRoomModerator(room, actorId)) {
+        if (typeof ack === 'function') {
+          ack({ ok: false, error: 'Only Host, Admin, or Super Admin can control room music and video' });
+        }
+        return;
       }
+      io.to(targetRoomId).emit('screen:share_started', {
+        roomId: targetRoomId,
+        userId: actorId,
+        label: label || 'Display Share Live'
+      });
       if (typeof ack === 'function') ack({ ok: true });
     });
 
     socket.on('screen:share_stop', ({ roomId, userId }, ack) => {
       const targetRoomId = roomId || currentRoomId;
-      if (targetRoomId) {
-        io.to(targetRoomId).emit('screen:share_stopped', {
-          roomId: targetRoomId,
-          userId: userId || currentUserId
-        });
+      const room = targetRoomId ? roomManager.getRoom(targetRoomId) : null;
+      const actorId = userId || currentUserId;
+      if (!room || !isRoomModerator(room, actorId)) {
+        if (typeof ack === 'function') {
+          ack({ ok: false, error: 'Only Host, Admin, or Super Admin can control room music and video' });
+        }
+        return;
       }
+      io.to(targetRoomId).emit('screen:share_stopped', {
+        roomId: targetRoomId,
+        userId: actorId
+      });
       if (typeof ack === 'function') ack({ ok: true });
     });
 
@@ -429,9 +510,15 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         codec: codec || 'adpcm16k',
         data
       };
-      socket.to(targetRoomId).emit('voice:relay_frame', relayPayload);
+      cacheVoiceFrame(targetRoomId, senderId, relayPayload);
+      const inRoomSockets = io.sockets.adapter.rooms.get(targetRoomId);
+      if (inRoomSockets) {
+        for (const sid of inRoomSockets) {
+          if (sid === socket.id) continue;
+          emitVoiceFrameToSocket(io.sockets.sockets.get(sid), relayPayload);
+        }
+      }
       if (room && room.viewers) {
-        const inRoomSockets = io.sockets.adapter.rooms.get(targetRoomId);
         for (const viewerId of room.viewers.keys()) {
           if (viewerId === senderId) continue;
           const userSids = io.sockets.adapter.rooms.get(`user:${viewerId}`);
@@ -447,8 +534,10 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           }
           if (!hasRoomSocket) {
             for (const sid of userSids) {
-              io.sockets.sockets.get(sid)?.join(targetRoomId);
-              io.to(sid).emit('voice:relay_frame', relayPayload);
+              if (sid === socket.id) continue;
+              const viewerSock = io.sockets.sockets.get(sid);
+              viewerSock?.join(targetRoomId);
+              emitVoiceFrameToSocket(viewerSock, relayPayload);
             }
           }
         }
@@ -775,7 +864,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             io.to(room.id).emit('room:seats_updated', { seats: room.seats });
             io.emit('rooms:updated', { reason: 'presence_changed', roomId: room.id });
           }
-        }, 60000);
+        }, 90000);
         if (typeof timer.unref === 'function') timer.unref();
         pendingDisconnectTimers.set(`${leftRoomId}::${targetUserId}`, timer);
       }

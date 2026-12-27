@@ -27,9 +27,13 @@ function createMastiPlayApp(options = {}) {
   const io = new Server(server, {
     cors: { origin: '*', methods: ['GET', 'POST', 'PUT'] },
     maxHttpBufferSize: 8 * 1024 * 1024,
-    pingTimeout: 45000,
-    pingInterval: 15000,
-    connectTimeout: 20000
+    // Low-network voice tuning: disable per-message zlib deflate overhead on 324B ADPCM frames
+    // and tolerate 2G/3G cellular handoffs without dropping the real-time voice socket.
+    perMessageDeflate: false,
+    httpCompression: false,
+    pingTimeout: 60000,
+    pingInterval: 20000,
+    connectTimeout: 25000
   });
 
   const brandingStore = new BrandingStore();

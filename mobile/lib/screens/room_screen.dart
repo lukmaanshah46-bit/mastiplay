@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -133,7 +132,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   String? _seatReactionEmoji;
   final Map<int, String> _seatEmojis = {};
   List<Map<String, dynamic>> _topContributors = [];
-  String _tickerText = '🎆 Welcome to MastiPlay! Tap ❤️ to Like or 🎁 to climb Top 3 Gifters!';
+  String _tickerText = '';
   Map<String, dynamic>? _activeGiftOverlay;
   final List<Map<String, dynamic>> _floatingHearts = [];
   GiftItem? _comboGift;
@@ -1865,44 +1864,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       appBar: _isFullscreen
           ? null
           : AppBar(
-              toolbarHeight: 56,
+              toolbarHeight: 42,
               automaticallyImplyLeading: false,
               leadingWidth: 0,
-              titleSpacing: 6,
+              titleSpacing: 8,
               backgroundColor: Colors.transparent,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
-              flexibleSpace: ClipRect(
-                child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          Colors.white.withValues(alpha: 0.08),
-                          Colors.black.withValues(alpha: 0.14),
-                        ],
-                      ),
-                      border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.14))),
-                    ),
-                  ),
-                ),
-              ),
               title: InkWell(
                 borderRadius: BorderRadius.circular(20),
-                onTap: () => _openRoomProfileAndEditSheet(app),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
-                  ),
+                onTap: () {
+                  if (_isModerator(app)) _openRoomProfileAndEditSheet(app);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 0),
                   child: Row(
                     children: [
                       CircleAvatar(
                         radius: 13,
-                        backgroundColor: Colors.white.withValues(alpha: 0.12),
+                        backgroundColor: Colors.white.withValues(alpha: 0.14),
                         backgroundImage: _roomCoverProvider(_roomDpUrl),
                         child: _roomCoverProvider(_roomDpUrl) == null
                             ? const Icon(Icons.live_tv_rounded, size: 14, color: Colors.white)
@@ -1919,6 +1899,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             fontSize: _roomTitle.length > 26 ? 11.0 : (_roomTitle.length > 16 ? 12.0 : 13.5),
                             fontWeight: FontWeight.bold,
                             height: 1.12,
+                            shadows: const [Shadow(color: Colors.black87, blurRadius: 8)],
                           ),
                         ),
                       ),
@@ -1938,10 +1919,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   onPressed: () => _openVisitorsSheet(app),
                 ),
                 _transparentTopAction(
-                  tooltip: 'Room Power Menu (Music, Minimize, Exit)',
+                  tooltip: _isModerator(app) ? 'Room Power Menu (Music, Minimize, Exit)' : 'Minimize or Exit Room',
                   icon: PopupMenuButton<String>(
                     padding: EdgeInsets.zero,
-                    tooltip: 'Music Player, Minimize or Exit Room',
+                    tooltip: _isModerator(app) ? 'Music Player, Minimize or Exit Room' : 'Minimize or Exit Room',
                     icon: const Icon(
                       Icons.power_settings_new_rounded,
                       color: Colors.redAccent,
@@ -1949,7 +1930,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       shadows: [Shadow(color: Colors.redAccent, blurRadius: 10)],
                     ),
                     onSelected: (choice) {
-                      if (choice == 'music') {
+                      if (choice == 'music' && _isModerator(app)) {
                         _openOnlineMusicSearchSheet(app);
                       } else if (choice == 'minimize') {
                         _minimizeRoom();
@@ -1958,16 +1939,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       }
                     },
                     itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'music',
-                        child: Row(
-                          children: [
-                            Icon(Icons.album_rounded, color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent),
-                            const SizedBox(width: 8),
-                            const Text('Masti Music Player'),
-                          ],
+                      if (_isModerator(app))
+                        PopupMenuItem(
+                          value: 'music',
+                          child: Row(
+                            children: [
+                              Icon(Icons.album_rounded, color: _audioPlayerMode ? Colors.amberAccent : Colors.cyanAccent),
+                              const SizedBox(width: 8),
+                              const Text('Masti Music Player'),
+                            ],
+                          ),
                         ),
-                      ),
                       const PopupMenuItem(
                         value: 'minimize',
                         child: Row(
@@ -2072,7 +2054,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ),
               Padding(
                 padding: EdgeInsets.only(
-                  top: _isFullscreen ? 0 : (MediaQuery.paddingOf(context).top + 56),
+                  top: _isFullscreen ? 0 : (MediaQuery.paddingOf(context).top + 42),
                   left: _isFullscreen ? 0 : MediaQuery.paddingOf(context).left,
                   right: _isFullscreen ? 0 : MediaQuery.paddingOf(context).right,
                 ),
@@ -2308,7 +2290,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (_youtubeMode)
+                              if (_youtubeMode && _isModerator(app))
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
                                   tooltip: 'YouTube Home',
@@ -2318,19 +2300,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                     app.native.ytGoHome();
                                   },
                                 ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: 'Audio Language ($_movieAudioLanguage)',
-                                icon: Icon(
-                                  Icons.translate_rounded,
-                                  color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
-                                  size: 18,
+                              if (_isModerator(app))
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: 'Audio Language ($_movieAudioLanguage)',
+                                  icon: Icon(
+                                    Icons.translate_rounded,
+                                    color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    _resetControlsAutoHide();
+                                    _openMovieLanguageSheet(app);
+                                  },
                                 ),
-                                onPressed: () {
-                                  _resetControlsAutoHide();
-                                  _openMovieLanguageSheet(app);
-                                },
-                              ),
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 tooltip: 'Adjust Screen (Half / Fit / Zoom Fill)',
@@ -2362,7 +2345,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                 icon: Icon(_isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen, color: Colors.white, size: 18),
                                 onPressed: _toggleFullscreen,
                               ),
-                              if (!_youtubeMode)
+                              if (!_youtubeMode && _isModerator(app))
                                 PopupMenuButton<String>(
                                   initialValue: _selectedQuality,
                                   onSelected: (q) {
@@ -2381,15 +2364,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                     child: Text('ABR: $_selectedQuality', style: const TextStyle(color: Colors.white, fontSize: 11)),
                                   ),
                                 ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: 'Select / Change Video',
-                                icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
-                                onPressed: () {
-                                  _resetControlsAutoHide();
-                                  _openShareSheet(app);
-                                },
-                              ),
+                              if (_isModerator(app))
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: 'Select / Change Video',
+                                  icon: const Icon(Icons.video_library_rounded, color: Colors.amberAccent, size: 18),
+                                  onPressed: () {
+                                    _resetControlsAutoHide();
+                                    _openShareSheet(app);
+                                  },
+                                ),
                             ],
                           ),
                         ),
@@ -2434,7 +2418,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 ),
               ),
             ),
-            if (!_youtubeMode && video != null && video.value.isInitialized)
+            if (!_youtubeMode && _isModerator(app) && video != null && video.value.isInitialized)
               Positioned(
                 bottom: 4,
                 left: 6,
@@ -2628,16 +2612,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11.5),
                             ),
                           ),
-                          InkWell(
-                            onTap: () {
-                              _scheduleDiscCollapse();
-                              _openOnlineMusicSearchSheet(app);
-                            },
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 3),
-                              child: Icon(Icons.library_music_rounded, color: Colors.cyanAccent, size: 16),
+                          if (_isModerator(app))
+                            InkWell(
+                              onTap: () {
+                                _scheduleDiscCollapse();
+                                _openOnlineMusicSearchSheet(app);
+                              },
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 3),
+                                child: Icon(Icons.library_music_rounded, color: Colors.cyanAccent, size: 16),
+                              ),
                             ),
-                          ),
                           InkWell(
                             onTap: () async {
                               _discCollapseTimer?.cancel();
@@ -2657,58 +2642,59 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           ),
                         ],
                       ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          InkWell(
-                            onTap: () {
-                              _scheduleDiscCollapse();
-                              _stepAudioTrack(app, -1);
-                            },
-                            child: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 20),
-                          ),
-                          InkWell(
-                            onTap: () {
-                              _scheduleDiscCollapse();
-                              _seekAudioBy(-10000);
-                            },
-                            child: const Icon(Icons.replay_10_rounded, color: Colors.white70, size: 18),
-                          ),
-                          InkWell(
-                            onTap: () async {
-                              _scheduleDiscCollapse();
-                              if (ctrl == null) return;
-                              if (ctrl.value.isPlaying) {
-                                await ctrl.pause();
-                                _audioDiscCtrl.stop();
-                              } else {
-                                await ctrl.play();
-                                _audioDiscCtrl.repeat();
-                              }
-                              if (mounted) setState(() {});
-                            },
-                            child: Icon(
-                              isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
-                              color: Colors.amberAccent,
-                              size: 26,
+                      if (_isModerator(app))
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            InkWell(
+                              onTap: () {
+                                _scheduleDiscCollapse();
+                                _stepAudioTrack(app, -1);
+                              },
+                              child: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 20),
                             ),
-                          ),
-                          InkWell(
-                            onTap: () {
-                              _scheduleDiscCollapse();
-                              _seekAudioBy(10000);
-                            },
-                            child: const Icon(Icons.forward_10_rounded, color: Colors.white70, size: 18),
-                          ),
-                          InkWell(
-                            onTap: () {
-                              _scheduleDiscCollapse();
-                              _stepAudioTrack(app, 1);
-                            },
-                            child: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
-                          ),
-                        ],
-                      ),
+                            InkWell(
+                              onTap: () {
+                                _scheduleDiscCollapse();
+                                _seekAudioBy(-10000);
+                              },
+                              child: const Icon(Icons.replay_10_rounded, color: Colors.white70, size: 18),
+                            ),
+                            InkWell(
+                              onTap: () async {
+                                _scheduleDiscCollapse();
+                                if (ctrl == null) return;
+                                if (ctrl.value.isPlaying) {
+                                  await ctrl.pause();
+                                  _audioDiscCtrl.stop();
+                                } else {
+                                  await ctrl.play();
+                                  _audioDiscCtrl.repeat();
+                                }
+                                if (mounted) setState(() {});
+                              },
+                              child: Icon(
+                                isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
+                                color: Colors.amberAccent,
+                                size: 26,
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () {
+                                _scheduleDiscCollapse();
+                                _seekAudioBy(10000);
+                              },
+                              child: const Icon(Icons.forward_10_rounded, color: Colors.white70, size: 18),
+                            ),
+                            InkWell(
+                              onTap: () {
+                                _scheduleDiscCollapse();
+                                _stepAudioTrack(app, 1);
+                              },
+                              child: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+                            ),
+                          ],
+                        ),
                       SizedBox(
                         height: 20,
                         child: Row(
@@ -2844,13 +2830,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                 Row(
                   children: [
                     _LiveMicBars(level: ctrl.value.isPlaying ? 0.85 : 0.1, anim: _micWaveCtrl),
-                    const SizedBox(width: 8),
-                    ActionChip(
-                      avatar: const Icon(Icons.search, size: 15, color: Colors.amberAccent),
-                      label: const Text('Search Song', style: TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => _openOnlineMusicSearchSheet(app),
-                    ),
+                    if (_isModerator(app)) ...[
+                      const SizedBox(width: 8),
+                      ActionChip(
+                        avatar: const Icon(Icons.search, size: 15, color: Colors.amberAccent),
+                        label: const Text('Search Song', style: TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _openOnlineMusicSearchSheet(app),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -2862,6 +2850,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openDirectPhoneVideoSheet(AppState app) async {
+    if (!_isModerator(app)) return;
     try {
       await Permission.videos.request();
     } catch (_) {}
@@ -2940,6 +2929,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openOnlineMusicSearchSheet(AppState app) {
+    if (!_isModerator(app)) return;
     final searchCtrl = TextEditingController();
     List<Map<String, dynamic>> tracks = [];
     bool loading = true;
@@ -3229,6 +3219,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildReadyMediaChooser(AppState app, MastiTheme theme) {
+    final canMod = _isModerator(app);
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -3244,15 +3235,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                _videoError ?? 'Watch YouTube, Phone Video, or Screen Share together',
+                _videoError ?? (canMod
+                    ? 'Watch YouTube, Phone Video, or Screen Share together'
+                    : 'Waiting for Host / Admin to start room media'),
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _videoError != null ? Colors.amberAccent : Colors.white70,
                   fontSize: 12,
                 ),
               ),
-              const SizedBox(height: 10),
-              Wrap(
+              if (canMod) ...[
+                const SizedBox(height: 10),
+                Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 alignment: WrapAlignment.center,
@@ -3307,6 +3301,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   ),
                 ],
               ),
+              ],
             ],
           ),
         ),
@@ -4069,81 +4064,182 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     final targetName = seat.displayName ?? 'User';
     final canMod = _isModerator(app);
     final isTargetBlocked = _blockedUsers.contains(targetId);
+    final displayMastiId = (seat.mastiId ?? targetId).replaceFirst(RegExp(r'^[#@]+'), '');
 
     showModalBottomSheet(
       context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
-          padding: const EdgeInsets.all(16),
+        builder: (ctx, setSheetState) => Container(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xF51D0F38), Color(0xF80A0516)],
+            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.55), width: 1.3),
+            boxShadow: [
+              BoxShadow(color: Colors.amber.withValues(alpha: 0.18), blurRadius: 24, spreadRadius: 2),
+            ],
+          ),
+          padding: EdgeInsets.fromLTRB(18, 16, 18, MediaQuery.paddingOf(ctx).bottom + 18),
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: CircleAvatar(
-                    backgroundImage: safeAvatarProvider(seat.avatarUrl),
-                    child: safeAvatarProvider(seat.avatarUrl) != null ? null : Text(targetName.characters.first.toUpperCase()),
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFFFFD54F), Color(0xFFFF8F00), Color(0xFFFF4081)],
+                      ),
+                      boxShadow: [
+                        BoxShadow(color: Colors.amberAccent.withValues(alpha: 0.45), blurRadius: 16, spreadRadius: 2),
+                      ],
+                    ),
+                    child: CircleAvatar(
+                      radius: 38,
+                      backgroundColor: const Color(0xFF28164A),
+                      backgroundImage: safeAvatarProvider(seat.avatarUrl),
+                      child: safeAvatarProvider(seat.avatarUrl) != null
+                          ? null
+                          : Text(
+                              targetName.characters.first.toUpperCase(),
+                              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
+                            ),
+                    ),
                   ),
-                  title: Text(targetName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('ID: ${seat.mastiId ?? targetId} • Seat ${idx + 1}'),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  targetName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.amberAccent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.4)),
+                    ),
+                    child: Text(
+                      'ID: $displayMastiId • Seat ${idx + 1}',
+                      style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.amberAccent.withValues(alpha: 0.18),
+                          foregroundColor: Colors.amberAccent,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        icon: Icon(
+                          app.isFriendUser(targetId)
+                              ? Icons.how_to_reg_rounded
+                              : Icons.person_add_alt_1_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          app.isFriendUser(targetId) ? 'Friends' : 'Add Friend',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onPressed: () async {
+                          final msg = await app.toggleFollowUser(targetId);
+                          if (ctx.mounted) setSheetState(() {});
+                          if (mounted && msg != null) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: app.isFollowingUser(targetId)
+                              ? Colors.pinkAccent.withValues(alpha: 0.24)
+                              : Colors.white.withValues(alpha: 0.10),
+                          foregroundColor: app.isFollowingUser(targetId) ? Colors.pinkAccent : Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        icon: Icon(
+                          app.isFollowingUser(targetId) ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          app.isFollowingUser(targetId) ? 'Following' : 'Follow',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onPressed: () async {
+                          final msg = await app.toggleFollowUser(targetId);
+                          if (ctx.mounted) setSheetState(() {});
+                          if (mounted && msg != null) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                Row(
                   children: [
-                    FilledButton.tonalIcon(
-                      icon: Icon(app.isFriendUser(targetId)
-                          ? Icons.how_to_reg_rounded
-                          : (app.isFollowingUser(targetId) ? Icons.person_remove : Icons.person_add_alt_1_rounded)),
-                      label: Text(app.isFriendUser(targetId)
-                          ? 'Friends'
-                          : (app.isFollowingUser(targetId) ? 'Friend Request Sent' : 'Add Friend')),
-                      onPressed: () async {
-                        final msg = await app.toggleFollowUser(targetId);
-                        if (ctx.mounted) setSheetState(() {});
-                        if (mounted && msg != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-                        }
-                      },
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.cyanAccent,
+                          side: BorderSide(color: Colors.cyanAccent.withValues(alpha: 0.5)),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        icon: const Icon(Icons.mail_outline_rounded, size: 18),
+                        label: const Text('Message'),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          showDirectChatSheet(
+                            context,
+                            app,
+                            {
+                              'id': targetId,
+                              'mastiId': displayMastiId,
+                              'displayName': targetName,
+                              'avatarUrl': seat.avatarUrl ?? '',
+                              'isFriend': app.isFriendUser(targetId),
+                            },
+                            screenCaptureKey: _roomCaptureKey,
+                          );
+                        },
+                      ),
                     ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.mail_outline_rounded, color: Colors.amber),
-                      label: const Text('Message'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        showDirectChatSheet(
-                          context,
-                          app,
-                          {
-                            'id': targetId,
-                            'mastiId': seat.mastiId ?? targetId,
-                            'displayName': targetName,
-                            'avatarUrl': seat.avatarUrl ?? '',
-                            'isFriend': app.isFriendUser(targetId),
-                          },
-                          screenCaptureKey: _roomCaptureKey,
-                        );
-                      },
-                    ),
-                    FilledButton.tonalIcon(
-                      icon: const Icon(Icons.card_giftcard),
-                      label: const Text('Send Gift'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _openGiftSheet(app, recipientId: targetId);
-                      },
-                    ),
-                    FilledButton.icon(
-                      icon: const Icon(Icons.alternate_email),
-                      label: Text('@$targetName'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        setState(() => _mentionUserName = targetName);
-                        _chatFocus.requestFocus();
-                      },
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFFF4081),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        icon: const Icon(Icons.card_giftcard_rounded, size: 18),
+                        label: const Text('Send Gift'),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openGiftSheet(app, recipientId: targetId);
+                        },
+                      ),
                     ),
                   ],
                 ),
@@ -4354,7 +4450,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         child: Padding(
                           padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                           child: Text(
-                            '✨ Room Chat Open — Tap any name to @mention',
+                            '✨ Room Chat Open — Say hi!',
                             style: TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
@@ -4458,57 +4554,44 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
 
   Widget _buildBottomControlBar(AppState app, MastiTheme theme, MastiUser user) {
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    return ClipRRect(
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          padding: EdgeInsets.fromLTRB(10, 6, 10, 8 + bottomPad),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.white.withValues(alpha: 0.08),
-                Colors.black.withValues(alpha: 0.24),
-              ],
+    return Container(
+      padding: EdgeInsets.fromLTRB(10, 4, 10, 8 + bottomPad),
+      color: Colors.transparent,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_mentionUserName != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Chip(
+                  label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
+                  visualDensity: VisualDensity.compact,
+                  onDeleted: () => setState(() => _mentionUserName = null),
+                ),
+              ),
             ),
-            border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.16))),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_mentionUserName != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Chip(
-                      label: Text('Replying to @$_mentionUserName', style: const TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                      onDeleted: () => setState(() => _mentionUserName = null),
-                    ),
-                  ),
-                ),
-              // Row 1: Single clean full-width comment bar (never doubled or squeezed)
-              Container(
-                height: 38,
-                padding: const EdgeInsets.only(left: 12, right: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.09),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _chatCtrl,
-                        focusNode: _chatFocus,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _sendComment(app),
-                        decoration: InputDecoration(
-                          hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi or tap any name to @mention...',
+          // Row 1: Single clean full-width transparent comment bar (zero blur over room background)
+          Container(
+            height: 36,
+            padding: const EdgeInsets.only(left: 12, right: 4),
+            decoration: BoxDecoration(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _chatCtrl,
+                    focusNode: _chatFocus,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _sendComment(app),
+                    decoration: InputDecoration(
+                      hintText: _mentionUserName != null ? '@$_mentionUserName...' : 'Say hi in room...',
                           hintStyle: const TextStyle(color: Colors.white54, fontSize: 12.5),
                           isCollapsed: true,
                           border: InputBorder.none,
@@ -4617,13 +4700,12 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ),
             ],
           ),
-        ),
-      ),
     );
   }
 
   void _openFourDotsMenuSheet(AppState app) {
     final canEdit = _isSuperAdmin(app);
+    final canMod = _isModerator(app);
     final items = <Map<String, dynamic>>[
       {
         'icon': Icons.card_giftcard_rounded,
@@ -4655,54 +4737,60 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         'color': Colors.cyanAccent,
         'onTap': () => _openVoiceFxSheet(app),
       },
-      {
-        'icon': Icons.badge_rounded,
-        'label': 'Room Name/DP',
-        'color': Colors.lightGreenAccent,
-        'onTap': () => _openRoomProfileAndEditSheet(app),
-      },
-      {
-        'icon': Icons.movie_filter_rounded,
-        'label': 'Movies',
-        'color': Colors.orangeAccent,
-        'onTap': () => _openOnlineMoviesSheet(app),
-      },
-      {
-        'icon': Icons.live_tv_rounded,
-        'label': 'Live TV',
-        'color': Colors.tealAccent,
-        'onTap': () => _openLiveTvModeSheet(app),
-      },
+      if (canMod)
+        {
+          'icon': Icons.badge_rounded,
+          'label': 'Room Name/DP',
+          'color': Colors.lightGreenAccent,
+          'onTap': () => _openRoomProfileAndEditSheet(app),
+        },
+      if (canMod)
+        {
+          'icon': Icons.movie_filter_rounded,
+          'label': 'Movies',
+          'color': Colors.orangeAccent,
+          'onTap': () => _openOnlineMoviesSheet(app),
+        },
+      if (canMod)
+        {
+          'icon': Icons.live_tv_rounded,
+          'label': 'Live TV',
+          'color': Colors.tealAccent,
+          'onTap': () => _openLiveTvModeSheet(app),
+        },
       {
         'icon': Icons.sports_esports_rounded,
         'label': 'Room Games',
         'color': Colors.purpleAccent,
         'onTap': () => _openInRoomArcadeSheet(app),
       },
-      {
-        'icon': Icons.screen_share_rounded,
-        'label': 'Video / Cast',
-        'color': Colors.lightBlueAccent,
-        'onTap': () => _openShareSheet(app),
-      },
-      {
-        'icon': Icons.apps_rounded,
-        'label': 'Permitted Apps',
-        'color': Colors.greenAccent,
-        'onTap': () => _openInRoomAppsSheet(app),
-      },
+      if (canMod)
+        {
+          'icon': Icons.screen_share_rounded,
+          'label': 'Video / Cast',
+          'color': Colors.lightBlueAccent,
+          'onTap': () => _openShareSheet(app),
+        },
+      if (canMod)
+        {
+          'icon': Icons.apps_rounded,
+          'label': 'Permitted Apps',
+          'color': Colors.greenAccent,
+          'onTap': () => _openInRoomAppsSheet(app),
+        },
       {
         'icon': Icons.person_add_alt_1_rounded,
         'label': 'Invite Friends',
         'color': Colors.lightGreenAccent,
         'onTap': () => _openInvitePeopleSheet(app),
       },
-      {
-        'icon': Icons.tune_rounded,
-        'label': 'Room Settings',
-        'color': Colors.amber,
-        'onTap': () => _openRoomSettingsSheet(app),
-      },
+      if (canMod)
+        {
+          'icon': Icons.tune_rounded,
+          'label': 'Room Settings',
+          'color': Colors.amber,
+          'onTap': () => _openRoomSettingsSheet(app),
+        },
     ];
 
     showModalBottomSheet(
@@ -5330,6 +5418,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openInRoomAppsSheet(AppState app) async {
+    if (!_isModerator(app)) return;
     await app.refreshDeviceApks();
     if (!mounted) return;
     String search = '';
@@ -5451,6 +5540,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openRoomSettingsSheet(AppState app) {
+    if (!_isModerator(app)) return;
     final canEditRoom = _isSuperAdmin(app);
     final titleCtrl = TextEditingController(text: _roomTitle);
     final pinCtrl = TextEditingController(text: _roomPin);
@@ -5730,14 +5820,15 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     );
                   }).toList(),
                 ),
-                SwitchListTile(
-                  title: const Text('Video Mode ON / OFF'),
-                  value: _videoModeEnabled,
-                  onChanged: (v) {
-                    setState(() => _videoModeEnabled = v);
-                    setSheetState(() {});
-                  },
-                ),
+                if (_isModerator(app))
+                  SwitchListTile(
+                    title: const Text('Video Mode ON / OFF'),
+                    value: _videoModeEnabled,
+                    onChanged: (v) {
+                      setState(() => _videoModeEnabled = v);
+                      setSheetState(() {});
+                    },
+                  ),
                 SwitchListTile(
                   title: const Text('Lightweight Mode (Reduce Entry Animations)'),
                   subtitle: const Text('Best for older Android devices & battery saving'),
@@ -6489,6 +6580,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _openLiveTvModeSheet(AppState app) async {
+    if (!_isModerator(app)) return;
     final searchCtrl = TextEditingController();
     String cat = 'all';
     List<Map<String, dynamic>> channels = await app.fetchLiveTvChannels();
@@ -6716,6 +6808,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     String? initialQuery,
     String initialLang = 'all',
   }) async {
+    if (!_isModerator(app)) return;
     final searchCtrl = TextEditingController(text: initialQuery ?? '');
     final urlCtrl = TextEditingController(text: _movieUrlCtrl.text);
     String selectedLang = initialLang;
@@ -7046,6 +7139,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   void _openShareSheet(AppState app) {
+    if (!_isModerator(app)) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -7248,121 +7342,113 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     required MastiTheme theme,
   }) {
     final waveColor = _app.activeMicRing.color;
-    return Stack(
-      alignment: Alignment.center,
-      clipBehavior: Clip.none,
-      children: [
-        // Animated Dual-Ring Speaking Wave Halo (clearly indicates active speaker without moving mic icon)
-        if (isSpeakingNow)
-          Transform.scale(
-            scale: 1.1 + (_micWaveCtrl.value * 0.24),
-            child: Container(
-              width: avatarRadius * 2 + (large ? 18 : 14),
-              height: avatarRadius * 2 + (large ? 18 : 14),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: waveColor.withValues(alpha: (0.88 - _micWaveCtrl.value * 0.35).clamp(0.25, 0.95)),
-                  width: large ? 2.6 : 2.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: waveColor.withValues(alpha: 0.45),
-                    blurRadius: 8,
-                    spreadRadius: 1,
+    // Constant outer bounds prevent seats from shifting/shaking when speaking ring animates
+    final double slotSize = avatarRadius * 2 + (large ? 18.0 : 14.0);
+    return SizedBox(
+      width: slotSize,
+      height: slotSize,
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          // Animated Dual-Ring Speaking Wave Halo (positioned so outer seat size stays 100% fixed)
+          if (isSpeakingNow)
+            Positioned(
+              child: IgnorePointer(
+                child: Transform.scale(
+                  scale: 1.04 + (_micWaveCtrl.value * 0.22),
+                  child: Container(
+                    width: slotSize,
+                    height: slotSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: waveColor.withValues(alpha: (0.88 - _micWaveCtrl.value * 0.35).clamp(0.25, 0.95)),
+                        width: large ? 2.6 : 2.2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: waveColor.withValues(alpha: 0.45),
+                          blurRadius: 8,
+                          spreadRadius: 1,
+                        ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        Container(
-          padding: EdgeInsets.all(large ? 3.2 : 2.2),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: occupied
-                  ? frameColor
-                  : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
-              width: occupied ? (large ? 3.0 : 2.2) : 1.2,
+          Container(
+            padding: EdgeInsets.all(large ? 3.2 : 2.2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: occupied
+                    ? frameColor
+                    : (seat.preMuted ? Colors.redAccent : (_stageStyle == 'couple' ? Colors.pinkAccent : Colors.white24)),
+                width: occupied ? (large ? 3.0 : 2.2) : 1.2,
+              ),
+              boxShadow: occupied
+                  ? [
+                      BoxShadow(
+                        color: (isSpeakingNow ? waveColor : frameColor).withValues(alpha: isSpeakingNow ? 0.78 : 0.62),
+                        blurRadius: isSpeakingNow ? (glowSpread * 2.4) : (large ? 14 : 9),
+                        spreadRadius: isSpeakingNow ? 2.0 : 1.0,
+                      ),
+                    ]
+                  : null,
             ),
-            boxShadow: occupied
-                ? [
-                    BoxShadow(
-                      color: (isSpeakingNow ? waveColor : frameColor).withValues(alpha: isSpeakingNow ? 0.78 : 0.62),
-                      blurRadius: isSpeakingNow ? (glowSpread * 2.4) : (large ? 14 : 9),
-                      spreadRadius: isSpeakingNow ? 2.0 : 1.0,
-                    ),
-                  ]
-                : null,
+            child: CircleAvatar(
+              radius: avatarRadius,
+              backgroundColor: occupied
+                  ? theme.primary
+                  : (_stageStyle == 'couple'
+                      ? const Color(0x55FF4081)
+                      : (_stageStyle == 'mehfil' ? const Color(0x44FFD54F) : const Color(0x336C5CE7))),
+              backgroundImage: occupied
+                  ? safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null)
+                  : null,
+              child: !occupied
+                  ? Icon(
+                      seat.preMuted
+                          ? Icons.mic_off
+                          : (idx == 0
+                              ? Icons.workspace_premium_rounded
+                              : (idx == 1
+                                  ? Icons.security_rounded
+                                  : (_stageStyle == 'couple'
+                                      ? Icons.favorite
+                                      : (_stageStyle == 'mehfil' ? Icons.mic_rounded : Icons.mic_none_rounded)))),
+                      size: large ? 24 : 15,
+                      color: seat.preMuted
+                          ? Colors.redAccent
+                          : (idx == 0
+                              ? Colors.amberAccent
+                              : (idx == 1
+                                  ? Colors.cyanAccent
+                                  : (_stageStyle == 'couple'
+                                      ? Colors.pinkAccent.shade100
+                                      : (_stageStyle == 'mehfil' ? Colors.amber.shade200 : Colors.white)))),
+                    )
+                  : (safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null) != null
+                      ? null
+                      : Text(
+                          (seat.displayName ?? 'U').characters.first.toUpperCase(),
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: large ? 22 : 13),
+                        )),
+            ),
           ),
-          child: CircleAvatar(
-        radius: avatarRadius,
-        backgroundColor: occupied
-            ? theme.primary
-            : (_stageStyle == 'couple'
-                ? const Color(0x55FF4081)
-                : (_stageStyle == 'mehfil' ? const Color(0x44FFD54F) : const Color(0x336C5CE7))),
-        backgroundImage: occupied
-            ? safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null)
-            : null,
-        child: !occupied
-            ? Icon(
-                seat.preMuted
-                    ? Icons.mic_off
-                    : (idx == 0
-                        ? Icons.workspace_premium_rounded
-                        : (idx == 1
-                            ? Icons.security_rounded
-                            : (_stageStyle == 'couple'
-                                ? Icons.favorite
-                                : (_stageStyle == 'mehfil' ? Icons.mic_rounded : Icons.mic_none_rounded)))),
-                size: large ? 24 : 15,
-                color: seat.preMuted
-                    ? Colors.redAccent
-                    : (idx == 0
-                        ? Colors.amberAccent
-                        : (idx == 1
-                            ? Colors.cyanAccent
-                            : (_stageStyle == 'couple'
-                                ? Colors.pinkAccent.shade100
-                                : (_stageStyle == 'mehfil' ? Colors.amber.shade200 : Colors.white)))),
-              )
-            : (safeAvatarProvider(seat.avatarUrl, localPath: isMe ? user.localAvatarPath : null) != null
-                ? null
-                : Text(
-                    (seat.displayName ?? 'U').characters.first.toUpperCase(),
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: large ? 22 : 13),
-                  )),
-        ),
+        ],
       ),
-    ],
     );
   }
 
   Widget _buildRoomHudStrip(AppState app, MastiTheme theme) {
     final top3 = _topContributors.take(3).toList();
-    final seatedCount = _seats.where((s) => s.userId != null).length;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
       child: Row(
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => _openVisitorsSheet(app),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.teal.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.5)),
-              ),
-              child: Text(
-                '👥 $_liveViewerCount • 🎙️$seatedCount/$_activeSeatCount',
-                style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-          const SizedBox(width: 5),
           InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: () => _openInRoomArcadeSheet(app),
@@ -7376,24 +7462,27 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               child: const Text('🎮', style: TextStyle(fontSize: 12)),
             ),
           ),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.28),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-              ),
-              child: Text(
-                _tickerText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: theme.accent, fontSize: 10.5, fontWeight: FontWeight.w600),
+          if (_tickerText.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                ),
+                child: Text(
+                  _tickerText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: theme.accent, fontSize: 10.5, fontWeight: FontWeight.w600),
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 6),
+            const SizedBox(width: 6),
+          ] else
+            const Spacer(),
           InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: () => _openTopContributorsSheet(theme),
