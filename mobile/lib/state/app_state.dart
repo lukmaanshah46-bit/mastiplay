@@ -71,6 +71,10 @@ class AppState extends ChangeNotifier {
   int totalTrackedDevices = 0;
   Map<String, dynamic>? latestRoomInvite;
   Map<String, dynamic>? latestFriendOnlineNotice;
+  Map<String, dynamic> remoteConfig = {};
+  double get holoEmojiScale => ((remoteConfig['ui'] as Map?)?['holoEmojiScale'] as num?)?.toDouble() ?? 1.34;
+  bool get followerOnlineAlertsEnabled =>
+      (remoteConfig['notifications'] as Map?)?['followerOnlineAlertsEnabled'] != false;
   int inboxUpdateTick = 0;
   sio.Socket? _presenceSocket;
   bool _apksLoaded = false;
@@ -962,6 +966,7 @@ class AppState extends ChangeNotifier {
             .map((e) => GiftItem.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
       }
+      await fetchAndApplyRemoteConfig();
 
       final apkData = await api.getJson('/apks');
       if (apkData['apks'] is List) {
@@ -1465,9 +1470,14 @@ class AppState extends ChangeNotifier {
       refreshSocial();
     });
     _presenceSocket!.on('friend:online_notice', (data) {
-      if (data is Map) {
+      if (data is Map && followerOnlineAlertsEnabled) {
         latestFriendOnlineNotice = Map<String, dynamic>.from(data);
         notifyListeners();
+      }
+    });
+    _presenceSocket!.on('remote:config_updated', (data) {
+      if (data is Map && data['config'] is Map) {
+        _applyRemoteConfigMap(Map<String, dynamic>.from(data['config'] as Map));
       }
     });
     _presenceSocket!.on('portal:room_invite', (data) {
@@ -1557,6 +1567,54 @@ class AppState extends ChangeNotifier {
     if (latestFriendOnlineNotice != null) {
       latestFriendOnlineNotice = null;
       notifyListeners();
+    }
+  }
+
+  void _applyRemoteConfigMap(Map<String, dynamic> cfg) {
+    remoteConfig = cfg;
+    final voice = cfg['voice'];
+    if (voice is Map) {
+      native.configureVoiceTuning(Map<String, dynamic>.from(voice));
+    }
+    notifyListeners();
+  }
+
+  Future<void> fetchAndApplyRemoteConfig() async {
+    try {
+      final res = await api.getJson('/remote-config', timeout: const Duration(seconds: 6));
+      if (res['config'] is Map) {
+        _applyRemoteConfigMap(Map<String, dynamic>.from(res['config'] as Map));
+      }
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> settleBoardGame({
+    required String gameId,
+    String? roomId,
+    int stakeCoins = 20,
+    required bool won,
+    double multiplier = 1.85,
+  }) async {
+    if (user == null) {
+      return {'ok': false, 'won': won, 'payout': won ? (stakeCoins * multiplier).round() : 0};
+    }
+    try {
+      final res = await api.postJson('/games/board/play', {
+        'userId': user!.id,
+        if (roomId != null && roomId.isNotEmpty) 'roomId': roomId,
+        'gameId': gameId,
+        'stakeCoins': stakeCoins,
+        'won': won,
+        'multiplier': multiplier,
+      });
+      if (res['balance'] is num && user != null) {
+        user!.coins = (res['balance'] as num).toInt();
+        await _saveSession();
+        notifyListeners();
+      }
+      return {'ok': true, ...res};
+    } catch (_) {
+      return {'ok': false, 'won': won, 'payout': 0};
     }
   }
 

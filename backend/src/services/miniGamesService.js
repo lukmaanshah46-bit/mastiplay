@@ -284,6 +284,32 @@ class MiniGamesService {
       timestamp: Date.now()
     };
   }
+
+  settleBoardGame({ userId, gameId = 'carrom', stakeCoins = 20, won = false, multiplier = 1.85 }) {
+    const user = this.authService.getUserById(userId);
+    if (!user) throw new Error('User not found');
+    const stake = Math.max(5, Math.min(10000, Number(stakeCoins || 20)));
+    if (!Number.isFinite(stake) || user.coins < stake) {
+      throw new Error('Invalid stake or insufficient coins');
+    }
+    user.coins -= stake;
+    const safeMult = won ? Math.max(1.2, Math.min(5.0, Number(multiplier || 1.85))) : 0;
+    const payout = won ? Math.round(stake * safeMult) : 0;
+    if (payout > 0) {
+      user.coins += payout;
+      user.earnedCoins += payout;
+    }
+    return {
+      game: String(gameId || 'carrom'),
+      won: Boolean(won),
+      multiplier: safeMult,
+      stakeCoins: stake,
+      payout,
+      netDelta: payout - stake,
+      balance: user.coins,
+      timestamp: Date.now()
+    };
+  }
 }
 
 module.exports = { MiniGamesService, GREEDY_ITEMS, CRICKET_OUTCOMES };

@@ -210,6 +210,11 @@ class MainActivity : FlutterActivity() {
                         audioEngine.setNoiseCancellation(enabled)
                         result.success(audioEngine.statusSnapshot())
                     }
+                    "audio.configureTuning" -> {
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        audioEngine.configureVoiceTuning(args)
+                        result.success(true)
+                    }
                     "audio.status" -> result.success(audioEngine.statusSnapshot())
                     "device.buildInfo" -> {
                         result.success(collectDeviceBuildInfo())

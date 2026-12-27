@@ -78,6 +78,8 @@ class RealtimeService {
     MapEventCallback? onVoiceRelayFrame,
     MapEventCallback? onSeatDropped,
     MapEventCallback? onKicked,
+    MapEventCallback? onNoticeUpdated,
+    MapEventCallback? onFriendOnlineNotice,
     VoidCallback? onReconnect,
   }) async {
     disconnect();
@@ -87,8 +89,9 @@ class RealtimeService {
       socketOrigin,
       io.OptionBuilder()
           .setTransports(['websocket', 'polling'])
-          .setReconnectionDelay(350)
-          .setReconnectionDelayMax(1500)
+          .setReconnectionDelay(250)
+          .setReconnectionDelayMax(1200)
+          .setReconnectionAttempts(999999)
           .enableForceNewConnection()
           .enableAutoConnect()
           .enableReconnection()
@@ -218,6 +221,18 @@ class RealtimeService {
     _socket!.on('room:seat_count_updated', (data) {
       if (data is Map && onSeatCountUpdated != null) {
         onSeatCountUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('room:notice_updated', (data) {
+      if (data is Map && onNoticeUpdated != null) {
+        onNoticeUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('friend:online_notice', (data) {
+      if (data is Map && onFriendOnlineNotice != null) {
+        onFriendOnlineNotice(Map<String, dynamic>.from(data));
       }
     });
 

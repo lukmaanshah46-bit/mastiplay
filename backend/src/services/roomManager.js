@@ -192,6 +192,7 @@ class RoomManager {
       frameLevel: 1,
       isMuted: false,
       preMuted: false,
+      isLocked: false,
       isSpeakerOn: true,
       voiceChanger: 'normal',
       noiseCancellation: true,
@@ -226,6 +227,10 @@ class RoomManager {
       stageStyle: 'mehfil', // 'couple' | 'mehfil' | 'party'
       isLocked: false,
       roomPin: '',
+      notice: '',
+      noticeFont: 'classic',
+      noticeUpdatedAt: 0,
+      noticeUpdatedBy: '',
       syncVersion: 1,
       freePreviewSeconds: FREE_PREVIEW_SECONDS,
       accessMode: 'preview_3m', // 'preview_3m' | 'open_all' | 'approved_only'
@@ -520,6 +525,9 @@ class RoomManager {
       validateSeatAccess(targetIdx);
       const candidate = room.seats[targetIdx];
       if (!candidate) throw new Error('Seat index out of range');
+      if (candidate.isLocked && !this.isModerator(room, user.id)) {
+        throw new Error('Seat is locked by Room Admin');
+      }
       const isSelfSeat = candidate.userId === user.id || (user.deviceId && candidate.deviceId === user.deviceId);
       if (candidate.userId !== null && !isSelfSeat) {
         throw new Error('Seat is already occupied');
@@ -567,7 +575,7 @@ class RoomManager {
       if (candidate.userId !== null && candidate.userId !== user.id) throw new Error('Seat is already occupied');
       targetSeat = candidate;
     } else {
-      targetSeat = room.seats.slice(2).find((s) => s.userId === null);
+      targetSeat = room.seats.slice(2).find((s) => s.userId === null && !s.isLocked);
     }
 
     if (!targetSeat) {
@@ -1099,7 +1107,42 @@ class RoomManager {
     if (!seat) throw new Error('Seat index out of range');
     seat.preMuted = Boolean(preMuted);
     if (seat.preMuted) seat.isMuted = true;
+    this._bumpSyncVersion(room);
     return seat;
+  }
+
+  setSeatLock(roomId, actorId, seatIndex, locked) {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    if (!this.isModerator(room, actorId)) throw new Error('Only owner, super admin, or admin can lock a seat');
+    const seat = room.seats[seatIndex];
+    if (!seat) throw new Error('Seat index out of range');
+    seat.isLocked = Boolean(locked);
+    this._bumpSyncVersion(room);
+    return seat;
+  }
+
+  updateRoomNotice(roomId, actorId, noticeText = '', noticeFont = 'classic') {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    if (!this.isModerator(room, actorId)) throw new Error('Only owner, super admin, or admin can edit Room Notice');
+    const actor = this.authService.getUserById(actorId);
+    const cleaned = String(noticeText || '').trim().slice(0, 2000);
+    const allowedFonts = new Set(['classic', 'royal_serif', 'neon_mono', 'script', 'bold_poster']);
+    const fontKey = allowedFonts.has(String(noticeFont || '').trim()) ? String(noticeFont).trim() : 'classic';
+    room.notice = cleaned;
+    room.noticeFont = fontKey;
+    room.noticeUpdatedAt = Date.now();
+    room.noticeUpdatedBy = actor?.displayName || room.ownerName || 'Admin';
+    this._bumpSyncVersion(room);
+    this._notifyChange();
+    return {
+      roomId: room.id,
+      notice: room.notice,
+      noticeFont: room.noticeFont,
+      noticeUpdatedAt: room.noticeUpdatedAt,
+      noticeUpdatedBy: room.noticeUpdatedBy
+    };
   }
 
   setSeatCount(roomId, ownerId, count) {
@@ -1168,6 +1211,10 @@ class RoomManager {
       activeSeatCount: room.activeSeatCount || 10,
       stageStyle: room.stageStyle || 'mehfil',
       isLocked: Boolean(room.isLocked),
+      notice: room.notice || '',
+      noticeFont: room.noticeFont || 'classic',
+      noticeUpdatedAt: room.noticeUpdatedAt || 0,
+      noticeUpdatedBy: room.noticeUpdatedBy || '',
       accessMode: room.accessMode || 'preview_3m',
       freePreviewSeconds: room.freePreviewSeconds,
       seats: room.seats,

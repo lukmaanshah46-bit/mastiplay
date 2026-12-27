@@ -18,13 +18,67 @@ function createApiRouter({
 }) {
   const router = express.Router();
 
+  const remoteConfig = {
+    version: 1,
+    updatedAt: Date.now(),
+    voice: {
+      prebufferFrames: 2,
+      plcMaxFrames: 10,
+      plcMaxMs: 440,
+      vadThreshold: 400,
+      hangoverFrames: 15,
+      keepaliveSec: 12,
+      graceSec: 60,
+      micGainBoost: 1.0
+    },
+    ui: {
+      holoEmojiScale: 1.34,
+      noticeMaxLength: 2000,
+      emptySeatModOnlyLock: true
+    },
+    notifications: {
+      followerOnlineAlertsEnabled: true,
+      friendRoomAlertsEnabled: true
+    },
+    games: {
+      carromEnabled: true,
+      ludoEnabled: true,
+      defaultStakeCoins: 20
+    }
+  };
+
   router.get('/health', (req, res) => {
     res.json({
       ok: true,
       service: 'mastiplay-backend',
       appName: brandingStore.getConfig().branding.appName,
+      remoteConfigVersion: remoteConfig.version,
       timestamp: Date.now()
     });
+  });
+
+  // Live server-controlled parameters so audio/UI/alerts can be tuned without pushing a new APK
+  router.get('/remote-config', (req, res) => {
+    res.set({ 'Cache-Control': 'no-store, no-cache, must-revalidate' });
+    res.json({ ok: true, config: remoteConfig });
+  });
+
+  router.post('/remote-config', (req, res) => {
+    try {
+      const patch = req.body && typeof req.body === 'object' ? req.body : {};
+      if (patch.voice && typeof patch.voice === 'object') Object.assign(remoteConfig.voice, patch.voice);
+      if (patch.ui && typeof patch.ui === 'object') Object.assign(remoteConfig.ui, patch.ui);
+      if (patch.notifications && typeof patch.notifications === 'object') {
+        Object.assign(remoteConfig.notifications, patch.notifications);
+      }
+      if (patch.games && typeof patch.games === 'object') Object.assign(remoteConfig.games, patch.games);
+      remoteConfig.version += 1;
+      remoteConfig.updatedAt = Date.now();
+      if (io) io.emit('remote:config_updated', { config: remoteConfig });
+      res.json({ ok: true, config: remoteConfig });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   // --- Dynamic Branding, Themes, DP Frames, ABR & Voice Changers ---
@@ -900,6 +954,28 @@ function createApiRouter({
     }
   });
 
+  router.post('/games/board/play', (req, res) => {
+    try {
+      const result = miniGamesService.settleBoardGame(req.body);
+      const label = result.game === 'ludo' ? 'Royal Ludo' : 'Masti Carrom';
+      emitGameResult(req.body, label, result);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/rooms/:roomId/notice', (req, res) => {
+    try {
+      const { actorId, notice, noticeFont } = req.body || {};
+      const updated = roomManager.updateRoomNotice(req.params.roomId, actorId, notice, noticeFont);
+      if (io) io.to(req.params.roomId).emit('room:notice_updated', updated);
+      res.json({ ok: true, ...updated });
+    } catch (err) {
+      res.status(403).json({ error: err.message });
+    }
+  });
+
   // --- Multi-Platform Global & Regional MP3 Search (Deezer + iTunes IN + Audius + Archive) ---
   const musicCache = new Map();
   async function searchMusicTracks(rawQuery) {
@@ -1043,7 +1119,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9040 : isArm32 ? 6040 : 7040;
+    let latestVersionCode = isX86 ? 9041 : isArm32 ? 6041 : 7041;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1067,7 +1143,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7040;
+        latestVersionCode = 7041;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1077,12 +1153,13 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      '60fps Hologram Live Toon Emojis Inside User DP (Cat & Mouse, Dance, Run, Angry, Love, Kiss, Thinking)',
-      'Moderator-Only Music, Video, Movies, Live TV & Room Settings Lock',
-      'Crystal-Clear Bubble-Free Top/Bottom Bars & Steady Speaking Rings',
-      'Centered Royal User Profile Popup & Low-Network Cloud Voice Relay'
+      'Moderator-Only Empty Seat Lock & Pre-Mute Tap Menu',
+      'Zoomed 60fps Hologram Emojis + Live Moving Animations on All 24 Classic Emojis',
+      'No Chat Keyboard Screen Zoom + Rhythm-Synced Music Visualizer Ring',
+      'Ultra-Low Network Voice Smoothing + Live Server Remote Config & Followed Online Alerts',
+      'Room Notice System (1000+ Chars, All Fonts & Emojis on Entry) + Real Carrom & Royal Ludo'
     ];
-    const latestVersionName = '1.0.38';
+    const latestVersionName = '1.0.39';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);

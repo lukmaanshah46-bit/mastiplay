@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../models/masti_models.dart';
 import '../services/api_client.dart';
 import '../state/app_state.dart';
+import '../widgets/board_games_sheet.dart';
 import '../widgets/masti_ai_sheet.dart';
 import '../widgets/social_inbox_sheets.dart';
 import 'room_screen.dart';
@@ -1466,6 +1467,30 @@ class _HomeShellState extends State<HomeShell> {
                         icon: const Icon(Icons.casino_rounded, size: 17),
                         label: Text('Lucky 777 ($_greedyBet)'),
                         onPressed: () => _playLucky777(app),
+                      ),
+                    ),
+                  ],
+                ),
+                const Divider(height: 22),
+                const Text('4. Board Arena: Real Carrom (Physics) & Royal Ludo', style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
+                        icon: const Icon(Icons.adjust_rounded, size: 17),
+                        label: const Text('Play Real Carrom'),
+                        onPressed: () => openRealBoardGamesSheet(context, app, initialGame: 'carrom'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.cyanAccent, foregroundColor: Colors.black),
+                        icon: const Icon(Icons.casino_rounded, size: 17),
+                        label: const Text('Play Royal Ludo'),
+                        onPressed: () => openRealBoardGamesSheet(context, app, initialGame: 'ludo'),
                       ),
                     ),
                   ],

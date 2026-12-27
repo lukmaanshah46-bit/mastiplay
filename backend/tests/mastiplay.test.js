@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.38');
+    assert.equal(updJson.latestVersionName, '1.0.39');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.38'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.39'));
 
-    // Cross-ABI build (e.g. arm32 6040 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6040&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6041 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6041&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1173,6 +1173,60 @@ test('Low-network voice tuning disables frame compression and replays recent fra
       listener.emit('media:action', { roomId: room.id, userId: u2.id, action: 'play', mediaUrl: 'https://example.com/a.mp3', mediaType: 'audio' }, res)
     );
     assert.equal(adminMedia.ok, true);
+
+    // Moderator-only seat:lock + locked seat block
+    const denyLock = await new Promise((res) =>
+      listener.emit('seat:lock', { roomId: room.id, actorId: u2.id, seatIndex: 4, isLocked: true }, res)
+    );
+    assert.equal(denyLock.ok, true); // u2 was promoted to admin above
+    const u3 = services.authService.upsertSyncedUser({ id: 'usr_low_norm', mastiId: 'MP-LOW03', displayName: 'NormalUser' });
+    const normClient = Client(baseUrl);
+    await new Promise((res) => normClient.on('connect', res));
+    const denyNormLock = await new Promise((res) =>
+      normClient.emit('seat:lock', { roomId: room.id, actorId: u3.id, seatIndex: 5, isLocked: true }, res)
+    );
+    assert.equal(denyNormLock.ok, false);
+    const denySitLocked = await new Promise((res) =>
+      normClient.emit('seat:take', { roomId: room.id, userId: u3.id, seatIndex: 4 }, res)
+    );
+    assert.equal(denySitLocked.ok, false);
+    assert.match(denySitLocked.error, /locked/i);
+
+    // Room notice >= 1000 characters + fonts + emojis
+    const longNotice = `${'👑✨🎵 Welcome to MastiPlay VIP Party Room! '.repeat(30)}🔥🥳`;
+    assert.ok(longNotice.length >= 1100);
+    const noticeAck = await new Promise((res) =>
+      speaker.emit('room:update_notice', { roomId: room.id, actorId: u1.id, notice: longNotice, noticeFont: 'royal_serif' }, res)
+    );
+    assert.equal(noticeAck.ok, true);
+    assert.equal(noticeAck.noticeFont, 'royal_serif');
+    assert.equal(noticeAck.notice.length, longNotice.trim().length);
+    const snap = services.roomManager.getRoomSnapshot(room.id, u3.id);
+    assert.equal(snap.notice, longNotice.trim());
+
+    // Live Remote Config GET + POST
+    const rcBefore = await fetch(`${baseUrl}/api/remote-config`).then((r) => r.json());
+    assert.equal(rcBefore.ok, true);
+    assert.equal(rcBefore.config.voice.plcMaxFrames, 10);
+    const rcAfter = await fetch(`${baseUrl}/api/remote-config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: { plcMaxFrames: 12 }, ui: { holoEmojiScale: 1.4 } })
+    }).then((r) => r.json());
+    assert.equal(rcAfter.config.voice.plcMaxFrames, 12);
+    assert.equal(rcAfter.config.ui.holoEmojiScale, 1.4);
+
+    // Carrom & Ludo server settlement
+    const boardRes = await fetch(`${baseUrl}/api/games/board/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: u1.id, roomId: room.id, gameId: 'carrom', stakeCoins: 20, won: true })
+    }).then((r) => r.json());
+    assert.equal(boardRes.game, 'carrom');
+    assert.equal(boardRes.won, true);
+    assert.ok(boardRes.payout > 20);
+
+    normClient.disconnect();
   } finally {
     speaker.disconnect();
     listener.disconnect();

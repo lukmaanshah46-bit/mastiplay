@@ -92,6 +92,16 @@ class MastiAudioEngine(private val context: Context) {
     private val speakerMissCount = ConcurrentHashMap<String, Int>()
     @Volatile
     private var lastRemoteAudioMs: Long = 0L
+    @Volatile
+    private var prebufferThreshold: Int = 2
+    @Volatile
+    private var plcMaxFrames: Int = 10
+    @Volatile
+    private var plcMaxMs: Long = 440L
+    @Volatile
+    private var vadRmsThreshold: Double = 0.0012
+    @Volatile
+    private var hangoverFramesCount: Int = 36
 
     private var encPredictor: Int = 0
     private var encIndex: Int = 0
@@ -409,7 +419,7 @@ class MastiAudioEngine(private val context: Context) {
                         val last = speakerLastActiveMs[uid] ?: 0L
                         val isBuffering = speakerPrebuffering[uid] ?: true
                         if (isBuffering) {
-                            if (q.size >= 2 || (q.isNotEmpty() && now - last > 120L)) {
+                            if (q.size >= prebufferThreshold || (q.isNotEmpty() && now - last > 120L)) {
                                 speakerPrebuffering[uid] = false
                                 speakerMissCount[uid] = 0
                             } else {
@@ -422,6 +432,10 @@ class MastiAudioEngine(private val context: Context) {
                                 }
                                 continue
                             }
+                        }
+                        // Prevent latency buildup when weak cellular network delivers delayed bursts
+                        while (q.size > 6) {
+                            q.poll()
                         }
                         val chunk = q.poll()
                         if (chunk != null) {
@@ -437,16 +451,12 @@ class MastiAudioEngine(private val context: Context) {
                             val misses = (speakerMissCount[uid] ?: 0) + 1
                             speakerMissCount[uid] = misses
                             val prev = speakerLastChunk[uid]
-                            if (prev != null && misses <= 6 && now - last <= 320L) {
+                            if (prev != null && misses <= plcMaxFrames && now - last <= plcMaxMs) {
                                 activeSpeakers++
-                                val gainPct = when (misses) {
-                                    1 -> 78
-                                    2 -> 58
-                                    3 -> 42
-                                    4 -> 28
-                                    5 -> 16
-                                    else -> 8
-                                }
+                                // Smooth cosine-style PLC envelope up to 440ms prevents choppy cutouts on ultra-low networks
+                                val progress = misses.toDouble() / (plcMaxFrames + 1).coerceAtLeast(2)
+                                val envelope = (1.0 - progress) * (1.0 - progress * 0.45)
+                                val gainPct = (envelope * 86.0).toInt().coerceIn(5, 86)
                                 val limit = prev.size.coerceAtMost(FRAME_SAMPLES)
                                 for (i in 0 until limit) {
                                     val decayed = (prev[i] * gainPct) / 100
@@ -695,8 +705,8 @@ class MastiAudioEngine(private val context: Context) {
                         }
                     }
 
-                    if (!ncOn || clampedLevel > 0.001) {
-                        hangFrames = 40
+                    if (!ncOn || clampedLevel > vadRmsThreshold) {
+                        hangFrames = hangoverFramesCount
                     } else if (hangFrames > 0) {
                         hangFrames--
                     }
@@ -764,6 +774,16 @@ class MastiAudioEngine(private val context: Context) {
         try {
             MastiVoiceForegroundService.stop(context)
         } catch (_: Throwable) {}
+    }
+
+    fun configureVoiceTuning(cfg: Map<String, Any?>) {
+        (cfg["prebufferFrames"] as? Number)?.toInt()?.let { prebufferThreshold = it.coerceIn(1, 5) }
+        (cfg["plcMaxFrames"] as? Number)?.toInt()?.let { plcMaxFrames = it.coerceIn(2, 16) }
+        (cfg["plcMaxMs"] as? Number)?.toLong()?.let { plcMaxMs = it.coerceIn(120L, 700L) }
+        (cfg["hangoverFrames"] as? Number)?.toInt()?.let { hangoverFramesCount = it.coerceIn(8, 60) }
+        (cfg["vadThreshold"] as? Number)?.toDouble()?.let { raw ->
+            vadRmsThreshold = if (raw > 1.0) (raw / 500000.0).coerceIn(0.0004, 0.02) else raw.coerceIn(0.0004, 0.02)
+        }
     }
 
     fun startDspLoopback(enableLocalMonitor: Boolean = false, roomTitle: String = "MastiPlay Live Room"): Map<String, Any> {

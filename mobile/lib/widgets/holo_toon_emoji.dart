@@ -98,12 +98,14 @@ HoloToonSpec resolveHoloToonSpec(String raw) {
 class HoloToonEmoji extends StatefulWidget {
   final String code;
   final double size;
+  final double zoomScale;
   final Animation<double>? externalProgress;
 
   const HoloToonEmoji({
     super.key,
     required this.code,
     this.size = 64,
+    this.zoomScale = 1.28,
     this.externalProgress,
   });
 
@@ -146,6 +148,7 @@ class _HoloToonEmojiState extends State<HoloToonEmoji> with SingleTickerProvider
               kind: spec.code.substring(5),
               glowColor: spec.glowColor,
               t: anim.value,
+              zoomScale: widget.zoomScale,
             ),
           ),
         ),
@@ -158,11 +161,13 @@ class _HoloToonPainter extends CustomPainter {
   final String kind;
   final Color glowColor;
   final double t;
+  final double zoomScale;
 
   const _HoloToonPainter({
     required this.kind,
     required this.glowColor,
     required this.t,
+    this.zoomScale = 1.28,
   });
 
   @override
@@ -170,14 +175,16 @@ class _HoloToonPainter extends CustomPainter {
     final w = size.width;
     final h = size.height;
     final phase = t * math.pi * 2;
-    final floatY = math.sin(phase) * (h * 0.035);
+    final floatY = math.sin(phase) * (h * 0.032);
 
     // 1. Volumetric Hologram Emitter Base + Upward Beam Cone
     _drawHologramProjector(canvas, size, phase);
 
-    // 2. Character Scene transformed softly with 3D holographic bobbing
+    // 2. Character Scene zoomed cleanly inside the DP frame with 3D holographic bobbing
     canvas.save();
-    canvas.translate(0, floatY);
+    canvas.translate(w * 0.5, h * 0.50 + floatY);
+    canvas.scale(zoomScale);
+    canvas.translate(-w * 0.5, -h * 0.50);
     switch (kind) {
       case 'chase':
         _paintChaseScene(canvas, size, phase);
@@ -921,7 +928,7 @@ class _HoloToonPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _HoloToonPainter old) =>
-      old.t != t || old.kind != kind || old.glowColor != glowColor;
+      old.t != t || old.kind != kind || old.glowColor != glowColor || old.zoomScale != zoomScale;
 }
 
 /// Smooth single-ticker live animated Cat & Mouse Hologram Grid inside the Emoji Picker.
@@ -988,7 +995,8 @@ class _HoloToonPickerSectionState extends State<HoloToonPickerSection> with Sing
               children: [
                 HoloToonEmoji(
                   code: spec.code,
-                  size: 58,
+                  size: 62,
+                  zoomScale: 1.24,
                   externalProgress: _ctrl,
                 ),
                 const SizedBox(height: 3),
@@ -1003,6 +1011,308 @@ class _HoloToonPickerSectionState extends State<HoloToonPickerSection> with Sing
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: spec.glowColor, fontSize: 8.5, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 60fps Live Moving Animated Reaction Widget for every Classic Emoji inside Seat DP or Picker Tiles.
+class AnimatedReactionGlyph extends StatefulWidget {
+  final String emoji;
+  final String label;
+  final double size;
+  final Animation<double>? externalProgress;
+  final bool showAura;
+
+  const AnimatedReactionGlyph({
+    super.key,
+    required this.emoji,
+    this.label = '',
+    this.size = 34,
+    this.externalProgress,
+    this.showAura = true,
+  });
+
+  @override
+  State<AnimatedReactionGlyph> createState() => _AnimatedReactionGlyphState();
+}
+
+class _AnimatedReactionGlyphState extends State<AnimatedReactionGlyph> with SingleTickerProviderStateMixin {
+  AnimationController? _ownCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.externalProgress == null) {
+      _ownCtrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1100),
+      )..repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ownCtrl?.dispose();
+    super.dispose();
+  }
+
+  Color _accentForEmoji(String e) {
+    switch (e) {
+      case '😍':
+      case '💋':
+      case '🌹':
+      case '💔':
+        return Colors.pinkAccent;
+      case '🔥':
+      case '🏏':
+        return Colors.deepOrangeAccent;
+      case '👑':
+      case '👸':
+      case '🏆':
+      case '🤑':
+        return Colors.amberAccent;
+      case '🥳':
+      case '💃':
+      case '🎤':
+      case '🎉':
+        return Colors.purpleAccent;
+      case '😭':
+      case '😱':
+      case '😴':
+        return Colors.lightBlueAccent;
+      default:
+        return Colors.cyanAccent;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final anim = widget.externalProgress ?? _ownCtrl!;
+    final accent = _accentForEmoji(widget.emoji);
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: anim,
+        builder: (_, _) {
+          final ph = anim.value * math.pi * 2;
+          double dx = 0;
+          double dy = math.sin(ph) * (widget.size * 0.09);
+          double scale = 1.0 + math.sin(ph * 2).abs() * 0.14;
+          double rot = math.sin(ph) * 0.16;
+
+          switch (widget.emoji) {
+            case '🤣':
+            case '😜':
+              rot = math.sin(ph * 2) * 0.28;
+              dy = -math.sin(ph * 2).abs() * (widget.size * 0.15);
+              scale = 1.08 + math.sin(ph * 2).abs() * 0.16;
+              break;
+            case '😍':
+            case '💋':
+            case '🌹':
+            case '💔':
+              final beat = math.pow(math.max(0.0, math.sin(ph * 2)), 2).toDouble();
+              scale = 0.96 + beat * 0.28;
+              rot = math.sin(ph) * 0.10;
+              dy = -beat * (widget.size * 0.10);
+              break;
+            case '🔥':
+            case '🏏':
+              scale = 1.0 + (math.sin(ph * 3) * 0.14);
+              rot = math.cos(ph * 2) * 0.15;
+              dy = -math.sin(ph * 2).abs() * (widget.size * 0.13);
+              break;
+            case '💃':
+            case '🎤':
+            case '🥳':
+            case '🎉':
+              dx = math.sin(ph) * (widget.size * 0.11);
+              dy = -math.cos(ph * 2).abs() * (widget.size * 0.13);
+              rot = math.sin(ph) * 0.24;
+              scale = 1.04 + math.sin(ph * 2).abs() * 0.18;
+              break;
+            case '😭':
+            case '😱':
+              dx = math.sin(ph * 4) * (widget.size * 0.09);
+              dy = math.cos(ph * 2) * (widget.size * 0.06);
+              rot = math.sin(ph * 3) * 0.14;
+              scale = 1.05 + math.sin(ph * 2).abs() * 0.10;
+              break;
+            case '👑':
+            case '👸':
+            case '🏆':
+            case '🤑':
+              dy = math.sin(ph) * (widget.size * 0.11);
+              scale = 1.06 + math.sin(ph * 2) * 0.12;
+              rot = math.sin(ph) * 0.12;
+              break;
+            case '😴':
+              scale = 0.92 + (math.sin(ph) + 1) * 0.12;
+              rot = -0.10 + math.sin(ph) * 0.08;
+              dy = math.sin(ph) * (widget.size * 0.07);
+              break;
+            default:
+              dy = -math.sin(ph * 2).abs() * (widget.size * 0.13);
+              rot = math.sin(ph) * 0.18;
+              scale = 1.02 + math.sin(ph * 2).abs() * 0.14;
+          }
+
+          return Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              if (widget.showAura)
+                Container(
+                  width: widget.size * 1.16,
+                  height: widget.size * 1.16,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [
+                        accent.withValues(alpha: 0.42),
+                        accent.withValues(alpha: 0.06),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              Transform.translate(
+                offset: Offset(dx, dy),
+                child: Transform.rotate(
+                  angle: rot,
+                  child: Transform.scale(
+                    scale: scale,
+                    child: Text(
+                      widget.emoji,
+                      style: TextStyle(
+                        fontSize: widget.size,
+                        height: 1.05,
+                        shadows: [
+                          Shadow(color: accent.withValues(alpha: 0.78), blurRadius: 10),
+                          const Shadow(color: Colors.black87, blurRadius: 4),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.showAura) ...[
+                Transform.translate(
+                  offset: Offset(
+                    math.cos(ph) * widget.size * 0.46,
+                    math.sin(ph * 2) * widget.size * 0.34 - widget.size * 0.18,
+                  ),
+                  child: Container(
+                    width: 4.5,
+                    height: 4.5,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.85),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+                Transform.translate(
+                  offset: Offset(
+                    -math.cos(ph + 1.4) * widget.size * 0.42,
+                    -math.sin(ph * 2) * widget.size * 0.32 - widget.size * 0.12,
+                  ),
+                  child: Container(
+                    width: 3.5,
+                    height: 3.5,
+                    decoration: const BoxDecoration(
+                      color: Colors.white70,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Shared 60fps ticker grid for all 24 Classic Seat Reaction Emojis.
+class ClassicEmojiPickerGrid extends StatefulWidget {
+  final List<Map<String, String>> emojis;
+  final Color borderColor;
+  final void Function(Map<String, String> item) onSelected;
+
+  const ClassicEmojiPickerGrid({
+    super.key,
+    required this.emojis,
+    required this.borderColor,
+    required this.onSelected,
+  });
+
+  @override
+  State<ClassicEmojiPickerGrid> createState() => _ClassicEmojiPickerGridState();
+}
+
+class _ClassicEmojiPickerGridState extends State<ClassicEmojiPickerGrid> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: widget.emojis.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 1.0,
+      ),
+      itemBuilder: (_, i) {
+        final item = widget.emojis[i];
+        return InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => widget.onSelected(item),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: widget.borderColor.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AnimatedReactionGlyph(
+                  emoji: item['emoji'] ?? '✨',
+                  label: item['label'] ?? '',
+                  size: 27,
+                  externalProgress: _ctrl,
+                  showAura: true,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  item['label'] ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 10),
                 ),
               ],
             ),

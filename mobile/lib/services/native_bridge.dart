@@ -115,6 +115,13 @@ class NativeBridge {
     await _channel.invokeMethod('audio.setNoiseCancellation', {'enabled': enabled});
   }
 
+  Future<void> configureVoiceTuning(Map<String, dynamic> tuning) async {
+    if (!isAndroidNative) return;
+    try {
+      await _channel.invokeMethod('audio.configureTuning', tuning);
+    } catch (_) {}
+  }
+
   Future<Map<String, dynamic>> audioStatus() async {
     if (!isAndroidNative) return {'micLevel': 0.0, 'running': false};
     final res = await _channel.invokeMethod('audio.status');

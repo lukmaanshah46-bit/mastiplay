@@ -284,6 +284,7 @@ class SeatInfo {
   final int frameLevel;
   final bool isMuted;
   final bool preMuted;
+  final bool isLocked;
   final bool isSpeakerOn;
   final String voiceChanger;
   final bool noiseCancellation;
@@ -300,6 +301,7 @@ class SeatInfo {
     this.frameLevel = 1,
     this.isMuted = false,
     this.preMuted = false,
+    this.isLocked = false,
     this.isSpeakerOn = true,
     this.voiceChanger = 'normal',
     this.noiseCancellation = true,
@@ -317,6 +319,7 @@ class SeatInfo {
         frameLevel: (json['frameLevel'] ?? 1) as int,
         isMuted: json['isMuted'] == true,
         preMuted: json['preMuted'] == true,
+        isLocked: json['isLocked'] == true,
         isSpeakerOn: json['isSpeakerOn'] != false,
         voiceChanger: json['voiceChanger'] ?? 'normal',
         noiseCancellation: json['noiseCancellation'] != false,
@@ -339,6 +342,9 @@ class RoomSummary {
   final int maxSeats;
   final int viewerCount;
   final bool isLocked;
+  final String notice;
+  final String noticeFont;
+  final String noticeUpdatedBy;
   final bool isPlaying;
   final String maxQuality;
   final String minQuality;
@@ -358,6 +364,9 @@ class RoomSummary {
     required this.maxSeats,
     required this.viewerCount,
     this.isLocked = false,
+    this.notice = '',
+    this.noticeFont = 'classic',
+    this.noticeUpdatedBy = '',
     required this.isPlaying,
     required this.maxQuality,
     required this.minQuality,
@@ -378,6 +387,9 @@ class RoomSummary {
         maxSeats: (json['maxSeats'] as num?)?.toInt() ?? 22,
         viewerCount: (json['viewerCount'] as num?)?.toInt() ?? 1,
         isLocked: json['isLocked'] == true,
+        notice: json['notice']?.toString() ?? '',
+        noticeFont: json['noticeFont']?.toString() ?? 'classic',
+        noticeUpdatedBy: json['noticeUpdatedBy']?.toString() ?? '',
         isPlaying: json['isPlaying'] == true,
         maxQuality: json['maxQuality']?.toString() ?? '720p',
         minQuality: json['minQuality']?.toString() ?? '144p',

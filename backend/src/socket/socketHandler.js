@@ -75,6 +75,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
     }
   };
 
+  const lastOnlineNoticeAt = new Map();
   function notifyFollowersAndFriends(actorUser, payload) {
     if (!authService || !actorUser) return;
     try {
@@ -86,6 +87,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       for (const targetId of targets.keys()) {
         io.to(`user:${targetId}`).emit('friend:online_notice', payload);
       }
+      lastOnlineNoticeAt.set(actorUser.id, Date.now());
     } catch (_) {}
   }
 
@@ -142,7 +144,8 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
             isOnline: true
           });
           io.emit('rooms:updated', { reason: 'user_online', userId: effectiveId });
-          if (wasOffline && canonicalUser) {
+          const lastNotifiedAt = lastOnlineNoticeAt.get(effectiveId) || 0;
+          if (canonicalUser && (wasOffline || Date.now() - lastNotifiedAt > 45000)) {
             notifyFollowersAndFriends(canonicalUser, {
               userId: effectiveId,
               mastiId: canonicalUser.mastiId,
@@ -386,6 +389,29 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         const room = roomManager.getRoom(targetRoomId);
         io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
         if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('seat:lock', ({ roomId, actorId, seatIndex, isLocked }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const seat = roomManager.setSeatLock(targetRoomId, actorId || currentUserId, seatIndex, isLocked);
+        const room = roomManager.getRoom(targetRoomId);
+        io.to(targetRoomId).emit('room:seats_updated', { seats: room.seats });
+        if (typeof ack === 'function') ack({ ok: true, seat });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('room:update_notice', ({ roomId, actorId, notice, noticeFont }, ack) => {
+      try {
+        const targetRoomId = roomId || currentRoomId;
+        const updated = roomManager.updateRoomNotice(targetRoomId, actorId || currentUserId, notice, noticeFont);
+        io.to(targetRoomId).emit('room:notice_updated', updated);
+        if (typeof ack === 'function') ack({ ok: true, ...updated });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
       }
