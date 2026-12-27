@@ -51,7 +51,8 @@ class SyncEngine {
   _expireEndedAudioIfNeeded(state, nowMs = Date.now()) {
     if (state && state.isPlaying && state.mediaType === 'audio') {
       const elapsed = Math.max(0, nowMs - (state.anchorServerTimeMs || nowMs)) + (state.positionMs || 0);
-      const maxDur = state.audioDurationMs || 45000;
+      // Only auto-clear once full track duration elapses (default 15 mins when omitted so songs never stop early)
+      const maxDur = state.audioDurationMs || 900000;
       if (elapsed >= maxDur) {
         state.isPlaying = false;
         state.mediaType = 'video';
@@ -76,8 +77,7 @@ class SyncEngine {
         }
         state.mediaType = mediaType === 'audio' ? 'audio' : 'video';
         if (state.mediaType === 'audio') {
-          const isPreview = /itunes\.apple\.com|dzcdn\.net/i.test(state.mediaUrl || '');
-          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : (isPreview ? 35000 : 240000);
+          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : 900000;
         }
         state.positionMs = 0;
         state.isPlaying = true;
@@ -95,8 +95,7 @@ class SyncEngine {
           state.mediaType = mediaType;
         }
         if (state.mediaType === 'audio') {
-          const isPreview = /itunes\.apple\.com|dzcdn\.net/i.test(state.mediaUrl || '');
-          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : (isPreview ? 35000 : 240000);
+          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : 900000;
         }
         state.positionMs = typeof positionMs === 'number' ? Math.max(0, positionMs) : currentPos;
         state.isPlaying = true;

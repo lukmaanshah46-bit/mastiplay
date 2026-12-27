@@ -7,10 +7,18 @@ class NativeBridge {
   static const MethodChannel _channel = MethodChannel('com.mastiplay/native_engine');
   static const EventChannel _apkEvents = EventChannel('com.mastiplay/apk_events');
   static const EventChannel _voiceTxEvents = EventChannel('com.mastiplay/voice_tx_events');
+  static const EventChannel _callEvents = EventChannel('com.mastiplay/call_events');
 
   Stream<String> get voiceTxFrames => isAndroidNative
       ? _voiceTxEvents.receiveBroadcastStream().where((e) => e is String).cast<String>()
       : const Stream<String>.empty();
+
+  Stream<Map<String, dynamic>> get callStateEvents => isAndroidNative
+      ? _callEvents
+          .receiveBroadcastStream()
+          .where((e) => e is Map)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+      : const Stream<Map<String, dynamic>>.empty();
 
   Stream<Map<String, dynamic>> get apkProgressEvents => isAndroidNative
       ? _apkEvents

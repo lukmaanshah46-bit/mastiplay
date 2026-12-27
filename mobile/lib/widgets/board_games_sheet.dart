@@ -500,8 +500,15 @@ class _RealCarromArenaState extends State<_RealCarromArena> with SingleTickerPro
     });
 
     final ack = await rt.emitWithAck('game:lobby_state', {'roomId': widget.roomId, 'gameId': 'carrom'});
-    if (mounted && ack?['ok'] == true && ack?['lobby'] is Map) {
+    if (!mounted) return;
+    if (ack?['ok'] == true && ack?['lobby'] is Map) {
       setState(() => _lobby = Map<String, dynamic>.from(ack!['lobby'] as Map));
+    }
+    if (_p1Uid == null && _myUid.isNotEmpty) {
+      await _joinSlot('p1');
+      await _sendRoomInvite();
+    } else if (_p1Uid != null && _p1Uid != _myUid && _p2Uid == null && _myUid.isNotEmpty) {
+      await _joinSlot('p2');
     }
   }
 
@@ -1282,8 +1289,34 @@ class _RoyalLudoArenaState extends State<_RoyalLudoArena> with SingleTickerProvi
     });
 
     final ack = await rt.emitWithAck('game:lobby_state', {'roomId': widget.roomId, 'gameId': 'ludo'});
-    if (mounted && ack?['ok'] == true && ack?['lobby'] is Map) {
+    if (!mounted) return;
+    if (ack?['ok'] == true && ack?['lobby'] is Map) {
       _applyLobbySnapshot(Map<String, dynamic>.from(ack!['lobby'] as Map));
+    }
+    if (_p1Uid == null && _myUid.isNotEmpty) {
+      await rt.emitWithAck('game:join', {
+        'roomId': widget.roomId,
+        'gameId': 'ludo',
+        'userId': _myUid,
+        'displayName': widget.app.user?.displayName ?? 'Player',
+        'slot': 'p1',
+        'autoReady': true,
+      });
+      await rt.emitWithAck('game:invite', {
+        'roomId': widget.roomId,
+        'gameId': 'ludo',
+        'fromUserId': _myUid,
+        'fromName': widget.app.user?.displayName ?? 'Player',
+      });
+    } else if (_p1Uid != null && _p1Uid != _myUid && _p2Uid == null && _myUid.isNotEmpty) {
+      await rt.emitWithAck('game:join', {
+        'roomId': widget.roomId,
+        'gameId': 'ludo',
+        'userId': _myUid,
+        'displayName': widget.app.user?.displayName ?? 'Player',
+        'slot': 'p2',
+        'autoReady': true,
+      });
     }
   }
 

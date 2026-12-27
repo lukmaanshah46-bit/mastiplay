@@ -379,6 +379,14 @@ class AppState extends ChangeNotifier {
     return instantDefaultMovies(q);
   }
 
+  String buildHlsStreamUrl(String rawUrl, {int maxHeight = 480, String lang = 'auto'}) {
+    final trimmed = rawUrl.trim();
+    if (!trimmed.toLowerCase().contains('.m3u8')) return trimmed;
+    if (trimmed.contains('/videos/hls-proxy')) return trimmed;
+    final clamped = maxHeight.clamp(144, 720);
+    return '${api.baseUrl}/videos/hls-proxy?url=${Uri.encodeComponent(trimmed)}&maxHeight=$clamped&lang=${Uri.encodeComponent(lang)}';
+  }
+
   Future<List<Map<String, dynamic>>> fetchLiveTvChannels({String category = 'all', String query = ''}) async {
     try {
       final res = await api.getJson(
@@ -394,38 +402,84 @@ class AppState extends ChangeNotifier {
         'name': '9XM Bollywood Music',
         'category': 'Music',
         'country': 'IN',
-        'streamUrl': 'https://wiselp.wiseplayout.com/9XM/master.m3u8',
-        'badge': 'LIVE TV • IN',
+        'streamUrl': 'https://cc-706183qeo55ez.akamaized.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-706183qeo55ez/DIYC/PMSL/9X/9XMusic_IN/9XMusic_IN.m3u8',
+        'backupUrl': 'https://fta.ektv.in/live/155/master.m3u8',
+        'languages': ['Hindi'],
+        'dualAudio': true,
+        'badge': 'Hindi Songs • Multi-Res',
         'accessTier': 'free',
         'unlockCoins': 0,
       },
       {
-        'id': 'tv_9x_jalwa',
-        'name': '9X Jalwa Evergreen',
+        'id': 'tv_b4u_music',
+        'name': 'B4U Music India',
         'category': 'Music',
         'country': 'IN',
-        'streamUrl': 'https://wiselp.wiseplayout.com/9X_Jalwa/master.m3u8',
-        'badge': 'LIVE TV • IN',
+        'streamUrl': 'https://cdn.pishow.tv/ott/live/415/master.m3u8',
+        'languages': ['Hindi'],
+        'dualAudio': false,
+        'badge': 'Hindi Songs • 240p-576p',
         'accessTier': 'free',
         'unlockCoins': 0,
       },
       {
-        'id': 'tv_4tv_news',
-        'name': '4TV News',
-        'category': 'News',
+        'id': 'tv_9x_tashan',
+        'name': '9X Tashan Punjabi',
+        'category': 'Punjabi',
         'country': 'IN',
-        'streamUrl': 'https://cdn.pishow.tv/ott/live/1007/master.m3u8',
-        'badge': 'LIVE TV • News',
+        'streamUrl': 'https://cdn.pishow.tv/ott/live/1613/master.m3u8',
+        'languages': ['Punjabi', 'Hindi'],
+        'dualAudio': true,
+        'badge': 'Punjabi Music • 240p-576p',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_dd_sports',
+        'name': 'DD Sports (Cricket & Sports)',
+        'category': 'Sports',
+        'country': 'IN',
+        'streamUrl': 'https://d3qs3d2rkhfqrt.cloudfront.net/out/v1/b17adfe543354fdd8d189b110617cddd/index.m3u8',
+        'backupUrl': 'https://cdn.pishow.tv/ott/live/13/master.m3u8',
+        'languages': ['Hindi', 'English'],
+        'dualAudio': true,
+        'badge': 'Cricket • Dual Audio',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_discovery',
+        'name': 'Discovery Channel (Multi-Language)',
+        'category': 'Discovery',
+        'country': 'GLOBAL',
+        'streamUrl': 'https://eafbca58.wurl.com/master/319dc4325e352117ff2ba16d22f2fb8968990c39/U2VsZWN0VFZfQ3VyaW9zaXR5Tk9XVVNfSExT/playlist.m3u8',
+        'languages': ['English', 'Italian', 'Arabic'],
+        'dualAudio': true,
+        'badge': 'Discovery Multi-Lang',
+        'accessTier': 'free',
+        'unlockCoins': 0,
+      },
+      {
+        'id': 'tv_animal_planet',
+        'name': 'Animal Planet Wildlife (Dual Feed)',
+        'category': 'Discovery',
+        'country': 'GLOBAL',
+        'streamUrl': 'https://amg00793-amg00793c6-xumo-us-2669.playouts.now.amagi.tv/BBCStudios-BBCEarthA-hls/playlist.m3u8',
+        'languages': ['English', 'Espanol'],
+        'dualAudio': true,
+        'badge': 'Wildlife Dual Audio',
         'accessTier': 'free',
         'unlockCoins': 0,
       },
       {
         'id': 'tv_vip_cinema',
-        'name': 'Masti VIP Cinema Showcase HD',
+        'name': 'Masti VIP Multi-Audio Showcase',
         'category': 'VIP',
         'country': 'IN',
         'streamUrl': 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-        'badge': 'VIP • 25 Coins',
+        'languages': ['English', 'French', 'Hindi'],
+        'dualAudio': true,
+        'badge': 'VIP Multi-Audio • 25 Coins',
         'accessTier': 'vip',
         'unlockCoins': 25,
       },

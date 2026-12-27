@@ -481,6 +481,7 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
         roomTitle: room.title || 'Live Room',
         gameId: lobby.gameId,
         gameLabel,
+        autoOpen: true,
         fromUserId: senderId,
         fromName: senderName,
         fromMastiId: sender?.mastiId || '',

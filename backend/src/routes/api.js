@@ -22,11 +22,11 @@ function createApiRouter({
     version: 1,
     updatedAt: Date.now(),
     voice: {
-      prebufferFrames: 2,
+      prebufferFrames: 3,
       plcMaxFrames: 10,
-      plcMaxMs: 440,
-      vadThreshold: 400,
-      hangoverFrames: 15,
+      plcMaxMs: 420,
+      vadThreshold: 180,
+      hangoverFrames: 50,
       keepaliveSec: 12,
       graceSec: 60,
       micGainBoost: 1.0
@@ -213,12 +213,80 @@ function createApiRouter({
     });
   });
 
+  const makeFallbackPngAvatar = (seedText = 'M') => {
+    const zlib = require('zlib');
+    const palette = [
+      [108, 92, 231],
+      [255, 46, 147],
+      [0, 184, 148],
+      [225, 112, 85],
+      [9, 132, 227]
+    ];
+    let h = 0;
+    for (let i = 0; i < seedText.length; i += 1) h = (h * 31 + seedText.charCodeAt(i)) >>> 0;
+    const [r, g, b] = palette[h % palette.length];
+    const w = 32;
+    const raw = Buffer.alloc(w * (1 + w * 4));
+    for (let y = 0; y < w; y += 1) {
+      const rowStart = y * (1 + w * 4);
+      raw[rowStart] = 0;
+      for (let x = 0; x < w; x += 1) {
+        const dx = x - 15.5;
+        const dy = y - 15.5;
+        const inRing = Math.abs(Math.sqrt(dx * dx + dy * dy) - 10) < 2.2;
+        const off = rowStart + 1 + x * 4;
+        raw[off] = inRing ? 255 : r;
+        raw[off + 1] = inRing ? 213 : g;
+        raw[off + 2] = inRing ? 79 : b;
+        raw[off + 3] = 255;
+      }
+    }
+    const idatData = zlib.deflateSync(raw);
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[n] = c >>> 0;
+    }
+    const chunk = (type, data) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const tBuf = Buffer.from(type, 'ascii');
+      const full = Buffer.concat([tBuf, data]);
+      let crc = 0xffffffff;
+      for (let i = 0; i < full.length; i += 1) crc = crcTable[(crc ^ full[i]) & 0xff] ^ (crc >>> 8);
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+      return Buffer.concat([len, full, crcBuf]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(w, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', idatData),
+      chunk('IEND', Buffer.alloc(0))
+    ]);
+  };
+
   router.get('/users/:userId/avatar', (req, res) => {
     const blob = authService.getAvatarBlob(req.params.userId);
-    if (!blob) return res.status(404).end();
+    if (!blob) {
+      const u = authService.getUserById(req.params.userId);
+      const png = makeFallbackPngAvatar(u?.displayName || req.params.userId);
+      res.set({
+        'Content-Type': 'image/png',
+        'Cache-Control': 'public, max-age=120',
+        'Content-Length': String(png.length)
+      });
+      return res.send(png);
+    }
     res.set({
       'Content-Type': blob.mime,
-      'Cache-Control': 'public, max-age=3600',
+      'Cache-Control': 'public, max-age=86400',
       'Content-Length': String(blob.buffer.length)
     });
     res.send(blob.buffer);
@@ -1141,6 +1209,140 @@ function createApiRouter({
     res.json(result);
   });
 
+  // Zero-egress HLS manifest filter: enforces maxHeight (144p..720p, default 480p normal mode)
+  // and prioritizes Dual-Audio track matching requested lang without proxying heavy TS video segments.
+  router.get('/videos/hls-proxy', async (req, res) => {
+    const targetRaw = String(req.query.url || '').trim();
+    if (!targetRaw || !/^https?:\/\//i.test(targetRaw)) {
+      return res.status(400).send('#EXTM3U\n# INVALID URL');
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(targetRaw);
+    } catch {
+      return res.status(400).send('#EXTM3U\n# MALFORMED URL');
+    }
+    const hostLow = parsedUrl.hostname.toLowerCase();
+    if (
+      hostLow === 'localhost' ||
+      hostLow === '127.0.0.1' ||
+      hostLow.startsWith('10.') ||
+      hostLow.startsWith('192.168.') ||
+      hostLow.startsWith('169.254.') ||
+      hostLow.endsWith('.local')
+    ) {
+      return res.status(403).send('#EXTM3U\n# FORBIDDEN HOST');
+    }
+
+    const reqHeight = Number(req.query.maxHeight || 480);
+    const maxHeight = Number.isFinite(reqHeight) ? Math.min(Math.max(reqHeight, 144), 720) : 480;
+    const wantedLang = String(req.query.lang || '').trim().toLowerCase();
+
+    try {
+      const upstream = await fetch(parsedUrl.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36' },
+        signal: AbortSignal.timeout(6500)
+      });
+      if (!upstream.ok) {
+        return res.status(502).send(`#EXTM3U\n# UPSTREAM ${upstream.status}`);
+      }
+      const finalBase = upstream.url || parsedUrl.toString();
+      const text = await upstream.text();
+      if (!text.includes('#EXTM3U')) {
+        return res.redirect(302, finalBase);
+      }
+
+      const resolveUri = (rel) => {
+        try {
+          return new URL(rel.trim(), finalBase).toString();
+        } catch {
+          return rel.trim();
+        }
+      };
+
+      const lines = text.split(/\r?\n/);
+      const isMaster = text.includes('#EXT-X-STREAM-INF');
+      if (!isMaster) {
+        // Rewrite media playlist URIs directly to CDN
+        const out = lines.map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return line;
+          if (trimmed.startsWith('#')) {
+            return line.replace(/URI="([^"]+)"/g, (_, u) => `URI="${resolveUri(u)}"`);
+          }
+          return resolveUri(trimmed);
+        });
+        res.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.set('Cache-Control', 'no-cache');
+        return res.send(out.join('\n'));
+      }
+
+      const headerLines = [];
+      const audioLines = [];
+      const variants = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        if (line.startsWith('#EXT-X-MEDIA:') && line.includes('TYPE=AUDIO')) {
+          let rewritten = line.replace(/URI="([^"]+)"/g, (_, u) => `URI="${resolveUri(u)}"`);
+          if (wantedLang && wantedLang !== 'auto') {
+            const langMatches =
+              rewritten.toLowerCase().includes(`language="${wantedLang}`) ||
+              rewritten.toLowerCase().includes(`name="${wantedLang}`);
+            if (langMatches) {
+              rewritten = rewritten.replace(/DEFAULT=(YES|NO)/gi, 'DEFAULT=YES').replace(/AUTOSELECT=(YES|NO)/gi, 'AUTOSELECT=YES');
+              if (!/DEFAULT=/i.test(rewritten)) rewritten += ',DEFAULT=YES';
+            } else {
+              rewritten = rewritten.replace(/DEFAULT=YES/gi, 'DEFAULT=NO');
+            }
+          }
+          audioLines.push(rewritten);
+          continue;
+        }
+        if (line.startsWith('#EXT-X-STREAM-INF:')) {
+          let nextUri = '';
+          while (i + 1 < lines.length) {
+            const cand = lines[++i].trim();
+            if (cand && !cand.startsWith('#')) {
+              nextUri = resolveUri(cand);
+              break;
+            }
+          }
+          if (!nextUri) continue;
+          const resMatch = line.match(/RESOLUTION=(\d+)x(\d+)/i);
+          const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
+          const height = resMatch ? Number(resMatch[2]) : 480;
+          const bw = bwMatch ? Number(bwMatch[1]) : 800000;
+          variants.push({ inf: line, uri: nextUri, height, bw });
+          continue;
+        }
+        if (line.startsWith('#')) {
+          headerLines.push(line.replace(/URI="([^"]+)"/g, (_, u) => `URI="${resolveUri(u)}"`));
+        }
+      }
+
+      // Filter strictly <= maxHeight (never above 720p); if none fit, pick lowest available <= 720p or smallest overall
+      const underCap = variants.filter((v) => v.height <= 720 && v.height <= maxHeight);
+      const under720 = variants.filter((v) => v.height <= 720);
+      const chosen = underCap.length
+        ? underCap.sort((a, b) => b.bw - a.bw)
+        : (under720.length
+            ? [under720.sort((a, b) => a.bw - b.bw)[0]]
+            : (variants.length ? [variants.sort((a, b) => a.bw - b.bw)[0]] : []));
+
+      const finalManifest = [
+        ...headerLines,
+        ...audioLines,
+        ...chosen.flatMap((v) => [v.inf, v.uri])
+      ].join('\n');
+      res.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.set('Cache-Control', 'no-cache');
+      return res.send(finalManifest);
+    } catch (_) {
+      return res.redirect(302, parsedUrl.toString());
+    }
+  });
+
   // --- App-in-App APK Catalog & In-App Self-Update ---
   router.get('/app-update', (req, res) => {
     res.set({
@@ -1155,7 +1357,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9042 : isArm32 ? 6042 : 7042;
+    let latestVersionCode = isX86 ? 9043 : isArm32 ? 6043 : 7043;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1179,7 +1381,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7042;
+        latestVersionCode = 7043;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1189,12 +1391,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Royal 2-Player Room Multiplayer Carrom (Live Challenger Join, Shared Shots & Brass-Gold Crown Board)',
-      'Royal Ludo Upgrade: Sculpted Horse Knight Goti + 3D Animated Ivory-Gold Dice',
-      'Fixed Auto-Starting Audio Player Bug on Mic Toggle / Reconnect (Server + Client)',
-      'Moderator Seat Lock, 1000+ Char Room Notice, Zoomed Hologram & 60fps Classic Emojis'
+      'Instant Auto-Open & Auto-Join 2-Player Multiplayer Ludo & Carrom (Opens Live on Opponent Screen!)',
+      'Ultra-Smooth Non-Cutting Voice Engine (Conversational Turn Jitter Buffer + Soft Syllable Preservation)',
+      'Pro Ludo Layout: Dual Corner 3D Spinning Dice (No Clutter Text), 5-Point Safe Stars & Horse Knights',
+      'Pro Carrom Pool Layout: 4-Side Baselines, Diagonal Foul Arrows & Official Queen Cover Rule'
     ];
-    const latestVersionName = '1.0.40';
+    const latestVersionName = '1.0.41';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);

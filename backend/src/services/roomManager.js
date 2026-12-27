@@ -1013,8 +1013,9 @@ class RoomManager {
     if (!room) throw new Error('Room not found');
     if (!this.isModerator(room, actorId)) throw new Error('Only owner or admin can kick users');
     if (targetUserId === room.ownerId) throw new Error('Cannot kick room owner');
-    const validHours = [1, 2, 3, 24].includes(Number(hours)) ? Number(hours) : 1;
-    const untilMs = nowMs + validHours * 3600 * 1000;
+    const numericHours = Number(hours);
+    const validHours = Number.isFinite(numericHours) && numericHours > 0 && numericHours <= 72 ? numericHours : 1;
+    const untilMs = nowMs + Math.round(validHours * 3600 * 1000);
     room.kickedViewers.set(targetUserId, untilMs);
     this.leaveRoom(roomId, targetUserId);
     return { roomId, targetUserId, hours: validHours, kickedUntilMs: untilMs };

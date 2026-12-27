@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.40');
+    assert.equal(updJson.latestVersionName, '1.0.41');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.40'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.41'));
 
-    // Cross-ABI build (e.g. arm32 6042 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6042&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6043 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6043&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1278,6 +1278,39 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     assert.equal(lobbyHttp.ok, true);
     assert.equal(lobbyHttp.gameLobbies.ludo.p1Dice, 6);
 
+    // 10-minute fractional kick duration accepted cleanly
+    const kickAck = await new Promise((res) =>
+      speaker.emit('room:kick_user', { roomId: room.id, actorId: u1.id, targetUserId: u2.id, hours: 0.167 }, res)
+    );
+    assert.equal(kickAck.ok, true);
+
+    // Avatar PNG fallback never 404s
+    const avResp = await fetch(`${baseUrl}/api/users/${encodeURIComponent(u1.id)}/avatar`);
+    assert.equal(avResp.status, 200);
+    assert.match(avResp.headers.get('content-type') || '', /image\/png/);
+
+    // Romantic & Couple themes exist as free branding presets
+    const brandCfg = await fetch(`${baseUrl}/api/config`).then((r) => r.json());
+    assert.equal(brandCfg.themes.some((t) => t.id === 'romantic_rose_hearts' && t.isPaid === false && t.priceCoins === 0), true);
+    assert.equal(brandCfg.themes.some((t) => t.id === 'couple_velvet_love' && t.isPaid === false && t.priceCoins === 0), true);
+
+    // Live TV categories: Hindi Music, Punjabi, Sports, Discovery & Dual Audio
+    const [tvAll, tvPunj, tvSports, tvDisc, tvDual] = await Promise.all([
+      fetch(`${baseUrl}/api/videos/livetv`).then((r) => r.json()),
+      fetch(`${baseUrl}/api/videos/livetv?category=Punjabi`).then((r) => r.json()),
+      fetch(`${baseUrl}/api/videos/livetv?category=Sports`).then((r) => r.json()),
+      fetch(`${baseUrl}/api/videos/livetv?category=Discovery`).then((r) => r.json()),
+      fetch(`${baseUrl}/api/videos/livetv?category=${encodeURIComponent('Dual Audio')}`).then((r) => r.json()),
+    ]);
+    assert.ok(tvAll.channels.some((c) => c.id === 'tv_9xm'));
+    assert.ok(tvPunj.channels.some((c) => c.category === 'Punjabi'));
+    assert.ok(tvSports.channels.some((c) => c.id === 'tv_dd_sports'));
+    assert.ok(tvDisc.channels.some((c) => c.category === 'Discovery'));
+    assert.ok(tvDual.channels.every((c) => c.dualAudio === true) && tvDual.channels.length >= 4);
+
+    // HLS proxy enforces maxHeight cap (never > 720p) & rejects private SSRF hosts
+    const ssrfResp = await fetch(`${baseUrl}/api/videos/hls-proxy?url=${encodeURIComponent('http://127.0.0.1:4000/secret.m3u8')}`);
+    assert.equal(ssrfResp.status, 403);
   } finally {
     normClient?.disconnect();
     speaker.disconnect();

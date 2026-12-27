@@ -92,6 +92,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   String _roomNoticeFont = 'classic';
   String _roomNoticeUpdatedBy = '';
   bool _noticeShownOnJoin = false;
+  bool _boardArenaOpen = false;
+  int _lastHandledGameInviteTs = 0;
+  StreamSubscription<Map<String, dynamic>>? _gameInviteSub;
+  StreamSubscription<Map<String, dynamic>>? _callStateSub;
+  bool _autoMutedByCall = false;
+  bool _pausedMediaByCall = false;
+  DateTime? _lastCoupleEmojiAt;
+  int? _lastCoupleEmojiSeatIdx;
+  int _streamMaxHeight = 480; // Normal Mode = 480p; allowed range 144p..720p max
+  Map<String, dynamic>? _activeLiveTvChannel;
   bool _isFullscreen = false;
   bool _isLandscape = false;
   bool _isScreenSharing = false;
@@ -113,8 +123,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   final ValueNotifier<double> _micLevelNotifier = ValueNotifier<double>(0.0);
   bool _resumedFromMinimize = false;
   String _voiceChanger = 'normal';
-  String _selectedQuality = '360p';
-  bool _dataSaverEnabled = true;
+  String _selectedQuality = '480p';
+  bool _dataSaverEnabled = false;
   int _lastRoomSyncVersion = 0;
   int _voiceTxCount = 0;
   int _voiceRxCount = 0;
@@ -246,6 +256,36 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _giftAnimCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
     _audioDiscCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 4));
     _edgeSpectrumCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 3));
+    _gameInviteSub = _rt.gameInviteStream.listen((data) async {
+      if (!mounted) return;
+      final fromUid = data['fromUserId']?.toString() ?? '';
+      final myUid = _app.user?.id ?? '';
+      final ts = (data['timestamp'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
+      if (fromUid.isEmpty || fromUid == myUid || ts <= _lastHandledGameInviteTs) return;
+      _lastHandledGameInviteTs = ts;
+      if (_boardArenaOpen) return;
+      final gameId = data['gameId']?.toString() == 'ludo' ? 'ludo' : 'carrom';
+      final fromName = data['fromName']?.toString() ?? 'Player';
+      _boardArenaOpen = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.deepPurple.shade800,
+          duration: const Duration(seconds: 3),
+          content: Text(
+            '🎮 $fromName opened ${gameId == 'ludo' ? 'Royal Ludo' : 'Royal Carrom'} — Joining live!',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+        ),
+      );
+      await openRealBoardGamesSheet(
+        context,
+        _app,
+        initialGame: gameId,
+        roomId: widget.roomSummary.id,
+        rt: _rt,
+      );
+      _boardArenaOpen = false;
+    });
     if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) {
       _audioDiscCtrl.repeat();
       _edgeSpectrumCtrl.repeat();
@@ -679,6 +719,46 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         }
       });
       _app.activeVoiceTxSub = _voiceTxSub;
+      await _callStateSub?.cancel();
+      _callStateSub = app.native.callStateEvents.listen((ev) async {
+        if (!mounted) return;
+        final inCall = ev['inCall'] == true;
+        if (inCall) {
+          final uid = _app.user?.id ?? user.id;
+          if (!_micMuted && _isMeSeated(uid)) {
+            _autoMutedByCall = true;
+            setState(() => _micMuted = true);
+            await app.native.setMicMuted(true);
+            unawaited(_rt.emitWithAck('seat:mute', {
+              'roomId': widget.roomSummary.id,
+              'userId': uid,
+              'muted': true,
+            }));
+          }
+          if (_videoCtrl != null && _videoCtrl!.value.isPlaying) {
+            _pausedMediaByCall = true;
+            await _videoCtrl?.pause();
+          }
+        } else {
+          if (_autoMutedByCall) {
+            _autoMutedByCall = false;
+            final uid = _app.user?.id ?? user.id;
+            if (_isMeSeated(uid)) {
+              setState(() => _micMuted = false);
+              await app.native.setMicMuted(false);
+              unawaited(_rt.emitWithAck('seat:mute', {
+                'roomId': widget.roomSummary.id,
+                'userId': uid,
+                'muted': false,
+              }));
+            }
+          }
+          if (_pausedMediaByCall && _videoCtrl != null && !_videoCtrl!.value.isPlaying && !_isPreviewLocked) {
+            _pausedMediaByCall = false;
+            await _videoCtrl?.play();
+          }
+        }
+      });
       if (_resumedFromMinimize) {
         try {
           final st = await app.native.audioStatus();
@@ -706,14 +786,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _seatKeepaliveTimer = Timer.periodic(const Duration(seconds: 18), (_) async {
       if (!mounted) return;
       if (_rt.isConnected) {
-        unawaited(_rt.measureClockOffset());
+        await _rt.measureClockOffset();
+        if (app.native.isAndroidNative) {
+          unawaited(app.native.configureVoiceTuning({'rttMs': _rt.lastRttMs}));
+        }
       } else {
         unawaited(_syncRoomPresenceAndJoin(app, _app.user ?? user));
       }
     });
 
-    // Lightweight 12-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
-    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
+    // Lightweight 22-second delta sync fallback (returns ~120 bytes unchanged response when Socket.IO is synced!)
+    _roomSyncPulseTimer = Timer.periodic(const Duration(seconds: 22), (_) async {
       if (!mounted || _seatOpInFlight) return;
       try {
         final snap = await app.api.getJson(
@@ -735,6 +818,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
               final incomingUrl = syncedMedia['mediaUrl']?.toString() ?? '';
               if (incomingUrl.isNotEmpty &&
+                  !(_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) &&
                   (incomingUrl != _currentMediaUrl || (syncedMedia['isPlaying'] == true && !_videoModeEnabled && !_audioPlayerMode))) {
                 await _applySyncedMedia(syncedMedia);
               }
@@ -815,6 +899,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             final syncedMedia = Map<String, dynamic>.from(rm['media'] as Map);
             final incomingUrl = syncedMedia['mediaUrl']?.toString() ?? '';
             if (incomingUrl.isNotEmpty &&
+                !(_audioPlayerMode && (_videoCtrl?.value.isPlaying == true)) &&
                 (incomingUrl != _currentMediaUrl || (syncedMedia['isPlaying'] == true && !_videoModeEnabled && !_audioPlayerMode))) {
               await _applySyncedMedia(syncedMedia);
             }
@@ -1204,6 +1289,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         int resolved = sIdx >= 0 ? sIdx : _seats.indexWhere((s) => s.userId == uid);
         if (resolved >= 0) {
           _flashSeatEmoji(resolved, em);
+          final secondIdx = _superAdminSeatEnabled ? 1 : 2;
+          if (_activeSeatCount == 2 && (resolved == 0 || resolved == secondIdx)) {
+            final now = DateTime.now();
+            final otherReacted = _lastCoupleEmojiAt != null &&
+                _lastCoupleEmojiSeatIdx != resolved &&
+                now.difference(_lastCoupleEmojiAt!).inSeconds <= 8;
+            _lastCoupleEmojiAt = now;
+            _lastCoupleEmojiSeatIdx = resolved;
+            if (otherReacted || eId == 'left_right_kiss') {
+              _playLiveEmojiEffect('left_right_kiss', senderName: 'Couple 3D Kiss');
+            }
+          }
         } else if (uid != user.id) {
           // Audience user reaction -> broadcast clearly via floating hearts + stage ticker
           _spawnFloatingHearts(count: 3);
@@ -1422,7 +1519,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         lowUrl.endsWith('.aac') ||
         lowUrl.endsWith('.ogg') ||
         lowUrl.endsWith('.flac') ||
-        lowUrl.contains('itunes.apple.com');
+        lowUrl.contains('itunes.apple.com') ||
+        lowUrl.contains('audius.co') ||
+        lowUrl.contains('/stream') ||
+        lowUrl.contains('downloaded_music') ||
+        lowUrl.contains('archive.org/download/');
+    if (_audioPlayerMode && (_videoCtrl?.value.isPlaying == true) && media['isPlaying'] != true) {
+      return;
+    }
     if (media['isPlaying'] != true && _audioPlayerMode && !isAudioMedia) {
       return;
     }
@@ -1573,9 +1677,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     );
   }
 
-  Future<void> _switchMovieSource(String newUrl, {bool isContentUri = false, bool audioOnly = false}) async {
+  Future<void> _switchMovieSource(
+    String newUrl, {
+    bool isContentUri = false,
+    bool audioOnly = false,
+    String? backupUrl,
+  }) async {
+    final trimmed = newUrl.trim();
+    if (trimmed.isEmpty) return;
+    final useContent = isContentUri || trimmed.startsWith('content://');
+    final isHls = !audioOnly && !useContent && trimmed.toLowerCase().contains('.m3u8');
+    final langParam = _movieAudioLanguage == 'Auto' ? 'auto' : _movieAudioLanguage;
+    final playUrl = isHls
+        ? _app.buildHlsStreamUrl(trimmed, maxHeight: _streamMaxHeight, lang: langParam)
+        : trimmed;
     await _saveCurrentWatchProgress();
-    _currentMediaUrl = newUrl;
+    _currentMediaUrl = trimmed;
     _progressSaveTimer?.cancel();
     if (mounted) {
       setState(() {
@@ -1590,25 +1707,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     final oldCtrl = _videoCtrl;
     try {
-      final nextCtrl = isContentUri
+      final nextCtrl = useContent
           ? VideoPlayerController.contentUri(
-              Uri.parse(newUrl),
+              Uri.parse(playUrl),
               videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
             )
-          : (newUrl.startsWith('http://') || newUrl.startsWith('https://')
+          : (playUrl.startsWith('http://') || playUrl.startsWith('https://')
               ? VideoPlayerController.networkUrl(
-                  Uri.parse(newUrl),
+                  Uri.parse(playUrl),
                   videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
                 )
               : VideoPlayerController.file(
-                  File(newUrl),
+                  File(playUrl),
                   videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
                 ));
       _videoCtrl = nextCtrl;
       await nextCtrl.initialize().timeout(const Duration(seconds: 22));
       await nextCtrl.setVolume(_movieVolume);
       await oldCtrl?.dispose();
-      final savedMs = (!audioOnly && !_liveTvMode) ? _app.getSavedResumePositionMs(newUrl) : 0;
+      final savedMs = (!audioOnly && !_liveTvMode) ? _app.getSavedResumePositionMs(trimmed) : 0;
       final totalMs = nextCtrl.value.duration.inMilliseconds;
       final canResume = savedMs > 3000 && (totalMs == 0 || savedMs < totalMs - 4000);
       if (canResume) {
@@ -1646,10 +1763,33 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
         await _videoCtrl?.dispose();
       } catch (_) {}
       _videoCtrl = null;
+      if (backupUrl != null && backupUrl.trim().isNotEmpty && backupUrl.trim() != trimmed) {
+        await _switchMovieSource(backupUrl.trim(), isContentUri: useContent, audioOnly: audioOnly);
+        return;
+      }
+      if (playUrl != trimmed && !useContent) {
+        try {
+          final fallbackCtrl = VideoPlayerController.networkUrl(
+            Uri.parse(trimmed),
+            videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+          );
+          _videoCtrl = fallbackCtrl;
+          await fallbackCtrl.initialize().timeout(const Duration(seconds: 18));
+          await fallbackCtrl.setVolume(_movieVolume);
+          if (mounted) {
+            setState(() {
+              _videoBuffering = false;
+              _videoError = null;
+            });
+            await fallbackCtrl.play();
+          }
+          return;
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _videoBuffering = false;
-          _videoError = 'Video stream unavailable — try another movie, YouTube, or Audio Player';
+          _videoError = 'Stream busy — tap 144p/240p, CH+, or Audio Player';
         });
       }
     }
@@ -1895,6 +2035,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     _discCollapseTimer?.cancel();
     _roomSyncPulseTimer?.cancel();
     _seatKeepaliveTimer?.cancel();
+    _gameInviteSub?.cancel();
+    _callStateSub?.cancel();
     _micLevelNotifier.dispose();
     _entryCarCtrl.dispose();
     _micWaveCtrl.dispose();
@@ -2311,6 +2453,10 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         animation: _liveEmojiCtrl,
                         emojiId: _activeLiveEmojiId!,
                         senderName: _activeLiveEmojiSender,
+                        leftAvatarUrl: _seats.isNotEmpty ? _seats[0].avatarUrl : null,
+                        rightAvatarUrl: _seats.length > (_superAdminSeatEnabled ? 1 : 2)
+                            ? _seats[_superAdminSeatEnabled ? 1 : 2].avatarUrl
+                            : null,
                       ),
                     ),
                   ),
@@ -2424,10 +2570,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                     app.native.ytGoHome();
                                   },
                                 ),
-                              if (_isModerator(app))
+                              if (_isModerator(app)) ...[
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  backgroundColor: Colors.black54,
+                                  label: Text('${_streamMaxHeight}p', style: TextStyle(color: theme.accent, fontSize: 10, fontWeight: FontWeight.bold)),
+                                  onPressed: () {
+                                    _resetControlsAutoHide();
+                                    _openStreamQualitySheet(app);
+                                  },
+                                ),
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  tooltip: 'Audio Language ($_movieAudioLanguage)',
+                                  tooltip: 'Dual Audio / Language ($_movieAudioLanguage)',
                                   icon: Icon(
                                     Icons.translate_rounded,
                                     color: _movieAudioLanguage == 'Auto' ? Colors.white : theme.accent,
@@ -2438,6 +2594,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                     _openMovieLanguageSheet(app);
                                   },
                                 ),
+                              ],
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 tooltip: 'Adjust Screen (Half / Fit / Zoom Fill)',
@@ -2629,6 +2786,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             onPressed: () => _openLiveTvModeSheet(app),
                           ),
                         ],
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          icon: const Icon(Icons.translate_rounded, size: 15),
+                          label: Text(_movieAudioLanguage == 'Auto' ? 'Dual Audio' : _movieAudioLanguage, style: const TextStyle(fontSize: 10.5)),
+                          onPressed: () {
+                            _resetControlsAutoHide();
+                            _openMovieLanguageSheet(app);
+                          },
+                        ),
                         const Spacer(),
                       ],
                     ),
@@ -3511,24 +3680,44 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildCoupleDualSeats(AppState app, MastiTheme theme, MastiUser user) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 18),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _buildSingleSeatTile(app, theme, user, 0, large: true),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: AnimatedBuilder(
-              animation: _micWaveCtrl,
-              builder: (_, _) => Transform.scale(
-                scale: 0.95 + _micWaveCtrl.value * 0.2,
-                child: const Icon(Icons.favorite, color: Colors.pinkAccent, size: 30),
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 14),
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+      child: CustomPaint(
+        painter: _CoupleGiantHeartPainter(
+          pulse: _micWaveCtrl.value,
+          color: theme.accent,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _buildSingleSeatTile(app, theme, user, 0, large: true),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedBuilder(
+                      animation: _micWaveCtrl,
+                      builder: (_, _) => Transform.scale(
+                        scale: 0.96 + _micWaveCtrl.value * 0.22,
+                        child: const Icon(Icons.favorite_rounded, color: Color(0xFFFF3377), size: 32),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'COUPLE',
+                      style: TextStyle(color: Colors.pinkAccent, fontSize: 8.5, fontWeight: FontWeight.w800, letterSpacing: 1.2),
+                    ),
+                  ],
+                ),
               ),
-            ),
+              _buildSingleSeatTile(app, theme, user, _superAdminSeatEnabled ? 1 : 2, large: true),
+            ],
           ),
-          _buildSingleSeatTile(app, theme, user, _superAdminSeatEnabled ? 1 : 2, large: true),
-        ],
+        ),
       ),
     );
   }
@@ -4545,21 +4734,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           await _onMicBadgeTapped(app, seat, idx);
                         },
                       ),
-                      for (final hrs in [1, 2, 24])
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.logout_rounded, size: 16, color: Colors.redAccent),
-                          onPressed: () async {
-                            Navigator.pop(ctx);
-                            setState(() => _seats[idx] = SeatInfo(seatIndex: idx, preMuted: _seats[idx].preMuted));
-                            await _rt.emitWithAck('room:kick_user', {
-                              'roomId': widget.roomSummary.id,
-                              'actorId': app.user!.id,
-                              'targetUserId': targetId,
-                              'hours': hrs,
-                            });
-                          },
-                          label: Text('Kick ${hrs}h'),
-                        ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.logout_rounded, size: 16, color: Colors.redAccent),
+                        label: const Text('Kick Out'),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openKickDurationPicker(app, idx, targetId, targetName);
+                        },
+                      ),
                       OutlinedButton.icon(
                         icon: Icon(isTargetBlocked ? Icons.lock_open : Icons.block, color: Colors.redAccent),
                         label: Text(isTargetBlocked ? 'Unblock' : 'Block'),
@@ -4681,6 +4863,25 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ],
             ],
           ),
+          if (_roomNotice.trim().isNotEmpty)
+            GestureDetector(
+              onTap: () => _openRoomNoticePopup(_app, theme),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.55)),
+                ),
+                child: Text(
+                  '📢 Room Notice: ${_roomNotice.trim()}',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
           Expanded(
             child: _chatTabIndex == 1
                 ? (hasWins
@@ -6842,6 +7043,102 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
   }
 
+  Future<void> _openKickDurationPicker(
+    AppState app,
+    int seatIdx,
+    String targetId,
+    String targetName,
+  ) async {
+    const options = [
+      {'label': '10 Minutes', 'hours': 0.167},
+      {'label': '1 Hour', 'hours': 1.0},
+      {'label': '2 Hours', 'hours': 2.0},
+      {'label': '24 Hours', 'hours': 24.0},
+    ];
+    await showModalBottomSheet(
+      context: context,
+      builder: (dCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Kick Out $targetName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text('Select kick-out ban duration:', style: TextStyle(fontSize: 12, color: Colors.white70)),
+              const SizedBox(height: 10),
+              ...options.map((opt) => ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.timer_off_rounded, color: Colors.redAccent),
+                    title: Text(opt['label']!.toString()),
+                    onTap: () async {
+                      Navigator.pop(dCtx);
+                      if (seatIdx >= 0 && seatIdx < _seats.length) {
+                        setState(() => _seats[seatIdx] = SeatInfo(seatIndex: seatIdx, preMuted: _seats[seatIdx].preMuted));
+                      }
+                      await _rt.emitWithAck('room:kick_user', {
+                        'roomId': widget.roomSummary.id,
+                        'actorId': app.user!.id,
+                        'targetUserId': targetId,
+                        'hours': opt['hours'],
+                      });
+                    },
+                  )),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openStreamQualitySheet(AppState app) async {
+    const presets = [
+      {'h': 144, 'label': '144p • Ultra Low Data (No Buffer)'},
+      {'h': 240, 'label': '240p • Data Saver Smooth'},
+      {'h': 360, 'label': '360p • Smooth Balanced'},
+      {'h': 480, 'label': '480p • Normal Mode (Default)'},
+      {'h': 720, 'label': '720p • Max Allowed HD'},
+    ];
+    await showModalBottomSheet(
+      context: context,
+      builder: (qCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Stream Quality Cap (144p – 720p)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 4),
+              const Text('Normal mode plays 480p; cap stays strictly at 720p max to prevent buffering.', style: TextStyle(fontSize: 11.5, color: Colors.white70)),
+              const SizedBox(height: 8),
+              ...presets.map((p) {
+                final h = p['h'] as int;
+                final sel = _streamMaxHeight == h;
+                return ListTile(
+                  dense: true,
+                  leading: Icon(sel ? Icons.check_circle : Icons.speed_rounded, color: sel ? app.activeTheme.accent : Colors.white70),
+                  title: Text(p['label']!.toString()),
+                  onTap: () async {
+                    Navigator.pop(qCtx);
+                    setState(() {
+                      _streamMaxHeight = h;
+                      _selectedQuality = '${h}p';
+                    });
+                    if (_currentMediaUrl.isNotEmpty && _currentMediaUrl.toLowerCase().contains('.m3u8')) {
+                      await _switchMovieSource(_currentMediaUrl, backupUrl: _activeLiveTvChannel?['backupUrl']?.toString());
+                    }
+                  },
+                );
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _tuneLiveTvChannel(
     AppState app,
     Map<String, dynamic> ch,
@@ -6863,9 +7160,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       app.user!.coins -= cost;
       _unlockedVipChannels.add(id);
     }
-    final url = ch['streamUrl']?.toString() ?? '';
+    String url = ch['streamUrl']?.toString() ?? '';
+    final altMap = ch['altStreams'] is Map ? Map<String, dynamic>.from(ch['altStreams'] as Map) : null;
+    if (altMap != null && _movieAudioLanguage != 'Auto') {
+      final matchedKey = altMap.keys.firstWhere(
+        (k) => k.toLowerCase() == _movieAudioLanguage.toLowerCase(),
+        orElse: () => '',
+      );
+      if (matchedKey.isNotEmpty && altMap[matchedKey]?.toString().isNotEmpty == true) {
+        url = altMap[matchedKey].toString();
+      }
+    }
     if (url.isEmpty) return;
     setState(() {
+      _activeLiveTvChannel = Map<String, dynamic>.from(ch);
       _liveTvChannels = List<Map<String, dynamic>>.from(list);
       _liveTvIndex = idx.clamp(0, _liveTvChannels.length - 1);
       _liveTvChannelName = ch['name']?.toString() ?? 'Live TV';
@@ -6875,7 +7183,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       _audioPlayerMode = false;
       _videoModeEnabled = true;
     });
-    await _switchMovieSource(url);
+    await _switchMovieSource(url, backupUrl: ch['backupUrl']?.toString());
     await _rt.emitWithAck('media:action', {
       'roomId': widget.roomSummary.id,
       'userId': app.user!.id,
@@ -6909,7 +7217,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
           }
 
           return SizedBox(
-            height: MediaQuery.of(ctx).size.height * 0.72,
+            height: MediaQuery.of(ctx).size.height * 0.78,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
               child: Column(
@@ -6921,18 +7229,45 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
-                          'Live TV Mode (Free & VIP Channels)',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          'Live TV Mode (Hindi, Punjabi, Sports, Discovery)',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                         ),
                       ),
-                      if (_liveTvMode)
-                        Chip(
-                          label: Text(_liveTvChannelName, style: const TextStyle(fontSize: 10)),
-                          backgroundColor: Colors.redAccent.withValues(alpha: 0.25),
-                        ),
+                      ActionChip(
+                        avatar: const Icon(Icons.translate_rounded, size: 14),
+                        label: Text('Audio: $_movieAudioLanguage', style: const TextStyle(fontSize: 10.5)),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openMovieLanguageSheet(app);
+                        },
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        const Text('Quality: ', style: TextStyle(fontSize: 11, color: Colors.white70)),
+                        for (final h in [144, 240, 360, 480, 720])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 5),
+                            child: ChoiceChip(
+                              label: Text(h == 480 ? '480p Normal' : (h == 720 ? '720p Max' : '${h}p'), style: const TextStyle(fontSize: 10.5)),
+                              selected: _streamMaxHeight == h,
+                              onSelected: (_) {
+                                setState(() {
+                                  _streamMaxHeight = h;
+                                  _selectedQuality = '${h}p';
+                                });
+                                setSheetState(() {});
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
@@ -6940,7 +7275,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           controller: searchCtrl,
                           onSubmitted: (_) => reload(),
                           decoration: const InputDecoration(
-                            hintText: 'Search TV channels (9XM, News, Movies...)',
+                            hintText: 'Search 9XM, Punjabi, Cricket, Discovery, Animal Planet...',
                             isDense: true,
                             prefixIcon: Icon(Icons.search),
                           ),
@@ -6954,7 +7289,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: ['all', 'Music', 'News', 'Movies', 'VIP'].map((c) {
+                      children: ['all', 'Music', 'Punjabi', 'Sports', 'Discovery', 'Dual Audio', 'Movies', 'News', 'VIP'].map((c) {
                         return Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
@@ -6977,6 +7312,8 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       itemBuilder: (_, i) {
                         final ch = channels[i];
                         final isVip = ch['accessTier'] == 'vip' && !_unlockedVipChannels.contains(ch['id']);
+                        final isDual = ch['dualAudio'] == true;
+                        final langs = (ch['languages'] is List) ? (ch['languages'] as List).join(', ') : '';
                         return Card(
                           child: ListTile(
                             dense: true,
@@ -6984,8 +7321,18 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               backgroundColor: isVip ? Colors.amber.withValues(alpha: 0.25) : Colors.teal.withValues(alpha: 0.25),
                               child: Icon(isVip ? Icons.workspace_premium : Icons.tv, color: isVip ? Colors.amber : Colors.tealAccent, size: 18),
                             ),
-                            title: Text(ch['name']?.toString() ?? 'TV', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                            subtitle: Text('${ch['category']} • ${ch['badge']}', style: const TextStyle(fontSize: 11)),
+                            title: Row(
+                              children: [
+                                Expanded(child: Text(ch['name']?.toString() ?? 'TV', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+                                if (isDual)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(color: Colors.pinkAccent.withValues(alpha: 0.22), borderRadius: BorderRadius.circular(6)),
+                                    child: const Text('Dual Audio', style: TextStyle(fontSize: 9, color: Colors.pinkAccent, fontWeight: FontWeight.bold)),
+                                  ),
+                              ],
+                            ),
+                            subtitle: Text('${ch['category']} • ${ch['badge']}${langs.isNotEmpty ? " [$langs]" : ""}', style: const TextStyle(fontSize: 10.5)),
                             trailing: FilledButton(
                               onPressed: () {
                                 Navigator.pop(ctx);
@@ -7061,6 +7408,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     setState(() => _movieAudioLanguage = name);
                     if (_youtubeMode) {
                       await app.native.ytSetLanguage(code, name);
+                    } else if (_liveTvMode && _activeLiveTvChannel != null) {
+                      await _tuneLiveTvChannel(app, _activeLiveTvChannel!, _liveTvChannels, _liveTvIndex);
+                    } else if (_currentMediaUrl.toLowerCase().contains('.m3u8')) {
+                      await _switchMovieSource(_currentMediaUrl);
+                    } else if (name != 'Auto') {
+                      final results = await app.searchOnlineMovies(_currentMovieTitle.isNotEmpty ? _currentMovieTitle : 'movie', lang: name);
+                      final dubbed = results.firstWhere(
+                        (m) => m['type'] == 'mp4' && (m['streamUrl']?.toString() ?? '') != _currentMediaUrl,
+                        orElse: () => <String, dynamic>{},
+                      );
+                      if (dubbed.isNotEmpty && dubbed['streamUrl']?.toString().isNotEmpty == true) {
+                        setState(() => _currentMovieTitle = dubbed['title']?.toString() ?? _currentMovieTitle);
+                        await _switchMovieSource(dubbed['streamUrl'].toString());
+                        return;
+                      }
                     }
                     if (!mounted) return;
                     if (name == 'Auto') {
@@ -7250,7 +7612,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             },
                           ),
                         ),
-                        ...['Latest', 'Hindi', 'Action', 'Sci-Fi', 'Comedy', 'Classic'].map((tag) {
+                        ...['Latest', 'Video Songs', 'Hollywood Dual', 'Bollywood', 'Hindi', 'Dual Audio', 'Action', 'Sci-Fi', 'Comedy', 'Classic'].map((tag) {
                           return Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: ChoiceChip(
@@ -8206,18 +8568,22 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       style: FilledButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
                       icon: const Icon(Icons.adjust_rounded, size: 17),
                       label: const Text('Real Carrom'),
-                      onPressed: () {
+                      onPressed: () async {
                         Navigator.of(ctx).pop();
-                        openRealBoardGamesSheet(context, app, initialGame: 'carrom', roomId: widget.roomSummary.id, rt: _rt);
+                        _boardArenaOpen = true;
+                        await openRealBoardGamesSheet(context, app, initialGame: 'carrom', roomId: widget.roomSummary.id, rt: _rt);
+                        _boardArenaOpen = false;
                       },
                     ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(backgroundColor: Colors.cyanAccent, foregroundColor: Colors.black),
                       icon: const Icon(Icons.casino_rounded, size: 17),
                       label: const Text('Royal Ludo'),
-                      onPressed: () {
+                      onPressed: () async {
                         Navigator.of(ctx).pop();
-                        openRealBoardGamesSheet(context, app, initialGame: 'ludo', roomId: widget.roomSummary.id, rt: _rt);
+                        _boardArenaOpen = true;
+                        await openRealBoardGamesSheet(context, app, initialGame: 'ludo', roomId: widget.roomSummary.id, rt: _rt);
+                        _boardArenaOpen = false;
                       },
                     ),
                   ],
@@ -8691,11 +9057,15 @@ class _Live3DEmojiOverlay extends StatelessWidget {
   final Animation<double> animation;
   final String emojiId;
   final String senderName;
+  final String? leftAvatarUrl;
+  final String? rightAvatarUrl;
 
   const _Live3DEmojiOverlay({
     required this.animation,
     required this.emojiId,
     required this.senderName,
+    this.leftAvatarUrl,
+    this.rightAvatarUrl,
   });
 
   Widget _badge3D({
@@ -8759,11 +9129,13 @@ class _Live3DEmojiOverlay extends StatelessWidget {
         Widget content;
         String caption = senderName;
         if (emojiId == 'left_right_kiss') {
-          final walkT = Curves.easeInOut.transform((t / 0.55).clamp(0.0, 1.0));
-          final kissBoom = t >= 0.46 ? math.sin(((t - 0.46) / 0.54) * math.pi) : 0.0;
-          final leftX = -width * 0.40 + (width * 0.28 * walkT);
-          final rightX = width * 0.40 - (width * 0.28 * walkT);
-          final stepBob = math.sin(t * math.pi * 10) * (1.0 - walkT) * 12.0;
+          final walkT = Curves.easeInOut.transform((t / 0.50).clamp(0.0, 1.0));
+          final kissBoom = t >= 0.44 ? math.sin(((t - 0.44) / 0.56) * math.pi) : 0.0;
+          final leftX = -width * 0.36 + (width * 0.31 * walkT);
+          final rightX = width * 0.36 - (width * 0.31 * walkT);
+          final stepBob = math.sin(t * math.pi * 10) * (1.0 - walkT) * 10.0;
+          final pA = safeAvatarProvider(leftAvatarUrl);
+          final pB = safeAvatarProvider(rightAvatarUrl);
           caption = '$senderName: 3D Couple Kiss 💋';
           content = Stack(
             alignment: Alignment.center,
@@ -8771,40 +9143,44 @@ class _Live3DEmojiOverlay extends StatelessWidget {
               Transform.translate(
                 offset: Offset(leftX, stepBob),
                 child: _badge3D(
-                  tiltY: 0.34,
-                  tiltX: 0.1,
-                  scale: 1.08 + kissBoom * 0.18,
+                  tiltY: 0.34 * (1.0 - walkT * 0.4),
+                  tiltX: 0.08,
+                  scale: 1.08 + kissBoom * 0.22,
                   glowColors: const [Colors.pinkAccent, Colors.deepPurple],
-                  child: const Text('🧑🏻', style: TextStyle(fontSize: 58)),
+                  child: pA != null
+                      ? CircleAvatar(radius: 30, backgroundImage: pA)
+                      : const Text('🧑🏻', style: TextStyle(fontSize: 56)),
                 ),
               ),
               Transform.translate(
                 offset: Offset(rightX, -stepBob),
                 child: _badge3D(
-                  tiltY: -0.34,
-                  tiltX: 0.1,
-                  scale: 1.08 + kissBoom * 0.18,
+                  tiltY: -0.34 * (1.0 - walkT * 0.4),
+                  tiltX: 0.08,
+                  scale: 1.08 + kissBoom * 0.22,
                   glowColors: const [Colors.redAccent, Colors.pink],
-                  child: const Text('👩🏻', style: TextStyle(fontSize: 58)),
+                  child: pB != null
+                      ? CircleAvatar(radius: 30, backgroundImage: pB)
+                      : const Text('👩🏻', style: TextStyle(fontSize: 56)),
                 ),
               ),
               if (t >= 0.42)
                 Transform.translate(
-                  offset: Offset(0, -40 - kissBoom * 44),
+                  offset: Offset(0, -34 - kissBoom * 46),
                   child: _badge3D(
                     tiltY: math.sin(t * 14) * 0.45,
                     tiltX: math.cos(t * 10) * 0.2,
-                    scale: 0.9 + kissBoom * 0.72,
+                    scale: 0.95 + kissBoom * 0.78,
                     glowColors: const [Colors.pinkAccent, Colors.amber],
-                    child: const Text('💋', style: TextStyle(fontSize: 70)),
+                    child: const Text('💋', style: TextStyle(fontSize: 72)),
                   ),
                 ),
-              if (t >= 0.48)
+              if (t >= 0.46)
                 for (var h = -3; h <= 3; h++)
                   Transform.translate(
-                    offset: Offset(h * 30.0 * (0.55 + kissBoom), -75 - (t - 0.48) * 190),
+                    offset: Offset(h * 30.0 * (0.55 + kissBoom), -70 - (t - 0.46) * 195),
                     child: Opacity(
-                      opacity: (1.0 - (t - 0.48) * 1.8).clamp(0.0, 1.0),
+                      opacity: (1.0 - (t - 0.46) * 1.8).clamp(0.0, 1.0),
                       child: Text(h.isEven ? '💖' : '💋', style: const TextStyle(fontSize: 34)),
                     ),
                   ),
@@ -9253,4 +9629,48 @@ class _BugattiNeonDriftPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BugattiNeonDriftPainter old) => old.progress != progress;
+}
+
+class _CoupleGiantHeartPainter extends CustomPainter {
+  final double pulse;
+  final Color color;
+
+  _CoupleGiantHeartPainter({required this.pulse, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+    final cy = h / 2 + 4;
+    final path = Path()
+      ..moveTo(cx, cy + h * 0.48)
+      ..cubicTo(cx - w * 0.56, cy + h * 0.16, cx - w * 0.46, cy - h * 0.54, cx, cy - h * 0.20)
+      ..cubicTo(cx + w * 0.46, cy - h * 0.54, cx + w * 0.56, cy + h * 0.16, cx, cy + h * 0.48)
+      ..close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            const Color(0xFFFF2D78).withValues(alpha: 0.16 + pulse * 0.08),
+            color.withValues(alpha: 0.08),
+          ],
+        ).createShader(Rect.fromLTWH(0, 0, w, h)),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFFFF66A3).withValues(alpha: 0.60 + pulse * 0.30)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4 + pulse * 1.1
+        ..maskFilter = const MaskFilter.blur(BlurStyle.solid, 3.5),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CoupleGiantHeartPainter old) => old.pulse != pulse || old.color != color;
 }

@@ -32,6 +32,9 @@ ImageProvider? safeAvatarProvider(String? url, {String? localPath}) {
   if (raw.startsWith('http://') || raw.startsWith('https://')) {
     return NetworkImage(raw);
   }
+  if (raw.startsWith('/api/')) {
+    return NetworkImage('https://mastiplay-backend-production-dbc12986.up.railway.app$raw');
+  }
   if (raw.startsWith('/')) {
     try {
       final f = File(raw);

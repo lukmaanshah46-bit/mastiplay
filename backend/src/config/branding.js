@@ -140,6 +140,32 @@ const THEMES = [
     surfaceHex: '#0F2A1E',
     accentHex: '#B9F6CA',
     isDark: true
+  },
+  {
+    id: 'romantic_rose_hearts',
+    name: 'Romantic Couple Hearts',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#FF2E93',
+    secondaryHex: '#FF80AB',
+    backgroundHex: '#2B081D',
+    surfaceHex: '#460E2F',
+    accentHex: '#FFD54F',
+    wallpaperUrl: '',
+    isDark: true
+  },
+  {
+    id: 'couple_velvet_love',
+    name: 'Couple Kiss Velvet',
+    isPaid: false,
+    priceCoins: 0,
+    primaryHex: '#E91E63',
+    secondaryHex: '#C2185B',
+    backgroundHex: '#1C0518',
+    surfaceHex: '#330A29',
+    accentHex: '#FF80AB',
+    wallpaperUrl: '',
+    isDark: true
   }
 ];
 

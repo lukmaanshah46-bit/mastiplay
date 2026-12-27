@@ -99,9 +99,24 @@ class MastiAudioEngine(private val context: Context) {
     @Volatile
     private var plcMaxMs: Long = 440L
     @Volatile
-    private var vadRmsThreshold: Double = 0.0012
+    private var vadRmsThreshold: Double = 0.0003
     @Volatile
-    private var hangoverFramesCount: Int = 36
+    private var hangoverFramesCount: Int = 50
+    @Volatile
+    private var currentVoiceBand: String = "medium" // high | medium | low | ultra_low
+    @Volatile
+    private var useLowBitrate8k: Boolean = false
+    @Volatile
+    private var lastMeasuredRttMs: Int = 120
+    @Volatile
+    private var inExternalCall: Boolean = false
+    @Volatile
+    private var preCallMicMuted: Boolean = false
+    @Volatile
+    private var lastFocusLossAtMs: Long = 0L
+    @Volatile
+    private var prevRxArrivalMs: Long = 0L
+    var onExternalCallStateChanged: ((Boolean, Boolean) -> Unit)? = null
 
     private var encPredictor: Int = 0
     private var encIndex: Int = 0
@@ -139,6 +154,65 @@ class MastiAudioEngine(private val context: Context) {
                 }
             }, Handler(Looper.getMainLooper()))
         }
+        startCallWatchdog()
+    }
+
+    private fun startCallWatchdog() {
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                try {
+                    if (isCapturing.get() || isRelayPlaying.get() || inExternalCall) {
+                        val mode = audioManager.mode
+                        val phoneOrRing = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+                        var otherAppMicActive = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            try {
+                                val recs = audioManager.activeRecordingConfigurations
+                                otherAppMicActive = recs.any {
+                                    it.clientAudioSessionId != captureSessionId &&
+                                        (it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION ||
+                                            it.clientAudioSource == MediaRecorder.AudioSource.MIC)
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                        if (phoneOrRing || otherAppMicActive) {
+                            handleExternalCallState(true)
+                        } else if (inExternalCall && mode == AudioManager.MODE_NORMAL && !otherAppMicActive &&
+                            (System.currentTimeMillis() - lastFocusLossAtMs > 1200L)
+                        ) {
+                            handleExternalCallState(false)
+                        }
+                    }
+                } catch (_: Throwable) {}
+                mainHandler.postDelayed(this, 500L)
+            }
+        }, 500L)
+    }
+
+    private fun handleExternalCallState(active: Boolean) {
+        if (active) {
+            lastFocusLossAtMs = System.currentTimeMillis()
+            if (inExternalCall) return
+            inExternalCall = true
+            preCallMicMuted = isMicMuted.get()
+            isMicMuted.set(true)
+            try {
+                relayOutputTrack?.setVolume(0f)
+            } catch (_: Throwable) {}
+            mainHandler.post { onExternalCallStateChanged?.invoke(true, true) }
+        } else {
+            if (!inExternalCall) return
+            inExternalCall = false
+            val restoreMuted = preCallMicMuted
+            isMicMuted.set(restoreMuted)
+            try {
+                relayOutputTrack?.setVolume(AudioTrack.getMaxVolume())
+            } catch (_: Throwable) {}
+            mainHandler.postDelayed({
+                applySmartRouting()
+                onExternalCallStateChanged?.invoke(false, restoreMuted)
+            }, 450L)
+        }
     }
 
     private fun findConnectedExternalOutput(): AudioDeviceInfo? {
@@ -171,14 +245,28 @@ class MastiAudioEngine(private val context: Context) {
                     focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                         .setAudioAttributes(attrs)
                         .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener { }
+                        .setOnAudioFocusChangeListener { change ->
+                            when (change) {
+                                AudioManager.AUDIOFOCUS_LOSS,
+                                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> handleExternalCallState(true)
+                                AudioManager.AUDIOFOCUS_GAIN,
+                                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> handleExternalCallState(false)
+                            }
+                        }
                         .build()
                 }
                 focusRequest?.let { audioManager.requestAudioFocus(it) }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.requestAudioFocus(
-                    null,
+                    { change ->
+                        when (change) {
+                            AudioManager.AUDIOFOCUS_LOSS,
+                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> handleExternalCallState(true)
+                            AudioManager.AUDIOFOCUS_GAIN,
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> handleExternalCallState(false)
+                        }
+                    },
                     AudioManager.STREAM_VOICE_CALL,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
@@ -371,7 +459,7 @@ class MastiAudioEngine(private val context: Context) {
         val track = AudioTrack(
             attrs,
             format,
-            minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 4),
+            minOut.coerceAtLeast(FRAME_SAMPLES * 2 * 8),
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
@@ -419,7 +507,8 @@ class MastiAudioEngine(private val context: Context) {
                         val last = speakerLastActiveMs[uid] ?: 0L
                         val isBuffering = speakerPrebuffering[uid] ?: true
                         if (isBuffering) {
-                            if (q.size >= prebufferThreshold || (q.isNotEmpty() && now - last > 120L)) {
+                            val isActiveTurn = (now - last) <= 2500L
+                            if ((isActiveTurn && q.isNotEmpty()) || q.size >= prebufferThreshold || (q.isNotEmpty() && now - last > 120L)) {
                                 speakerPrebuffering[uid] = false
                                 speakerMissCount[uid] = 0
                             } else {
@@ -503,6 +592,14 @@ class MastiAudioEngine(private val context: Context) {
             startRelayPlayback(isSpeakerEnabled.get())
         }
         try {
+            val nowRx = System.currentTimeMillis()
+            if (prevRxArrivalMs > 0L) {
+                val gap = nowRx - prevRxArrivalMs
+                if (gap in 240L..1200L) {
+                    applyDynamicVoiceBand(rttMs = gap.toInt().coerceAtLeast(lastMeasuredRttMs))
+                }
+            }
+            prevRxArrivalMs = nowRx
             val raw = Base64.decode(base64Data, Base64.DEFAULT)
             val pcm = decodeImaAdpcm(raw) ?: return
             lastRemoteAudioMs = System.currentTimeMillis()
@@ -698,10 +795,10 @@ class MastiAudioEngine(private val context: Context) {
                     val clampedLevel = rms.coerceIn(0.0, 1.0)
                     currentMicLevel = clampedLevel
 
-                    if (ncOn && clampedLevel < 0.007) {
-                        // Soft ambient noise attenuation during quiet background pauses
+                    if (ncOn && clampedLevel < 0.0018) {
+                        // Gentle ambient noise attenuation without cutting soft syllables
                         for (i in 0 until totalRead) {
-                            pcm[i] = ((pcm[i].toInt() * 15) / 100).toShort()
+                            pcm[i] = ((pcm[i].toInt() * 45) / 100).toShort()
                         }
                     }
 
@@ -724,7 +821,20 @@ class MastiAudioEngine(private val context: Context) {
                         delayBuffer = delayBuffer,
                         delayCursorRef = delayCursorRef
                     )
-                    val encoded = encodeImaAdpcm(outPcm, totalRead)
+                    val encoded = if (useLowBitrate8k) {
+                        val half = ShortArray((totalRead + 1) / 2)
+                        var j = 0
+                        var idx = 0
+                        while (idx < totalRead && j < half.size) {
+                            val s0 = outPcm[idx].toInt()
+                            val s1 = if (idx + 1 < totalRead) outPcm[idx + 1].toInt() else s0
+                            half[j++] = ((s0 + s1) / 2).toShort()
+                            idx += 2
+                        }
+                        encodeImaAdpcm(half, j, rateFlag = 2)
+                    } else {
+                        encodeImaAdpcm(outPcm, totalRead, rateFlag = 1)
+                    }
                     val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
                     txFramesCount.incrementAndGet()
                     onEncodedFrame(b64)
@@ -776,13 +886,48 @@ class MastiAudioEngine(private val context: Context) {
         } catch (_: Throwable) {}
     }
 
+    private fun applyDynamicVoiceBand(rttMs: Int) {
+        lastMeasuredRttMs = rttMs
+        when {
+            rttMs >= 550 -> {
+                currentVoiceBand = "ultra_low"
+                useLowBitrate8k = true
+                prebufferThreshold = 4
+                plcMaxFrames = 16
+                plcMaxMs = 680L
+            }
+            rttMs >= 260 -> {
+                currentVoiceBand = "low"
+                useLowBitrate8k = true
+                prebufferThreshold = 3
+                plcMaxFrames = 12
+                plcMaxMs = 520L
+            }
+            rttMs >= 120 -> {
+                currentVoiceBand = "medium"
+                useLowBitrate8k = false
+                prebufferThreshold = 2
+                plcMaxFrames = 9
+                plcMaxMs = 380L
+            }
+            else -> {
+                currentVoiceBand = "high"
+                useLowBitrate8k = false
+                prebufferThreshold = 1
+                plcMaxFrames = 6
+                plcMaxMs = 280L
+            }
+        }
+    }
+
     fun configureVoiceTuning(cfg: Map<String, Any?>) {
+        (cfg["rttMs"] as? Number)?.toInt()?.let { if (it > 0) applyDynamicVoiceBand(it) }
         (cfg["prebufferFrames"] as? Number)?.toInt()?.let { prebufferThreshold = it.coerceIn(1, 5) }
-        (cfg["plcMaxFrames"] as? Number)?.toInt()?.let { plcMaxFrames = it.coerceIn(2, 16) }
-        (cfg["plcMaxMs"] as? Number)?.toLong()?.let { plcMaxMs = it.coerceIn(120L, 700L) }
-        (cfg["hangoverFrames"] as? Number)?.toInt()?.let { hangoverFramesCount = it.coerceIn(8, 60) }
+        (cfg["plcMaxFrames"] as? Number)?.toInt()?.let { plcMaxFrames = it.coerceIn(2, 18) }
+        (cfg["plcMaxMs"] as? Number)?.toLong()?.let { plcMaxMs = it.coerceIn(120L, 800L) }
+        (cfg["hangoverFrames"] as? Number)?.toInt()?.let { hangoverFramesCount = it.coerceIn(8, 70) }
         (cfg["vadThreshold"] as? Number)?.toDouble()?.let { raw ->
-            vadRmsThreshold = if (raw > 1.0) (raw / 500000.0).coerceIn(0.0004, 0.02) else raw.coerceIn(0.0004, 0.02)
+            vadRmsThreshold = if (raw > 1.0) (raw / 500000.0).coerceIn(0.0002, 0.02) else raw.coerceIn(0.0002, 0.02)
         }
     }
 
@@ -809,13 +954,13 @@ class MastiAudioEngine(private val context: Context) {
         stopRelayAll()
     }
 
-    private fun encodeImaAdpcm(samples: ShortArray, count: Int): ByteArray {
+    private fun encodeImaAdpcm(samples: ShortArray, count: Int, rateFlag: Int = 1): ByteArray {
         val dataBytes = (count + 1) / 2
         val out = ByteArray(4 + dataBytes)
         out[0] = (encPredictor and 0xFF).toByte()
         out[1] = ((encPredictor ushr 8) and 0xFF).toByte()
         out[2] = (encIndex and 0x7F).toByte()
-        out[3] = 1
+        out[3] = rateFlag.toByte()
 
         var bytePos = 4
         var highNibble = false
@@ -900,6 +1045,17 @@ class MastiAudioEngine(private val context: Context) {
 
                 out[outIdx++] = predictor.toShort()
             }
+        }
+        val is8kFrame = raw[3].toInt() == 2 || out.size <= 340
+        if (is8kFrame && out.isNotEmpty()) {
+            val up = ShortArray(out.size * 2)
+            for (i in out.indices) {
+                val cur = out[i].toInt()
+                val next = if (i + 1 < out.size) out[i + 1].toInt() else cur
+                up[i * 2] = cur.toShort()
+                up[i * 2 + 1] = ((cur + next) / 2).toShort()
+            }
+            return up
         }
         return out
     }
@@ -987,6 +1143,8 @@ class MastiAudioEngine(private val context: Context) {
         "noiseSuppressorSupported" to NoiseSuppressor.isAvailable(),
         "echoCancelerSupported" to AcousticEchoCanceler.isAvailable(),
         "voiceChanger" to activePreset.get().name.lowercase(),
+        "voiceBand" to currentVoiceBand,
+        "inExternalCall" to inExternalCall,
         "mediaAudioIsolated" to true
     )
 }

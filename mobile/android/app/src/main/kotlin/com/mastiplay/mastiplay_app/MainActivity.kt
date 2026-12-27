@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private val backgroundExecutor = Executors.newCachedThreadPool()
     private var apkEventSink: EventChannel.EventSink? = null
     private var voiceTxSink: EventChannel.EventSink? = null
+    private var callEventSink: EventChannel.EventSink? = null
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingPickerMode: String? = null
     private var voiceRecorder: MediaRecorder? = null
@@ -578,6 +579,23 @@ class MainActivity : FlutterActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     voiceTxSink = null
+                }
+            })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mastiplay/call_events")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    callEventSink = events
+                    audioEngine.onExternalCallStateChanged = { inCall, muted ->
+                        runOnUiThread {
+                            callEventSink?.success(mapOf("inCall" to inCall, "muted" to muted))
+                        }
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    callEventSink = null
+                    audioEngine.onExternalCallStateChanged = null
                 }
             })
     }

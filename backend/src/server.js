@@ -1,5 +1,6 @@
 const http = require('http');
 const path = require('path');
+const zlib = require('zlib');
 const express = require('express');
 const cors = require('cors');
 const { Server } = require('socket.io');
@@ -22,6 +23,28 @@ function createMastiPlayApp(options = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '6mb' }));
+  // Lightweight gzip compression for JSON API responses to cut mobile data consumption cleanly
+  app.use('/api', (req, res, next) => {
+    const ae = String(req.headers['accept-encoding'] || '');
+    if (!ae.includes('gzip') || req.path.includes('/app-update/apk') || req.path.includes('/download')) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      const payload = Buffer.from(JSON.stringify(body));
+      if (payload.length < 512) {
+        return origJson(body);
+      }
+      return zlib.gzip(payload, (err, compressed) => {
+        if (err || res.headersSent) return origJson(body);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.send(compressed);
+      });
+    };
+    next();
+  });
 
   const server = http.createServer(app);
   const io = new Server(server, {

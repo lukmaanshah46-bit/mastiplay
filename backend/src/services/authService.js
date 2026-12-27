@@ -520,8 +520,10 @@ class AuthService {
 
   withEntitlements(user, nowMs = Date.now()) {
     if (!user) return null;
+    const clean = { ...user };
+    delete clean.avatarDataUrl;
     return {
-      ...user,
+      ...clean,
       ...this.getFeatureEntitlements(user, nowMs)
     };
   }
@@ -537,6 +539,11 @@ class AuthService {
       if (!buffer || buffer.length === 0) return raw;
       const version = Date.now();
       this.avatarBlobs.set(String(userId), { mime, buffer, updatedAt: version });
+      const u = this.users.get(String(userId));
+      if (u && raw.length <= 260000) {
+        u.avatarDataUrl = raw;
+        this._notifyChange();
+      }
       if (publicOrigin) {
         return `${publicOrigin.replace(/\/$/, '')}/api/users/${encodeURIComponent(String(userId))}/avatar?v=${version}`;
       }
@@ -550,8 +557,14 @@ class AuthService {
     const existing = this.avatarBlobs.get(String(userId));
     if (existing) return existing;
     const user = this.users.get(String(userId));
-    if (user && typeof user.avatarUrl === 'string' && user.avatarUrl.startsWith('data:image/')) {
-      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(user.avatarUrl);
+    const sourceData =
+      (user && typeof user.avatarDataUrl === 'string' && user.avatarDataUrl.startsWith('data:image/'))
+        ? user.avatarDataUrl
+        : (user && typeof user.avatarUrl === 'string' && user.avatarUrl.startsWith('data:image/'))
+            ? user.avatarUrl
+            : '';
+    if (sourceData) {
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(sourceData);
       if (match) {
         try {
           const blob = { mime: match[1].toLowerCase(), buffer: Buffer.from(match[2], 'base64'), updatedAt: Date.now() };

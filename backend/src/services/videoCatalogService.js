@@ -1,13 +1,67 @@
 const { checkContentSafety } = require('./inboxService');
 
 const CURATED_LIVE_TV = [
+  // Free Indian Hindi Music & Songs
   {
     id: 'tv_9xm',
     name: '9XM Bollywood Music',
     category: 'Music',
     country: 'IN',
-    streamUrl: 'https://wiselp.wiseplayout.com/9XM/master.m3u8',
-    badge: 'LIVE TV • IN',
+    streamUrl: 'https://cc-706183qeo55ez.akamaized.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-706183qeo55ez/DIYC/PMSL/9X/9XMusic_IN/9XMusic_IN.m3u8',
+    backupUrl: 'https://fta.ektv.in/live/155/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: true,
+    badge: 'Hindi Songs • Multi-Res',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_b4u_music',
+    name: 'B4U Music India',
+    category: 'Music',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/415/master.m3u8',
+    backupUrl: 'https://fta.ektv.in/live/157/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Hindi Songs • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_mastiii',
+    name: 'Mastiii Hindi Hits',
+    category: 'Music',
+    country: 'IN',
+    streamUrl: 'https://mumbai-edge.smartplaytv.in/MastiMusic/index.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Hindi Hits • 720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_music_india',
+    name: 'Music India (Dual Feed)',
+    category: 'Music',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/226/master.m3u8',
+    backupUrl: 'https://mumt05.tangotv.in/87NeALx2MUSICINDIA/index.m3u8',
+    languages: ['Hindi', 'English'],
+    dualAudio: true,
+    badge: 'Dual Track • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_9x_jhakaas',
+    name: '9X Jhakaas Hits',
+    category: 'Music',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/6/master.m3u8',
+    languages: ['Hindi', 'Marathi'],
+    dualAudio: false,
+    badge: 'Live Songs • 240p-576p',
     accessTier: 'free',
     unlockCoins: 0
   },
@@ -16,18 +70,36 @@ const CURATED_LIVE_TV = [
     name: '9X Jalwa Evergreen Hits',
     category: 'Music',
     country: 'IN',
-    streamUrl: 'https://wiselp.wiseplayout.com/9X_Jalwa/master.m3u8',
-    badge: 'LIVE TV • IN',
+    streamUrl: 'https://yupplivegcp2.yuppcdn.net/28072023/smil:9xjalwa.smil/playlist.m3u8?hdnts=st=1735898689~exp=1835898688~acl=*~hmac=f5fe24724fe05481e3841f9eb5ab8efdee0a3dd83645ae9dcf45703f525bab7b',
+    backupUrl: 'https://fta.ektv.in/live/161/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Evergreen • 288p-396p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
-    id: 'tv_9x_jhakaas',
-    name: '9X Jhakaas',
+    id: 'tv_epic_music',
+    name: 'Epic Music India',
     category: 'Music',
     country: 'IN',
-    streamUrl: 'https://wiselp.wiseplayout.com/9X_Jhakaas/master.m3u8',
-    badge: 'LIVE TV • IN',
+    streamUrl: 'https://cc-3cyxq80qusspd.akamaized.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-3cyxq80qusspd/playlist.m3u8',
+    backupUrl: 'https://fta.ektv.in/live/469/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Hindi Songs • 360p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_dhoom_music',
+    name: 'Dhoom Music Hits',
+    category: 'Music',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/1456/master.m3u8',
+    languages: ['Hindi', 'Bhojpuri'],
+    dualAudio: false,
+    badge: 'Songs • 240p-576p',
     accessTier: 'free',
     unlockCoins: 0
   },
@@ -37,57 +109,369 @@ const CURATED_LIVE_TV = [
     category: 'Music',
     country: 'IN',
     streamUrl: 'https://cdn.pishow.tv/ott/live/1257/master.m3u8',
-    badge: 'LIVE TV • IN',
+    languages: ['Hindi', 'Tamil'],
+    dualAudio: false,
+    badge: 'Music • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+
+  // Punjabi Music & Real Punjabi Channels
+  {
+    id: 'tv_9x_tashan',
+    name: '9X Tashan Punjabi',
+    category: 'Punjabi',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/1613/master.m3u8',
+    backupUrl: 'https://fta.ektv.in/live/178/master.m3u8',
+    languages: ['Punjabi', 'Hindi'],
+    dualAudio: true,
+    badge: 'Punjabi Music • 240p-576p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
     id: 'tv_7x_music',
     name: '7X Punjabi Music',
-    category: 'Music',
+    category: 'Punjabi',
     country: 'IN',
     streamUrl: 'https://7xshreeshyam.akamaized.net/7XPunjabi/index.m3u8',
-    badge: 'LIVE TV • IN',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'Punjabi • 180p-720p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
-    id: 'tv_4tv_news',
-    name: '4TV News',
-    category: 'News',
+    id: 'tv_ptc_music',
+    name: 'PTC Music Punjabi',
+    category: 'Punjabi',
     country: 'IN',
-    streamUrl: 'https://cdn.pishow.tv/ott/live/1007/master.m3u8',
-    badge: 'LIVE TV • News',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/1501/master.m3u8',
+    backupUrl: 'https://fta.ektv.in/live/181/master.m3u8',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'PTC Live • 240p-576p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
-    id: 'tv_9plus_news',
-    name: '9 Plus News',
-    category: 'News',
+    id: 'tv_ptc_punjabi',
+    name: 'PTC Punjabi Entertainment',
+    category: 'Punjabi',
     country: 'IN',
-    streamUrl: 'https://stream.ottlive.co.in/9plusnews/index.m3u8',
-    badge: 'LIVE TV • News',
+    streamUrl: 'https://d3qs3d2rkhfqrt.cloudfront.net/out/v1/3e22a9c278db4e3eb779afd42e41b0a6/index.m3u8',
+    backupUrl: 'https://cdn.pishow.tv/ott/live/1604/master.m3u8',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'PTC Real • 216p-720p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
-    id: 'tv_00s_replay',
-    name: '00s Replay Cinema & Hits',
-    category: 'Movies',
+    id: 'tv_ptc_gold',
+    name: 'PTC Punjabi Gold',
+    category: 'Punjabi',
+    country: 'IN',
+    streamUrl: 'https://d3qs3d2rkhfqrt.cloudfront.net/out/v1/6e14bac6d0384e129521a4d005188bfb/index.m3u8',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'Punjabi • 216p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_punjabi_hits',
+    name: 'Punjabi Hits Live',
+    category: 'Punjabi',
+    country: 'IN',
+    streamUrl: 'https://livingindiaottlive.akamaized.net/punjabihits/index.m3u8',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'Punjabi • 240p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_balle_balle',
+    name: 'Balle Balle Punjabi',
+    category: 'Punjabi',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/987/master.m3u8',
+    languages: ['Punjabi'],
+    dualAudio: false,
+    badge: 'Punjabi • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+
+  // Sports & Cricket Live Channels
+  {
+    id: 'tv_dd_sports',
+    name: 'DD Sports (Cricket & India Sports)',
+    category: 'Sports',
+    country: 'IN',
+    streamUrl: 'https://d3qs3d2rkhfqrt.cloudfront.net/out/v1/b17adfe543354fdd8d189b110617cddd/index.m3u8',
+    backupUrl: 'https://cdn.pishow.tv/ott/live/13/master.m3u8',
+    languages: ['Hindi', 'English'],
+    dualAudio: true,
+    altStreams: {
+      Hindi: 'https://cdn.pishow.tv/ott/live/13/master.m3u8',
+      English: 'https://d3qs3d2rkhfqrt.cloudfront.net/out/v1/b17adfe543354fdd8d189b110617cddd/index.m3u8'
+    },
+    badge: 'Cricket & Sports • Dual Audio',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_cricket_gold',
+    name: 'Cricket Gold 24x7',
+    category: 'Sports',
+    country: 'AU',
+    streamUrl: 'https://streams2.sofast.tv/ptnr-yupptv/title-cricketgold/v1/master/611d79b11b77e2f571934fd80ca1413453772ac7/b2048bb8-1686-4432-aa50-647245383e0c/manifest.m3u8',
+    backupUrl: 'https://streams2.sofast.tv/scheduler/scheduleMaster/418.m3u8',
+    languages: ['English'],
+    dualAudio: false,
+    badge: 'Cricket • Live Sports',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_fifa_plus',
+    name: 'FIFA+ Live Sports',
+    category: 'Sports',
     country: 'GLOBAL',
-    streamUrl: 'https://jmp2.uk/plu-62ba60f059624e000781c436.m3u8',
-    badge: 'LIVE TV • Movies',
+    streamUrl: 'https://95cedebd.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fRklGQVBsdXNFbmdsaXNoX0hMUw/playlist.m3u8',
+    languages: ['English', 'French'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://95cedebd.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fRklGQVBsdXNFbmdsaXNoX0hMUw/playlist.m3u8',
+      French: 'https://37b4c228.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmFrdXRlblRWLWZyX0ZJRkFQbHVzRnJlbmNoX0hMUw/playlist.m3u8'
+    },
+    badge: 'Sports Dual Audio • 216p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_bein_xtra',
+    name: 'beIN Sports XTRA (Dual Audio)',
+    category: 'Sports',
+    country: 'US',
+    streamUrl: 'https://bein-xtra-bein.amagi.tv/playlist.m3u8',
+    languages: ['English', 'Espanol'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://bein-xtra-bein.amagi.tv/playlist.m3u8',
+      Espanol: 'https://bein-esp-xumo.amagi.tv/playlist.m3u8'
+    },
+    badge: 'Sports Dual Audio • 240p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_bahrain_sports',
+    name: 'Sports 1 Live HD',
+    category: 'Sports',
+    country: 'GLOBAL',
+    streamUrl: 'https://5c7b683162943.streamlock.net/live/ngrp:sportsone_all/playlist.m3u8',
+    languages: ['Arabic', 'English'],
+    dualAudio: false,
+    badge: 'Sports • 360p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+
+  // Discovery, Animal Planet, Wildlife & Science (Dual Audio / Multi-Language!)
+  {
+    id: 'tv_discovery',
+    name: 'Discovery Channel (Multi-Language)',
+    category: 'Discovery',
+    country: 'GLOBAL',
+    streamUrl: 'https://eafbca58.wurl.com/master/319dc4325e352117ff2ba16d22f2fb8968990c39/U2VsZWN0VFZfQ3VyaW9zaXR5Tk9XVVNfSExT/playlist.m3u8',
+    languages: ['English', 'Italian', 'Arabic'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://eafbca58.wurl.com/master/319dc4325e352117ff2ba16d22f2fb8968990c39/U2VsZWN0VFZfQ3VyaW9zaXR5Tk9XVVNfSExT/playlist.m3u8',
+      Italian: 'https://streaming.aurora.enhanced.live/live/mpc/enl0eG1mLmVncmVzcy5mZDJ2eHI=/out/v1/IT_SIMULCAST/DISCOVERYCHANNEL/CMAF/index.m3u8',
+      Arabic: 'https://svs.itworkscdn.net/asharqdiscoverylive/asharqd.smil/playlist_dvr.m3u8'
+    },
+    badge: 'Discovery Multi-Lang • 216p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_animal_planet',
+    name: 'Animal Planet Wildlife (Dual Feed)',
+    category: 'Discovery',
+    country: 'GLOBAL',
+    streamUrl: 'https://amg00793-amg00793c6-xumo-us-2669.playouts.now.amagi.tv/BBCStudios-BBCEarthA-hls/playlist.m3u8',
+    backupUrl: 'https://streaming.onnethn.com/ANIMAL_PLANET_HD/playlist.m3u8',
+    languages: ['English', 'Espanol'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://amg00793-amg00793c6-xumo-us-2669.playouts.now.amagi.tv/BBCStudios-BBCEarthA-hls/playlist.m3u8',
+      Espanol: 'https://streaming.onnethn.com/ANIMAL_PLANET_HD/playlist.m3u8'
+    },
+    badge: 'Wildlife Dual Audio • 240p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_love_nature',
+    name: 'Love Nature (Dual Audio)',
+    category: 'Discovery',
+    country: 'CA',
+    streamUrl: 'https://mumbai-edge.smartplaytv.in/LoveNature/index.m3u8',
+    languages: ['English', 'Espanol'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://mumbai-edge.smartplaytv.in/LoveNature/index.m3u8',
+      Espanol: 'https://bantel-cdn1.iptvperu.tv:1936/ZyphraCast/love-nature/chunks.m3u8'
+    },
+    badge: 'Nature Dual Audio • HD',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_discovery_turbo',
+    name: 'Discovery Turbo Auto & Tech',
+    category: 'Discovery',
+    country: 'GLOBAL',
+    streamUrl: 'https://streaming.aurora.enhanced.live/live/mpc/enl0eG1mLmVncmVzcy5mZDJ2eHI=/out/v1/IT_SIMULCAST/TURBO/CMAF/index.m3u8',
+    languages: ['Italian', 'English'],
+    dualAudio: true,
+    altStreams: {
+      Italian: 'https://streaming.aurora.enhanced.live/live/mpc/enl0eG1mLmVncmVzcy5mZDJ2eHI=/out/v1/IT_SIMULCAST/TURBO/CMAF/index.m3u8',
+      English: 'https://autentic-adventure-earth-1-gb.samsung.wurl.tv/playlist.m3u8'
+    },
+    badge: 'Discovery Turbo • Multi-Res',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_inwild',
+    name: 'INWILD Animals & Safari',
+    category: 'Discovery',
+    country: 'NL',
+    streamUrl: 'https://amg00861-terninternation-inwild-samsunguk-w5wic.amagi.tv/playlist/amg00861-terninternation-inwild-samsunguk/playlist.m3u8',
+    languages: ['English'],
+    dualAudio: false,
+    badge: 'Wildlife • 240p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_dw_science',
+    name: 'DW Science & World (Multi-Language)',
+    category: 'Discovery',
+    country: 'DE',
+    streamUrl: 'https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/master.m3u8',
+    languages: ['English', 'Espanol', 'Arabic'],
+    dualAudio: true,
+    altStreams: {
+      English: 'https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/master.m3u8',
+      Espanol: 'https://dwamdstream103.akamaized.net/hls/live/2015526/dwstream103/master.m3u8',
+      Arabic: 'https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/master.m3u8'
+    },
+    badge: 'Multi-Lang • 270p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_adventure_earth',
+    name: 'Adventure Earth Documentary',
+    category: 'Discovery',
+    country: 'DE',
+    streamUrl: 'https://autentic-adventure-earth-1-gb.samsung.wurl.tv/playlist.m3u8',
+    languages: ['English'],
+    dualAudio: false,
+    badge: 'Documentary • 360p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+
+  // Hindi Movies & News
+  {
+    id: 'tv_b4u_movies',
+    name: 'B4U Movies Hindi',
+    category: 'Movies',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/419/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Hindi Movies • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_b4u_kadak',
+    name: 'B4U Kadak Action Movies',
+    category: 'Movies',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/227/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Movies • 240p-576p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_and_tv',
+    name: '&TV India Entertainment',
+    category: 'Movies',
+    country: 'IN',
+    streamUrl: 'https://3f56f997.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/U2Ftc3VuZy1nYl9BbmRUVl9ITFM/playlist.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Entertainment • 216p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_all_time_movies',
+    name: 'All Time Movies Hindi',
+    category: 'Movies',
+    country: 'IN',
+    streamUrl: 'https://tvsen6.aynaott.com/a2cKGQtB/index.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Movies • 410p Low Data',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_aaj_tak',
+    name: 'Aaj Tak Hindi News',
+    category: 'News',
+    country: 'IN',
+    streamUrl: 'https://feeds.intoday.in/aajtak/api/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'Live News • 180p-720p',
+    accessTier: 'free',
+    unlockCoins: 0
+  },
+  {
+    id: 'tv_abp_news',
+    name: 'ABP News Hindi',
+    category: 'News',
+    country: 'IN',
+    streamUrl: 'https://cdn.pishow.tv/ott/live/1057/master.m3u8',
+    languages: ['Hindi'],
+    dualAudio: false,
+    badge: 'News • 240p-576p',
     accessTier: 'free',
     unlockCoins: 0
   },
   {
     id: 'tv_vip_cinema',
-    name: 'Masti VIP Cinema Showcase HD',
+    name: 'Masti VIP Multi-Audio Showcase',
     category: 'VIP',
     country: 'IN',
     streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-    badge: 'VIP • 25 Coins',
+    languages: ['English', 'French', 'Hindi'],
+    dualAudio: true,
+    badge: 'VIP Multi-Audio • 25 Coins',
     accessTier: 'vip',
     unlockCoins: 25
   }
@@ -189,6 +573,54 @@ const CURATED_ONLINE_MOVIES = [
     streamUrl: 'https://media.w3.org/2010/05/video/movie_300.mp4',
     type: 'mp4',
     badge: 'Fast MP4'
+  },
+  {
+    id: 'mov_hollywood_dual_tears',
+    title: 'Tears of Steel — Hollywood Sci-Fi (Dual Audio Hindi/English)',
+    year: 'HD Dual',
+    category: 'Hollywood • Sci-Fi',
+    supportedLanguages: ['Dual Audio', 'Hindi', 'English'],
+    dualAudio: true,
+    posterUrl: 'https://picsum.photos/seed/tears_steel_dual/300/420',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    type: 'mp4',
+    badge: 'Dual Audio HD'
+  },
+  {
+    id: 'mov_bollywood_vid_song',
+    title: 'Bollywood Party Video Songs 24x7 HD Stream',
+    year: 'Music Video',
+    category: 'Video Songs • Bollywood',
+    supportedLanguages: ['Hindi', 'Punjabi'],
+    dualAudio: false,
+    posterUrl: 'https://picsum.photos/seed/bolly_songs_hd/300/420',
+    streamUrl: 'https://wiselp.wiseplayout.com/9XM/master.m3u8',
+    type: 'mp4',
+    badge: 'Video Song HD'
+  },
+  {
+    id: 'mov_punjabi_vid_song',
+    title: 'Punjabi Pop & Bhangra Video Songs Live HD',
+    year: 'Music Video',
+    category: 'Video Songs • Punjabi',
+    supportedLanguages: ['Punjabi', 'Hindi'],
+    dualAudio: false,
+    posterUrl: 'https://picsum.photos/seed/punjabi_hits_hd/300/420',
+    streamUrl: 'https://7xshreeshyam.akamaized.net/7XPunjabi/index.m3u8',
+    type: 'mp4',
+    badge: 'Video Song HD'
+  },
+  {
+    id: 'mov_evergreen_vid_song',
+    title: 'Evergreen Hindi Romantic Video Songs HD',
+    year: 'Music Video',
+    category: 'Video Songs • Romantic',
+    supportedLanguages: ['Hindi'],
+    dualAudio: false,
+    posterUrl: 'https://picsum.photos/seed/romantic_songs_hd/300/420',
+    streamUrl: 'https://wiselp.wiseplayout.com/9X_Jalwa/master.m3u8',
+    type: 'mp4',
+    badge: 'Video Song HD'
   }
 ];
 
@@ -235,19 +667,25 @@ class VideoCatalogService {
       pushMovie(m);
     }
 
-    // 2. Live Multi-Source Search Pipeline (Archive.org Direct MP4 + Dailymotion Full Movies + YouTube 480p)
+    // 2. Live Multi-Source Search Pipeline (Archive.org Direct MP4 + Dailymotion Full Movies / Video Songs + YouTube 480p)
     try {
-      const movieTerm = /\b(movie|film)\b/i.test(effectiveQ) ? effectiveQ : `${effectiveQ} full movie`;
+      const isVideoSongQuery = /\b(song|songs|music|dj|remix|ganna|gaana)\b/i.test(effectiveQ);
+      const isDualQuery = /\b(dual|dubbed|hollywood|bollywood|hindi|tamil|telugu)\b/i.test(effectiveQ);
+      const movieTerm = isVideoSongQuery
+        ? `${effectiveQ} official video song`
+        : (/\b(movie|film)\b/i.test(effectiveQ)
+            ? effectiveQ
+            : (isDualQuery ? `${effectiveQ} dual audio full movie` : `${effectiveQ} full movie`));
       const archQuery = encodeURIComponent(effectiveQ);
       const dmQuery = encodeURIComponent(movieTerm);
 
       const [archRes, dmRes] = await Promise.allSettled([
         fetch(
-          `https://archive.org/advancedsearch.php?q=(${archQuery})+AND+mediatype:(movies)&fl[]=identifier,title,year&sort[]=downloads+desc&rows=6&output=json`,
+          `https://archive.org/advancedsearch.php?q=(${archQuery})+AND+mediatype:(movies)&fl[]=identifier,title,year&sort[]=downloads+desc&rows=8&output=json`,
           { signal: AbortSignal.timeout(4000) }
         ).then((r) => r.json()),
         fetch(
-          `https://api.dailymotion.com/videos?search=${dmQuery}&fields=id,title,duration,thumbnail_240_url&limit=6`,
+          `https://api.dailymotion.com/videos?search=${dmQuery}&fields=id,title,duration,thumbnail_240_url&limit=10`,
           { signal: AbortSignal.timeout(4000) }
         ).then((r) => r.json())
       ]);
@@ -364,6 +802,9 @@ class VideoCatalogService {
               c.country === 'IN' ||
               cats.includes('movies') ||
               cats.includes('music') ||
+              cats.includes('sports') ||
+              cats.includes('documentary') ||
+              cats.includes('science') ||
               cats.includes('news') ||
               cats.includes('entertainment');
             if (keep) chMap.set(c.id, c);
@@ -372,20 +813,28 @@ class VideoCatalogService {
           const seenUrls = new Set(CURATED_LIVE_TV.map((x) => x.streamUrl));
           const dynamic = [];
           for (const s of stRes) {
-            if (dynamic.length >= 48) break;
+            if (dynamic.length >= 64) break;
             if (!s?.channel || !s?.url || !/^https:\/\/.*\.m3u8/i.test(s.url)) continue;
             if (seenUrls.has(s.url)) continue;
             const ch = chMap.get(s.channel);
             if (!ch) continue;
             seenUrls.add(s.url);
             const rawCat = Array.isArray(ch.categories) && ch.categories.length ? ch.categories[0] : 'General';
-            const niceCat = String(rawCat).charAt(0).toUpperCase() + String(rawCat).slice(1);
+            const mappedCat =
+              rawCat === 'documentary' || rawCat === 'science'
+                ? 'Discovery'
+                : /punjabi|ptc|tashan|mh1|balle/i.test(String(ch.name || ''))
+                  ? 'Punjabi'
+                  : String(rawCat).charAt(0).toUpperCase() + String(rawCat).slice(1);
+            const chLangs = Array.isArray(ch.languages) ? ch.languages : [];
             dynamic.push({
               id: `iptv_${ch.id}`,
               name: String(ch.name || ch.id),
-              category: niceCat,
+              category: mappedCat,
               country: String(ch.country || 'GLOBAL'),
               streamUrl: String(s.url),
+              languages: chLangs.length ? chLangs : (ch.country === 'IN' ? ['Hindi'] : ['English']),
+              dualAudio: chLangs.length > 1,
               badge: `LIVE TV • ${ch.country || 'FTA'}`,
               accessTier: 'free',
               unlockCoins: 0
@@ -402,11 +851,16 @@ class VideoCatalogService {
     const catLow = String(category || 'all').trim().toLowerCase();
     const qLow = String(q || '').trim().toLowerCase();
     const filtered = all.filter((ch) => {
-      const catOk = catLow === 'all' || String(ch.category || '').toLowerCase() === catLow;
+      const catOk =
+        catLow === 'all' ||
+        String(ch.category || '').toLowerCase() === catLow ||
+        (catLow === 'dual audio' && ch.dualAudio === true) ||
+        (catLow === 'music' && String(ch.category || '').toLowerCase() === 'punjabi' && /music|tashan|hits|balle/i.test(String(ch.name || '')));
       const qOk =
         !qLow ||
         String(ch.name || '').toLowerCase().includes(qLow) ||
         String(ch.category || '').toLowerCase().includes(qLow) ||
+        String(ch.badge || '').toLowerCase().includes(qLow) ||
         String(ch.country || '').toLowerCase().includes(qLow);
       return catOk && qOk;
     });
