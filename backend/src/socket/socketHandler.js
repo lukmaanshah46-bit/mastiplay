@@ -273,8 +273,150 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
       if (typeof ack === 'function') ack({ ok: true });
     });
 
+    // Real-time 2-Player Royal Carrom Match Sync inside Room
+    const ensureCarrom = (room) => {
+      if (!room.carromState) {
+        room.carromState = {
+          hostUserId: null,
+          hostName: 'Player 1',
+          guestUserId: null,
+          guestName: 'Open Seat',
+          turn: 'white',
+          hostScore: 0,
+          guestScore: 0,
+          strikerX: 0.5,
+          discs: null,
+          status: 'Join White or Black seat to play!',
+          updatedAt: Date.now()
+        };
+      }
+      return room.carromState;
+    };
+
+    socket.on('carrom:state', ({ roomId } = {}, ack) => {
+      const room = roomManager.getRoom(roomId || currentRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      if (typeof ack === 'function') ack({ ok: true, carrom: ensureCarrom(room) });
+    });
+
+    socket.on('carrom:join', ({ roomId, userId, displayName, preferredRole } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Room not found' });
+        return;
+      }
+      const c = ensureCarrom(room);
+      const uid = userId || currentUserId;
+      const user = authService?.getUserById(uid);
+      const name = displayName || user?.displayName || 'Player';
+      if (preferredRole === 'white' || (!c.hostUserId && preferredRole !== 'black')) {
+        if (c.guestUserId === uid) {
+          c.guestUserId = null;
+          c.guestName = 'Open Seat';
+        }
+        c.hostUserId = uid;
+        c.hostName = name;
+      } else if (preferredRole === 'black' || !c.guestUserId) {
+        if (c.hostUserId === uid) {
+          c.hostUserId = null;
+          c.hostName = 'Player 1';
+        }
+        c.guestUserId = uid;
+        c.guestName = name;
+      }
+      c.status = c.hostUserId && c.guestUserId
+        ? `LIVE 2P Match: ${c.hostName} (White) vs ${c.guestName} (Black)`
+        : 'Waiting for opponent in room...';
+      c.updatedAt = Date.now();
+      io.to(targetRoomId).emit('carrom:updated', { carrom: c });
+      if (typeof ack === 'function') ack({ ok: true, carrom: c });
+    });
+
+    socket.on('carrom:leave', ({ roomId, userId } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (room?.carromState) {
+        const uid = userId || currentUserId;
+        const c = room.carromState;
+        if (c.hostUserId === uid) {
+          c.hostUserId = null;
+          c.hostName = 'Player 1';
+        }
+        if (c.guestUserId === uid) {
+          c.guestUserId = null;
+          c.guestName = 'Open Seat';
+        }
+        c.status = 'Player left table.';
+        c.updatedAt = Date.now();
+        io.to(targetRoomId).emit('carrom:updated', { carrom: c });
+      }
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('carrom:aim', ({ roomId, userId, strikerX, dragDx, dragDy } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (!targetRoomId) return;
+      const room = roomManager.getRoom(targetRoomId);
+      if (room) ensureCarrom(room).strikerX = Number(strikerX ?? 0.5);
+      socket.to(targetRoomId).emit('carrom:aim', {
+        userId: userId || currentUserId,
+        strikerX: Number(strikerX ?? 0.5),
+        dragDx: dragDx == null ? null : Number(dragDx),
+        dragDy: dragDy == null ? null : Number(dragDy)
+      });
+    });
+
+    socket.on('carrom:shot', ({ roomId, userId, byRole, strikerX, strikerY, vx, vy } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      if (!targetRoomId) return;
+      io.to(targetRoomId).emit('carrom:shot', {
+        userId: userId || currentUserId,
+        byRole: byRole || 'white',
+        strikerX: Number(strikerX ?? 0.5),
+        strikerY: Number(strikerY ?? 0.825),
+        vx: Number(vx ?? 0),
+        vy: Number(vy ?? 0)
+      });
+    });
+
+    socket.on('carrom:sync_snapshot', ({ roomId, discs, hostScore, guestScore, turn, status, strikerX } = {}) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) return;
+      const c = ensureCarrom(room);
+      if (Array.isArray(discs)) c.discs = discs;
+      if (typeof hostScore === 'number') c.hostScore = hostScore;
+      if (typeof guestScore === 'number') c.guestScore = guestScore;
+      if (turn === 'white' || turn === 'black') c.turn = turn;
+      if (typeof strikerX === 'number') c.strikerX = strikerX;
+      if (typeof status === 'string' && status) c.status = status;
+      c.updatedAt = Date.now();
+      socket.to(targetRoomId).emit('carrom:updated', { carrom: c });
+    });
+
+    socket.on('carrom:reset', ({ roomId, hostScore, guestScore } = {}, ack) => {
+      const targetRoomId = roomId || currentRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (room) {
+        const c = ensureCarrom(room);
+        c.discs = null;
+        c.turn = 'white';
+        c.hostScore = Number(hostScore ?? 0);
+        c.guestScore = Number(guestScore ?? 0);
+        c.strikerX = 0.5;
+        c.status = 'New Royal Carrom Match Ready!';
+        c.updatedAt = Date.now();
+        io.to(targetRoomId).emit('carrom:updated', { carrom: c, reset: true });
+        if (typeof ack === 'function') ack({ ok: true, carrom: c });
+      }
+    });
+
     // Real-time Play / Pause / Seek / Share Movie / ABR Quality Sync (Host / Admin / Super Admin only)
-    socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, mediaType, title }, ack) => {
+    socket.on('media:action', ({ roomId, userId, action, positionMs, playbackRate, quality, mediaUrl, mediaType, title, durationMs }, ack) => {
       try {
         const room = roomManager.getRoom(roomId || currentRoomId);
         if (!room) throw new Error('Room not found');
@@ -293,7 +435,8 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           quality,
           mediaUrl,
           mediaType,
-          title
+          title,
+          durationMs
         });
         io.to(room.id).emit('media:sync', {
           actorUserId: actorId,

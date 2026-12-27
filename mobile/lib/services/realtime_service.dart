@@ -25,6 +25,17 @@ class RealtimeService {
   final Set<String> _makingOffer = {};
   final Set<String> _ignoreOffer = {};
   final Set<String> _roomPeers = {};
+  final StreamController<Map<String, dynamic>> _carromUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _carromAimCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _carromShotCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
+  Stream<Map<String, dynamic>> get carromUpdatedStream => _carromUpdatedCtrl.stream;
+  Stream<Map<String, dynamic>> get carromAimStream => _carromAimCtrl.stream;
+  Stream<Map<String, dynamic>> get carromShotStream => _carromShotCtrl.stream;
+
+  void emitRaw(String event, Map<String, dynamic> data) {
+    _socket?.emit(event, data);
+  }
   String _selfUserId = '';
   bool _speakerEnabled = true;
   MediaStream? _localVoiceStream;
@@ -234,6 +245,16 @@ class RealtimeService {
       if (data is Map && onFriendOnlineNotice != null) {
         onFriendOnlineNotice(Map<String, dynamic>.from(data));
       }
+    });
+
+    _socket!.on('carrom:updated', (data) {
+      if (data is Map) _carromUpdatedCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('carrom:aim', (data) {
+      if (data is Map) _carromAimCtrl.add(Map<String, dynamic>.from(data));
+    });
+    _socket!.on('carrom:shot', (data) {
+      if (data is Map) _carromShotCtrl.add(Map<String, dynamic>.from(data));
     });
 
     _socket!.on('screen:share_started', (data) {

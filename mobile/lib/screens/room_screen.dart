@@ -1427,6 +1427,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       return;
     }
     if (isAudioMedia && incomingUrl.isNotEmpty) {
+      if (media['isPlaying'] != true) {
+        if (_audioPlayerMode) {
+          await _videoCtrl?.pause();
+          _audioDiscCtrl.stop();
+          _edgeSpectrumCtrl.stop();
+          if (mounted) {
+            setState(() {
+              _audioPlayerMode = false;
+              _currentMediaUrl = '';
+            });
+          }
+        }
+        return;
+      }
       if (incomingUrl != _currentMediaUrl || !_audioPlayerMode) {
         if (mounted) {
           setState(() {
@@ -2502,8 +2516,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             await _rt.stopScreenShare(widget.roomSummary.id, app.user!.id);
                           }
                           await _videoCtrl?.pause();
+                          _audioDiscCtrl.stop();
+                          _edgeSpectrumCtrl.stop();
+                          if (_isModerator(app)) {
+                            unawaited(_rt.emitWithAck('media:action', {
+                              'roomId': widget.roomSummary.id,
+                              'action': 'stop',
+                            }));
+                          }
                           if (mounted) {
                             setState(() {
+                              _currentMediaUrl = '';
                               _isScreenSharing = false;
                               _youtubeMode = false;
                               _liveTvMode = false;
@@ -2738,8 +2761,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                               _discCollapseTimer?.cancel();
                               await _videoCtrl?.pause();
                               _audioDiscCtrl.stop();
+                              _edgeSpectrumCtrl.stop();
+                              if (_isModerator(app)) {
+                                unawaited(_rt.emitWithAck('media:action', {
+                                  'roomId': widget.roomSummary.id,
+                                  'action': 'stop',
+                                }));
+                              }
                               if (mounted) {
                                 setState(() {
+                                  _currentMediaUrl = '';
                                   _discExpanded = false;
                                   _audioPlayerMode = false;
                                 });
@@ -2777,9 +2808,20 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                 if (ctrl.value.isPlaying) {
                                   await ctrl.pause();
                                   _audioDiscCtrl.stop();
+                                  _edgeSpectrumCtrl.stop();
+                                  unawaited(_rt.emitWithAck('media:action', {
+                                    'roomId': widget.roomSummary.id,
+                                    'action': 'pause',
+                                  }));
                                 } else {
                                   await ctrl.play();
                                   _audioDiscCtrl.repeat();
+                                  _edgeSpectrumCtrl.repeat();
+                                  unawaited(_rt.emitWithAck('media:action', {
+                                    'roomId': widget.roomSummary.id,
+                                    'action': 'play',
+                                    'mediaType': 'audio',
+                                  }));
                                 }
                                 if (mounted) setState(() {});
                               },
@@ -8166,7 +8208,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       label: const Text('Real Carrom'),
                       onPressed: () {
                         Navigator.of(ctx).pop();
-                        openRealBoardGamesSheet(context, app, initialGame: 'carrom', roomId: widget.roomSummary.id);
+                        openRealBoardGamesSheet(context, app, initialGame: 'carrom', roomId: widget.roomSummary.id, rt: _rt);
                       },
                     ),
                     FilledButton.icon(
@@ -8175,7 +8217,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       label: const Text('Royal Ludo'),
                       onPressed: () {
                         Navigator.of(ctx).pop();
-                        openRealBoardGamesSheet(context, app, initialGame: 'ludo', roomId: widget.roomSummary.id);
+                        openRealBoardGamesSheet(context, app, initialGame: 'ludo', roomId: widget.roomSummary.id, rt: _rt);
                       },
                     ),
                   ],

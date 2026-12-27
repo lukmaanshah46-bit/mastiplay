@@ -1119,7 +1119,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9041 : isArm32 ? 6041 : 7041;
+    let latestVersionCode = isX86 ? 9042 : isArm32 ? 6042 : 7042;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1143,7 +1143,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7041;
+        latestVersionCode = 7042;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1153,13 +1153,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Moderator-Only Empty Seat Lock & Pre-Mute Tap Menu',
-      'Zoomed 60fps Hologram Emojis + Live Moving Animations on All 24 Classic Emojis',
-      'No Chat Keyboard Screen Zoom + Rhythm-Synced Music Visualizer Ring',
-      'Ultra-Low Network Voice Smoothing + Live Server Remote Config & Followed Online Alerts',
-      'Room Notice System (1000+ Chars, All Fonts & Emojis on Entry) + Real Carrom & Royal Ludo'
+      'Royal 2-Player Room Multiplayer Carrom (Live Challenger Join, Shared Shots & Brass-Gold Crown Board)',
+      'Royal Ludo Upgrade: Sculpted Horse Knight Goti + 3D Animated Ivory-Gold Dice',
+      'Fixed Auto-Starting Audio Player Bug on Mic Toggle / Reconnect (Server + Client)',
+      'Moderator Seat Lock, 1000+ Char Room Notice, Zoomed Hologram & 60fps Classic Emojis'
     ];
-    const latestVersionName = '1.0.39';
+    const latestVersionName = '1.0.40';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);

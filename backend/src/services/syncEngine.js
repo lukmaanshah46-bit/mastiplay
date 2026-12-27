@@ -48,7 +48,21 @@ class SyncEngine {
     return Math.max(0, Math.round(nextPos));
   }
 
-  applyAction(state, { action, positionMs, playbackRate, quality, mediaUrl, mediaType, title, nowMs = Date.now() }) {
+  _expireEndedAudioIfNeeded(state, nowMs = Date.now()) {
+    if (state && state.isPlaying && state.mediaType === 'audio') {
+      const elapsed = Math.max(0, nowMs - (state.anchorServerTimeMs || nowMs)) + (state.positionMs || 0);
+      const maxDur = state.audioDurationMs || 45000;
+      if (elapsed >= maxDur) {
+        state.isPlaying = false;
+        state.mediaType = 'video';
+        state.mediaUrl = '';
+        state.positionMs = 0;
+        state.anchorServerTimeMs = nowMs;
+      }
+    }
+  }
+
+  applyAction(state, { action, positionMs, playbackRate, quality, mediaUrl, mediaType, title, durationMs, nowMs = Date.now() }) {
     const currentPos = this.computeLivePositionMs(state, nowMs);
     const nextRate = typeof playbackRate === 'number' && playbackRate > 0 ? playbackRate : state.playbackRate;
 
@@ -61,6 +75,10 @@ class SyncEngine {
           state.title = title.trim();
         }
         state.mediaType = mediaType === 'audio' ? 'audio' : 'video';
+        if (state.mediaType === 'audio') {
+          const isPreview = /itunes\.apple\.com|dzcdn\.net/i.test(state.mediaUrl || '');
+          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : (isPreview ? 35000 : 240000);
+        }
         state.positionMs = 0;
         state.isPlaying = true;
         state.anchorServerTimeMs = nowMs;
@@ -76,6 +94,10 @@ class SyncEngine {
         if (mediaType === 'audio' || mediaType === 'video') {
           state.mediaType = mediaType;
         }
+        if (state.mediaType === 'audio') {
+          const isPreview = /itunes\.apple\.com|dzcdn\.net/i.test(state.mediaUrl || '');
+          state.audioDurationMs = Number(durationMs) > 0 ? Number(durationMs) : (isPreview ? 35000 : 240000);
+        }
         state.positionMs = typeof positionMs === 'number' ? Math.max(0, positionMs) : currentPos;
         state.isPlaying = true;
         state.playbackRate = nextRate;
@@ -85,6 +107,18 @@ class SyncEngine {
       case 'pause': {
         state.positionMs = typeof positionMs === 'number' ? Math.max(0, positionMs) : currentPos;
         state.isPlaying = false;
+        state.anchorServerTimeMs = nowMs;
+        if (state.mediaType === 'audio') {
+          state.mediaUrl = '';
+          state.mediaType = 'video';
+        }
+        break;
+      }
+      case 'stop': {
+        state.positionMs = 0;
+        state.isPlaying = false;
+        state.mediaUrl = '';
+        state.mediaType = 'video';
         state.anchorServerTimeMs = nowMs;
         break;
       }
@@ -145,6 +179,7 @@ class SyncEngine {
   }
 
   snapshot(state, nowMs = Date.now()) {
+    this._expireEndedAudioIfNeeded(state, nowMs);
     return {
       ...state,
       computedPositionMs: this.computeLivePositionMs(state, nowMs),

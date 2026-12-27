@@ -231,6 +231,19 @@ class RoomManager {
       noticeFont: 'classic',
       noticeUpdatedAt: 0,
       noticeUpdatedBy: '',
+      carromState: {
+        hostUserId: null,
+        hostName: 'Player 1',
+        guestUserId: null,
+        guestName: 'Open Seat',
+        turn: 'white',
+        hostScore: 0,
+        guestScore: 0,
+        strikerX: 0.5,
+        discs: null,
+        status: 'Join White or Black seat to start a Royal 2-Player Match!',
+        updatedAt: Date.now()
+      },
       syncVersion: 1,
       freePreviewSeconds: FREE_PREVIEW_SECONDS,
       accessMode: 'preview_3m', // 'preview_3m' | 'open_all' | 'approved_only'

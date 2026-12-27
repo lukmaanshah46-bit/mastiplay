@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.39');
+    assert.equal(updJson.latestVersionName, '1.0.40');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.39'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.40'));
 
-    // Cross-ABI build (e.g. arm32 6041 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6041&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6042 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6042&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1132,6 +1132,7 @@ test('Low-network voice tuning disables frame compression and replays recent fra
 
   const speaker = Client(baseUrl);
   const listener = Client(baseUrl);
+  let normClient;
   try {
     const u1 = services.authService.upsertSyncedUser({ id: 'usr_low_spk', mastiId: 'MP-LOW01', displayName: 'Speaker' });
     const u2 = services.authService.upsertSyncedUser({ id: 'usr_low_lst', mastiId: 'MP-LOW02', displayName: 'Listener' });
@@ -1180,7 +1181,7 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     );
     assert.equal(denyLock.ok, true); // u2 was promoted to admin above
     const u3 = services.authService.upsertSyncedUser({ id: 'usr_low_norm', mastiId: 'MP-LOW03', displayName: 'NormalUser' });
-    const normClient = Client(baseUrl);
+    normClient = Client(baseUrl);
     await new Promise((res) => normClient.on('connect', res));
     const denyNormLock = await new Promise((res) =>
       normClient.emit('seat:lock', { roomId: room.id, actorId: u3.id, seatIndex: 5, isLocked: true }, res)
@@ -1226,8 +1227,34 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     assert.equal(boardRes.won, true);
     assert.ok(boardRes.payout > 20);
 
-    normClient.disconnect();
+    // 2-Player Room Carrom socket join + aim/shot + auto-audio expiry guard
+    const cJoin1 = await new Promise((res) =>
+      speaker.emit('carrom:join', { roomId: room.id, userId: u1.id, displayName: 'King1', preferredRole: 'white' }, res)
+    );
+    const cJoin2 = await new Promise((res) =>
+      listener.emit('carrom:join', { roomId: room.id, userId: u2.id, displayName: 'King2', preferredRole: 'black' }, res)
+    );
+    assert.equal(cJoin1.ok, true);
+    assert.equal(cJoin2.carrom.hostUserId, u1.id);
+    assert.equal(cJoin2.carrom.guestUserId, u2.id);
+
+    const shotPromise = new Promise((resolve) => listener.once('carrom:shot', resolve));
+    speaker.emit('carrom:shot', { roomId: room.id, userId: u1.id, byRole: 'white', strikerX: 0.5, strikerY: 0.825, vx: 0.02, vy: -0.09 });
+    const shotData = await shotPromise;
+    assert.equal(shotData.byRole, 'white');
+    assert.ok(shotData.vy < 0);
+
+    const audioStopAck = await new Promise((res) =>
+      speaker.emit('media:action', { roomId: room.id, userId: u1.id, action: 'play', mediaUrl: 'https://example.com/song.mp3', mediaType: 'audio', durationMs: 25 }, res)
+    );
+    assert.equal(audioStopAck.ok, true);
+    await new Promise((r) => setTimeout(r, 40));
+    const roomAfterAudio = services.roomManager.getRoomSnapshot(room.id, u2.id);
+    assert.equal(roomAfterAudio.media.isPlaying, false);
+    assert.equal(roomAfterAudio.media.mediaUrl, '');
+
   } finally {
+    normClient?.disconnect();
     speaker.disconnect();
     listener.disconnect();
     await new Promise((res) => server.close(res));
