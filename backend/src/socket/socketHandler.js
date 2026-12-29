@@ -1211,9 +1211,9 @@ function attachSocketHandlers(io, { authService, syncEngine, roomManager, moneti
           userId: userId || currentUserId,
           displayName: displayName || sender?.displayName || 'Guest',
           seatIndex: typeof seatIndex === 'number' ? seatIndex : -1,
-          emoji: String(emoji || '✨').slice(0, 12),
-          emojiId: String(emojiId || '').slice(0, 40),
-          label: String(label || '').slice(0, 28)
+          emoji: String(emoji || '✨').slice(0, 260),
+          emojiId: String(emojiId || '').slice(0, 260),
+          label: String(label || '').slice(0, 48)
         });
       }
       if (typeof ack === 'function') ack({ ok: true });

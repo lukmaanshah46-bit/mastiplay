@@ -169,33 +169,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   List<Map<String, dynamic>> _visitors = [];
   List<String> _pendingApprovals = [];
 
-  static const List<Map<String, String>> _helloYoSeatEmojis = [
-    {'emoji': '🤣', 'label': 'Haha'},
-    {'emoji': '😍', 'label': 'Love'},
-    {'emoji': '🔥', 'label': 'Fire'},
-    {'emoji': '👏', 'label': 'Clap'},
-    {'emoji': '🥳', 'label': 'Party'},
-    {'emoji': '😎', 'label': 'Swag'},
-    {'emoji': '💋', 'label': 'Kiss'},
-    {'emoji': '😜', 'label': 'Cheeky'},
-    {'emoji': '😭', 'label': 'Cry'},
-    {'emoji': '🥺', 'label': 'Shy'},
-    {'emoji': '😱', 'label': 'OMG'},
-    {'emoji': '🤑', 'label': 'Rich'},
-    {'emoji': '👑', 'label': 'King'},
-    {'emoji': '👸', 'label': 'Queen'},
-    {'emoji': '💃', 'label': 'Dance'},
-    {'emoji': '🎤', 'label': 'Singer'},
-    {'emoji': '🌹', 'label': 'Rose'},
-    {'emoji': '🏆', 'label': 'Winner'},
-    {'emoji': '🫡', 'label': 'Salute'},
-    {'emoji': '😉', 'label': 'Wink'},
-    {'emoji': '😴', 'label': 'Sleepy'},
-    {'emoji': '💔', 'label': 'Heartbreak'},
-    {'emoji': '🏏', 'label': 'Sixer'},
-    {'emoji': '🎉', 'label': 'Congrats'},
-  ];
-
   static const List<String> _abrQualities = ['auto', '720p', '480p', '360p', '240p', '144p'];
   static const List<int> _seatPresets = [2, 5, 10, 15, 20];
   static const List<Map<String, String>> _live3dEmojis = [
@@ -3808,19 +3781,14 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                   return Container(
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: Colors.black.withValues(alpha: 0.34),
+                                      color: Colors.black.withValues(alpha: 0.28),
                                     ),
-                                    padding: EdgeInsets.all(large ? 2.5 : 1.5),
                                     alignment: Alignment.center,
                                     child: _buildAnimatedStickerWidget(
                                       app,
                                       em,
-                                      size: avatarRadius * 1.92,
-                                    ).animate().scale(
-                                          begin: const Offset(0.72, 0.72),
-                                          duration: const Duration(milliseconds: 240),
-                                          curve: Curves.easeOutBack,
-                                        ),
+                                      size: avatarRadius * 2.16,
+                                    ),
                                   );
                                 }
                                 if (em.startsWith('HOLO:')) {
@@ -5845,7 +5813,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                       crossAxisCount: 4,
                       mainAxisSpacing: 8,
                       crossAxisSpacing: 8,
-                      childAspectRatio: 0.85,
+                      childAspectRatio: 0.76,
                     ),
                     itemBuilder: (_, idx) {
                       final st = liveServerStickers[idx];
@@ -5863,7 +5831,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           _sendSeatEmoji(app, mySeatIdx, stCode, lbl, emojiId: stCode);
                         },
                         child: Container(
-                          padding: const EdgeInsets.all(6),
+                          padding: const EdgeInsets.all(5),
                           decoration: BoxDecoration(
                             color: Colors.white.withValues(alpha: 0.06),
                             borderRadius: BorderRadius.circular(14),
@@ -5872,7 +5840,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Expanded(child: _buildAnimatedStickerWidget(app, stCode, size: 54)),
+                              Flexible(
+                                child: Center(
+                                  child: _buildAnimatedStickerWidget(app, stCode, size: 62),
+                                ),
+                              ),
                               const SizedBox(height: 3),
                               Text(
                                 lbl,
@@ -5936,31 +5908,6 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                     },
                   ),
                 ],
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                '✨ Live Hologram Toons (Tom & Jerry Style • Smooth 60fps):',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.cyanAccent),
-              ),
-              const SizedBox(height: 8),
-              HoloToonPickerSection(
-                onSelected: (spec) {
-                  Navigator.pop(ctx);
-                  _sendSeatEmoji(app, mySeatIdx, spec.code, '${spec.label} • ${spec.subtitle}', emojiId: spec.id);
-                },
-              ),
-              const SizedBox(height: 14),
-              const Text('Hello Yo Mic Seat Emojis (24 Live Moving Reactions):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
-              const SizedBox(height: 8),
-              ClassicEmojiPickerGrid(
-                emojis: _helloYoSeatEmojis,
-                borderColor: Colors.amberAccent,
-                onSelected: (item) {
-                  final em = item['emoji']!;
-                  final lbl = item['label']!;
-                  Navigator.pop(ctx);
-                  _sendSeatEmoji(app, mySeatIdx, em, '$em $lbl');
-                },
               ),
               const SizedBox(height: 16),
               const Text('3D Live Stage Emojis (Full-Screen):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber)),

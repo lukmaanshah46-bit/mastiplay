@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.44');
+    assert.equal(updJson.latestVersionName, '1.0.45');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.44'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.45'));
 
-    // Cross-ABI build (e.g. arm32 6046 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6046&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6047 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6047&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1318,6 +1318,23 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     assert.equal(webpRes.status, 200);
     const webpBytes = await webpRes.arrayBuffer();
     assert.ok(webpBytes.byteLength > 10000);
+
+    // Socket room:seat_emoji must preserve long SRV: animated emoji codes cleanly without truncating at 12 chars
+    const seatEmPromise = new Promise((resolve) => listener.once('room:seat_emoji_burst', resolve));
+    const seatEmAck = await new Promise((res) =>
+      speaker.emit('room:seat_emoji', {
+        roomId: room.id,
+        userId: u1.id,
+        seatIndex: 0,
+        emoji: 'SRV:srv_teasing_monkey',
+        emojiId: 'SRV:srv_teasing_monkey',
+        label: 'Naughty Monkey'
+      }, res)
+    );
+    assert.equal(seatEmAck.ok, true);
+    const seatEmBurst = await seatEmPromise;
+    assert.equal(seatEmBurst.emoji, 'SRV:srv_teasing_monkey');
+    assert.equal(seatEmBurst.emojiId, 'SRV:srv_teasing_monkey');
 
     // HLS proxy enforces maxHeight cap (never > 720p) & rejects private SSRF hosts
     const ssrfResp = await fetch(`${baseUrl}/api/videos/hls-proxy?url=${encodeURIComponent('http://127.0.0.1:4000/secret.m3u8')}`);
