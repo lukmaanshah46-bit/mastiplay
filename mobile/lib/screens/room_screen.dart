@@ -1312,7 +1312,11 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
               ? '$senderName: $lbl'
               : '$senderName reacted $em';
         });
-        if (eId.isNotEmpty && !eId.startsWith('holo_toon_') && uid != user.id) {
+        if (eId.isNotEmpty &&
+            !eId.startsWith('holo_toon_') &&
+            !eId.startsWith('SRV:') &&
+            !eId.startsWith('srv_') &&
+            uid != user.id) {
           _playLiveEmojiEffect(eId, senderName: senderName);
         }
       },
@@ -1462,7 +1466,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
   void _flashSeatEmoji(int seatIdx, String emoji) {
     if (!mounted) return;
     setState(() => _seatEmojis[seatIdx] = emoji);
-    Future.delayed(const Duration(milliseconds: 3200), () {
+    Future.delayed(const Duration(milliseconds: 3800), () {
       if (mounted && _seatEmojis[seatIdx] == emoji) {
         setState(() => _seatEmojis.remove(seatIdx));
       }
@@ -3802,13 +3806,21 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                 final em = _seatEmojis[idx] ?? _seatReactionEmoji!;
                                 if (em.startsWith('SRV:')) {
                                   return Container(
-                                    color: Colors.transparent,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Colors.black.withValues(alpha: 0.34),
+                                    ),
+                                    padding: EdgeInsets.all(large ? 2.5 : 1.5),
                                     alignment: Alignment.center,
                                     child: _buildAnimatedStickerWidget(
                                       app,
                                       em,
-                                      size: avatarRadius * 2.08,
-                                    ),
+                                      size: avatarRadius * 1.92,
+                                    ).animate().scale(
+                                          begin: const Offset(0.72, 0.72),
+                                          duration: const Duration(milliseconds: 240),
+                                          curve: Curves.easeOutBack,
+                                        ),
                                   );
                                 }
                                 if (em.startsWith('HOLO:')) {
@@ -5845,7 +5857,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                         borderRadius: BorderRadius.circular(14),
                         onTap: () {
                           Navigator.pop(ctx);
-                          _playLiveEmojiEffect(stCode, senderName: user.displayName);
+                          if (mySeatIdx < 0) {
+                            _playLiveEmojiEffect(stCode, senderName: user.displayName);
+                          }
                           _sendSeatEmoji(app, mySeatIdx, stCode, lbl, emojiId: stCode);
                         },
                         child: Container(
@@ -6031,7 +6045,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       'emojiId': emojiId,
       'label': chatText,
     });
-    Future.delayed(const Duration(milliseconds: 3200), () {
+    Future.delayed(const Duration(milliseconds: 3800), () {
       if (!mounted) return;
       setState(() {
         if (_seatReactionEmoji == emoji) _seatReactionEmoji = null;
