@@ -3798,6 +3798,17 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                             child: Builder(
                               builder: (_) {
                                 final em = _seatEmojis[idx] ?? _seatReactionEmoji!;
+                                if (em.startsWith('SRV:')) {
+                                  return Container(
+                                    color: Colors.transparent,
+                                    alignment: Alignment.center,
+                                    child: _buildAnimatedStickerWidget(
+                                      app,
+                                      em,
+                                      size: avatarRadius * 2.08,
+                                    ),
+                                  );
+                                }
                                 if (em.startsWith('HOLO:')) {
                                   return Container(
                                     color: const Color(0xE8070314),
@@ -5709,38 +5720,130 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     });
   }
 
+  Widget _buildAnimatedStickerWidget(AppState app, String codeOrUrl, {required double size}) {
+    final meta = app.findServerEmoji(codeOrUrl);
+    final bundled = meta?['bundledAsset']?.toString() ?? '';
+    if (bundled.isNotEmpty) {
+      return Image.asset(
+        bundled,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: TextStyle(fontSize: size * 0.6)),
+      );
+    }
+    final netUrl = app.resolveServerEmojiUrl(codeOrUrl);
+    if (netUrl.isNotEmpty) {
+      return Image.network(
+        netUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: TextStyle(fontSize: size * 0.6)),
+      );
+    }
+    return Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: TextStyle(fontSize: size * 0.6));
+  }
+
   void _openEmojiPicker(AppState app) {
     final user = app.user;
     if (user == null) return;
     final mySeatIdx = _seats.indexWhere((s) => s.userId == user.id);
+    List<Map<String, dynamic>> liveServerStickers = List<Map<String, dynamic>>.from(app.serverEmojis);
+    bool fetchedOnce = false;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF140F26),
-      builder: (ctx) => SafeArea(
-        child: DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.68,
-          maxChildSize: 0.9,
-          builder: (_, scrollCtrl) => ListView(
-            controller: scrollCtrl,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sCtx, setPickerState) {
+          if (!fetchedOnce) {
+            fetchedOnce = true;
+            app.fetchServerEmojis().then((fresh) {
+              if (sCtx.mounted) {
+                setPickerState(() => liveServerStickers = List<Map<String, dynamic>>.from(fresh));
+              }
+            });
+          }
+          return SafeArea(
+            child: DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.72,
+              maxChildSize: 0.92,
+              builder: (_, scrollCtrl) => ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
                 children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Animated Room Emojis & Party Reactions',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.amber),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white54),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   const Text(
-                    'Hello Yo Mic Emojis, 3D FX & Party Games',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.amber),
+                    '🔥 Express HD Animated Emojis (Auto Server Sync — No Update Needed):',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.pinkAccent),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white54),
-                    onPressed: () => Navigator.pop(ctx),
+                  const SizedBox(height: 8),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: liveServerStickers.length,
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 0.85,
+                    ),
+                    itemBuilder: (_, idx) {
+                      final st = liveServerStickers[idx];
+                      final stId = st['id']?.toString() ?? '';
+                      final stUrl = st['fullUrl']?.toString() ?? st['assetUrl']?.toString() ?? stId;
+                      final stCode = st['bundledAsset']?.toString().isNotEmpty == true ? 'SRV:$stId' : 'SRV:$stUrl';
+                      final lbl = st['label']?.toString() ?? 'Emoji';
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _playLiveEmojiEffect(stCode, senderName: user.displayName);
+                          _sendSeatEmoji(app, mySeatIdx, stCode, lbl, emojiId: stCode);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.35)),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Expanded(child: _buildAnimatedStickerWidget(app, stCode, size: 54)),
+                              const SizedBox(height: 3),
+                              Text(
+                                lbl,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                ],
-              ),
-              const SizedBox(height: 6),
+                  const SizedBox(height: 14),
               const Text('In-Room Interactive Mini-Games (Hello Yo / Yalla):', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
               const SizedBox(height: 6),
               Wrap(
@@ -5879,7 +5982,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
             ],
           ),
         ),
-      ),
+        );
+      },
+    ),
     );
   }
 
@@ -9249,6 +9354,21 @@ class _Live3DEmojiOverlay extends StatelessWidget {
                   ),
                 ),
             ],
+          );
+        } else if (emojiId.startsWith('SRV:')) {
+          final appState = context.read<AppState>();
+          final meta = appState.findServerEmoji(emojiId);
+          final bundled = meta?['bundledAsset']?.toString() ?? '';
+          final netUrl = appState.resolveServerEmojiUrl(emojiId);
+          final pop = Curves.easeOutBack.transform((t / 0.20).clamp(0.0, 1.0));
+          caption = '$senderName: ${meta?['label'] ?? 'Live Reaction'}';
+          content = Transform.scale(
+            scale: 0.55 + pop * 0.55,
+            child: bundled.isNotEmpty
+                ? Image.asset(bundled, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true)
+                : (netUrl.isNotEmpty
+                    ? Image.network(netUrl, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true)
+                    : Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: const TextStyle(fontSize: 80))),
           );
         } else if (emojiId.startsWith('holo_toon_')) {
           final spec = resolveHoloToonSpec(emojiId);

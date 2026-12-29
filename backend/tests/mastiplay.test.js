@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.41');
+    assert.equal(updJson.latestVersionName, '1.0.42');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.41'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.42'));
 
-    // Cross-ABI build (e.g. arm32 6043 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6043&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6044 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6044&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1308,13 +1308,25 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     assert.ok(tvDisc.channels.some((c) => c.category === 'Discovery'));
     assert.ok(tvDual.channels.every((c) => c.dualAudio === true) && tvDual.channels.length >= 4);
 
+    // Server-driven dynamic animated emojis catalog (loads without app updates!)
+    const emJson = await fetch(`${baseUrl}/api/emojis`).then((r) => r.json());
+    assert.equal(emJson.ok, true);
+    assert.ok(emJson.count >= 4);
+    assert.ok(emJson.emojis.some((e) => e.id === 'srv_cry_tears' && e.fullUrl.endsWith('/emojis/cry_tears.webp')));
+    const webpRes = await fetch(`${baseUrl.replace(/\/api$/, '')}/emojis/cry_tears.webp`);
+    assert.equal(webpRes.status, 200);
+    const webpBytes = await webpRes.arrayBuffer();
+    assert.ok(webpBytes.byteLength > 10000);
+
     // HLS proxy enforces maxHeight cap (never > 720p) & rejects private SSRF hosts
     const ssrfResp = await fetch(`${baseUrl}/api/videos/hls-proxy?url=${encodeURIComponent('http://127.0.0.1:4000/secret.m3u8')}`);
     assert.equal(ssrfResp.status, 403);
+    await ssrfResp.text();
   } finally {
     normClient?.disconnect();
     speaker.disconnect();
     listener.disconnect();
+    server.closeAllConnections?.();
     await new Promise((res) => server.close(res));
   }
 });

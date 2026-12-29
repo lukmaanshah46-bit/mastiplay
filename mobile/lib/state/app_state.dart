@@ -72,6 +72,77 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? latestRoomInvite;
   Map<String, dynamic>? latestFriendOnlineNotice;
   Map<String, dynamic> remoteConfig = {};
+  List<Map<String, dynamic>> serverEmojis = List<Map<String, dynamic>>.from(_defaultServerEmojis);
+  static const List<Map<String, dynamic>> _defaultServerEmojis = [
+    {
+      'id': 'srv_cry_tears',
+      'code': 'SRV:srv_cry_tears',
+      'label': 'Crying Tears',
+      'subtitle': 'Sad Cry',
+      'assetUrl': '/emojis/cry_tears.webp',
+      'bundledAsset': 'assets/emojis/cry_tears.webp',
+      'fallbackGlyph': '😭',
+    },
+    {
+      'id': 'srv_teasing_monkey',
+      'code': 'SRV:srv_teasing_monkey',
+      'label': 'Naughty Monkey',
+      'subtitle': 'Tease',
+      'assetUrl': '/emojis/teasing_monkey.webp',
+      'bundledAsset': 'assets/emojis/teasing_monkey.webp',
+      'fallbackGlyph': '😜',
+    },
+    {
+      'id': 'srv_teasing_cat',
+      'code': 'SRV:srv_teasing_cat',
+      'label': 'Tom Cat Tease',
+      'subtitle': 'Playful Cat',
+      'assetUrl': '/emojis/teasing_cat.webp',
+      'bundledAsset': 'assets/emojis/teasing_cat.webp',
+      'fallbackGlyph': '😼',
+    },
+    {
+      'id': 'srv_watching_angry',
+      'code': 'SRV:srv_watching_angry',
+      'label': 'Watching You',
+      'subtitle': 'Warning',
+      'assetUrl': '/emojis/watching_angry.webp',
+      'bundledAsset': 'assets/emojis/watching_angry.webp',
+      'fallbackGlyph': '😠',
+    },
+  ];
+
+  Future<List<Map<String, dynamic>>> fetchServerEmojis() async {
+    try {
+      final res = await api.getJson('/emojis', timeout: const Duration(seconds: 6));
+      if (res['emojis'] is List && (res['emojis'] as List).isNotEmpty) {
+        serverEmojis = (res['emojis'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+    return serverEmojis;
+  }
+
+  Map<String, dynamic>? findServerEmoji(String codeOrId) {
+    final clean = codeOrId.startsWith('SRV:') ? codeOrId.substring(4) : codeOrId;
+    for (final e in serverEmojis) {
+      if (e['id'] == clean || e['code'] == codeOrId || e['fullUrl'] == clean || e['assetUrl'] == clean) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  String resolveServerEmojiUrl(String codeOrId) {
+    final clean = codeOrId.startsWith('SRV:') ? codeOrId.substring(4) : codeOrId;
+    if (clean.startsWith('http://') || clean.startsWith('https://')) return clean;
+    final found = findServerEmoji(codeOrId);
+    final full = found?['fullUrl']?.toString() ?? '';
+    if (full.isNotEmpty) return full;
+    final rel = found?['assetUrl']?.toString() ?? (clean.startsWith('/emojis/') ? clean : '');
+    if (rel.startsWith('/')) return '${api.socketOrigin}$rel';
+    return '';
+  }
   double get holoEmojiScale => ((remoteConfig['ui'] as Map?)?['holoEmojiScale'] as num?)?.toDouble() ?? 1.34;
   bool get followerOnlineAlertsEnabled =>
       (remoteConfig['notifications'] as Map?)?['followerOnlineAlertsEnabled'] != false;

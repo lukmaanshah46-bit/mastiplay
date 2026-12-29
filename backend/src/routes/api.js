@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const { VOICE_CHANGERS } = require('../config/branding');
+const { listServerEmojis } = require('../config/emojis');
 
 function createApiRouter({
   brandingStore,
@@ -92,6 +93,15 @@ function createApiRouter({
       io.emit('branding:updated', updated);
     }
     res.json({ branding: updated });
+  });
+
+  router.get('/emojis', (req, res) => {
+    const emojis = listServerEmojis().map((e) => ({
+      ...e,
+      fullUrl: e.assetUrl.startsWith('http') ? e.assetUrl : `${getPublicOrigin(req)}${e.assetUrl}`
+    }));
+    res.set('Cache-Control', 'no-cache');
+    res.json({ ok: true, count: emojis.length, emojis });
   });
 
   // --- Authentication: Facebook, Gmail, Mobile OTP ---
@@ -1357,7 +1367,7 @@ function createApiRouter({
     const isArm32 = !isX86 && (abiRaw.includes('armeabi-v7a') || abiRaw === 'arm' || abiRaw.includes('armv7'));
 
     let abiKey = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64-v8a';
-    let latestVersionCode = isX86 ? 9043 : isArm32 ? 6043 : 7043;
+    let latestVersionCode = isX86 ? 9044 : isArm32 ? 6044 : 7044;
     const arm32Candidates = [
       path.resolve(__dirname, '../../../mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-direct-release.apk'),
       path.resolve(__dirname, '../../../mobile/build/app/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk'),
@@ -1381,7 +1391,7 @@ function createApiRouter({
       stagedApk = arm64Candidates.find((p) => fs.existsSync(p));
       if (stagedApk) {
         abiKey = 'arm64-v8a';
-        latestVersionCode = 7043;
+        latestVersionCode = 7044;
       }
     }
     const apkSizeBytes = stagedApk ? fs.statSync(stagedApk).size : 0;
@@ -1391,12 +1401,12 @@ function createApiRouter({
       ? (apkSizeBytes >= 1024 * 1024 ? `${apkSizeMb} MB (${apkSizeKb} KB)` : `${apkSizeKb} KB`)
       : 'Size pending build';
     const fixes = [
-      'Instant Auto-Open & Auto-Join 2-Player Multiplayer Ludo & Carrom (Opens Live on Opponent Screen!)',
-      'Ultra-Smooth Non-Cutting Voice Engine (Conversational Turn Jitter Buffer + Soft Syllable Preservation)',
-      'Pro Ludo Layout: Dual Corner 3D Spinning Dice (No Clutter Text), 5-Point Safe Stars & Horse Knights',
-      'Pro Carrom Pool Layout: 4-Side Baselines, Diagonal Foul Arrows & Official Queen Cover Rule'
+      '4 HD Transparent Animated Room Emojis (Cry Tears, Naughty Monkey, Tom Cat Tease, Watching Angry)',
+      'Zero-Update Server Emoji Catalog: New Animated Stickers Load Directly From Server Without App Update',
+      'Live TV Pro: Free Hindi Songs, Punjabi, Cricket Sports & Dual-Audio Discovery Channels (144p–720p, Normal 480p)',
+      'Adaptive Non-Cutting Voice + Auto-Mute on Incoming Phone/WhatsApp Call + Couple Giant Heart 3D Kiss'
     ];
-    const latestVersionName = '1.0.41';
+    const latestVersionName = '1.0.42';
     const baseCurrent = currentCode >= 5000 ? (currentCode % 1000) : currentCode;
     const baseLatest = latestVersionCode >= 5000 ? (latestVersionCode % 1000) : latestVersionCode;
     const isSameOrNewerName = Boolean(currentVersionName && currentVersionName === latestVersionName);
@@ -1456,7 +1466,7 @@ function createApiRouter({
       return res.status(404).json({ error: 'No APK binary staged on server yet' });
     }
     const labelAbi = isX86 ? 'x86_64' : isArm32 ? 'armeabi-v7a' : 'arm64';
-    res.download(existing, `MastiPlay-${labelAbi}-1.0.38.apk`);
+    res.download(existing, `MastiPlay-${labelAbi}-1.0.42.apk`);
   };
 
   router.get('/app-update/apk', serveApkDownload);

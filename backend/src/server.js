@@ -23,6 +23,8 @@ function createMastiPlayApp(options = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '6mb' }));
+  // Serve dynamic transparent animated emojis & future server stickers with zero-APK-update caching
+  app.use('/emojis', express.static(path.resolve(__dirname, '../public/emojis'), { maxAge: '7d' }));
   // Lightweight gzip compression for JSON API responses to cut mobile data consumption cleanly
   app.use('/api', (req, res, next) => {
     const ae = String(req.headers['accept-encoding'] || '');
