@@ -2580,6 +2580,7 @@ class AppState extends ChangeNotifier {
   ];
 
   static final List<EntryEffectItem> _fallbackEntries = [
+    const EntryEffectItem(id: 'entry_iron_mech_flight', name: 'Iron Mech Transform & Jet Flight', badge: 'Superhero 3D', emoji: '🦾', primaryColor: Color(0xFFFF1744), secondaryColor: Color(0xFF00E5FF)),
     const EntryEffectItem(id: 'entry_royal_car', name: 'Royal Supercar', badge: 'VIP Ride', emoji: '🏎️', primaryColor: Color(0xFFFF9800), secondaryColor: Color(0xFFFF2E93)),
     const EntryEffectItem(id: 'entry_new_year_2027', name: '2027 Fireworks Chariot', badge: '2027 Gala', emoji: '🎆', primaryColor: Color(0xFFFFD54F), secondaryColor: Color(0xFFFF2E93)),
     const EntryEffectItem(id: 'entry_dragon_gold', name: 'Golden Imperial Dragon', badge: 'Mythic', emoji: '🐉', primaryColor: Color(0xFFFFC107), secondaryColor: Color(0xFFFF5722), priceCoins: 800),

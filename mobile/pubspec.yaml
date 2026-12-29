@@ -1,7 +1,7 @@
 name: mastiplay_app
 description: "MastiPlay - Cross-platform live streaming, 10-seat HD WebRTC voice, mini-games, and App-in-App APK platform."
 publish_to: 'none'
-version: 1.0.42+5044
+version: 1.0.43+5045
 
 environment:
   sdk: ^3.14.2
@@ -16,7 +16,10 @@ dependencies:
   flutter_webrtc: ^0.12.1
   provider: ^6.1.2
   permission_handler: ^11.3.1
-
+  lottie: ^3.8.2
+  flutter_animate: ^4.5.2
+  animations: ^3.0.0
+  flutter_shaders: ^0.1.5
 dependency_overrides:
   path_provider_android: 2.2.15
   video_player_android: 2.8.15
@@ -30,3 +33,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/emojis/
+    - assets/entries/

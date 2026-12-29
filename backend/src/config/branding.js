@@ -229,6 +229,15 @@ const DP_FRAMES = [
 
 const ENTRY_EFFECTS = [
   {
+    id: 'entry_iron_mech_flight',
+    name: 'Iron Mech Transform & Jet Flight',
+    badge: 'Superhero 3D',
+    emoji: '🦾',
+    primaryHex: '#FF1744',
+    secondaryHex: '#00E5FF',
+    priceCoins: 0
+  },
+  {
     id: 'entry_royal_car',
     name: 'Royal Supercar',
     badge: 'VIP Ride',

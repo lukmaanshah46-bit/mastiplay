@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:lottie/lottie.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
@@ -5665,6 +5667,23 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                   style: TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 15.5)),
               const SizedBox(height: 8),
               FilledButton.icon(
+                icon: const Icon(Icons.bolt_rounded),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD50000), foregroundColor: Colors.white),
+                label: const Text('Preview Iron Mech Transform & Jet Entry (2s)'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _enqueueEntryBanner(
+                    user?.displayName ?? 'VIP',
+                    entryId: 'entry_iron_mech_flight',
+                    level: user?.rechargeLevel ?? 4,
+                    gender: user?.gender ?? 'Male',
+                    avatarUrl: user?.avatarUrl ?? '',
+                    localAvatarPath: user?.localAvatarPath,
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
                 icon: const Icon(Icons.play_circle_fill_rounded),
                 label: const Text('Preview Bugatti Neon Night Drift Entry'),
                 onPressed: () {
@@ -5735,6 +5754,16 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
     }
     final netUrl = app.resolveServerEmojiUrl(codeOrUrl);
     if (netUrl.isNotEmpty) {
+      final lowNet = netUrl.toLowerCase();
+      if (lowNet.endsWith('.json') || lowNet.contains('.json?')) {
+        return Lottie.network(
+          netUrl,
+          width: size,
+          height: size,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: TextStyle(fontSize: size * 0.6)),
+        );
+      }
       return Image.network(
         netUrl,
         width: size,
@@ -8302,6 +8331,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
       localPath: (item['localAvatarPath']?.toString().isNotEmpty == true) ? item['localAvatarPath']?.toString() : null,
     );
     final isElephant = entryId.contains('elephant');
+    final isIronMech = entryId.contains('iron_mech') || entryId.contains('mech');
     final customVid = _entryVideoCtrl;
 
     return Positioned(
@@ -8339,7 +8369,61 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                 ),
                               ),
                             )
-                          : (isElephant
+                          : (isIronMech
+                              ? Stack(
+                                  clipBehavior: Clip.none,
+                                  alignment: Alignment.center,
+                                  children: [
+                                    Positioned.fill(
+                                      child: CustomPaint(
+                                        painter: _IronMechTransformPainter(progress: t),
+                                      ),
+                                    ),
+                                    Transform.translate(
+                                      offset: Offset(
+                                        (t < 0.25
+                                                ? (-w * 0.45 * (1.0 - Curves.easeOutBack.transform((t / 0.25).clamp(0.0, 1.0))))
+                                                : (t > 0.72 ? w * 0.78 * Curves.easeInCubic.transform(((t - 0.72) / 0.28).clamp(0.0, 1.0)) : 0.0)) -
+                                            26,
+                                        math.sin(t * math.pi * 6) * 5.0 - 4,
+                                      ),
+                                      child: Transform.scale(
+                                        scale: (t < 0.22 ? 0.45 + 0.55 * (t / 0.22) : 1.0 + math.sin(t * math.pi) * 0.08),
+                                        child: ShaderMask(
+                                          blendMode: BlendMode.srcATop,
+                                          shaderCallback: (bounds) {
+                                            // First 0.36 -> holographic nano suit-up cyan energy scan sweep!
+                                            final scanY = (t / 0.36).clamp(0.0, 1.25);
+                                            if (t > 0.40) {
+                                              return const LinearGradient(colors: [Colors.transparent, Colors.transparent]).createShader(bounds);
+                                            }
+                                            return LinearGradient(
+                                              begin: Alignment.topCenter,
+                                              end: Alignment.bottomCenter,
+                                              stops: [
+                                                (scanY - 0.22).clamp(0.0, 1.0),
+                                                (scanY - 0.06).clamp(0.0, 1.0),
+                                                scanY.clamp(0.0, 1.0),
+                                              ],
+                                              colors: const [
+                                                Colors.transparent,
+                                                Color(0xBB00E5FF),
+                                                Color(0xDDFFD54F),
+                                              ],
+                                            ).createShader(bounds);
+                                          },
+                                          child: Image.asset(
+                                            'assets/entries/iron_mech_flight.png',
+                                            width: 265,
+                                            height: 175,
+                                            fit: BoxFit.contain,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : (isElephant
                               ? Transform.translate(
                                   offset: Offset(
                                     (t < 0.35 ? (-1.0 + Curves.easeOutCubic.transform(t / 0.35)) : (t < 0.72 ? 0.0 : Curves.easeInCubic.transform((t - 0.72) / 0.28))) * (w * 0.55),
@@ -8363,7 +8447,7 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                   child: CustomPaint(
                                     painter: _BugattiNeonDriftPainter(progress: t),
                                   ),
-                                )),
+                                ))),
                     ),
                     // Upper-Right Corner Glowing Winged User DP + Crown + Level Shield + Glowing Name
                     Positioned(
@@ -8428,7 +8512,9 @@ class _RoomScreenState extends State<RoomScreen> with TickerProviderStateMixin {
                                         '$level',
                                         style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900),
                                       ),
-                                    ),
+                                    )
+                                        .animate(onPlay: (c) => c.repeat())
+                                        .shimmer(duration: const Duration(milliseconds: 1100), color: Colors.white70),
                                   ),
                                 ],
                               ),
@@ -9360,16 +9446,20 @@ class _Live3DEmojiOverlay extends StatelessWidget {
           final meta = appState.findServerEmoji(emojiId);
           final bundled = meta?['bundledAsset']?.toString() ?? '';
           final netUrl = appState.resolveServerEmojiUrl(emojiId);
+          final lowNet = netUrl.toLowerCase();
           final pop = Curves.easeOutBack.transform((t / 0.20).clamp(0.0, 1.0));
           caption = '$senderName: ${meta?['label'] ?? 'Live Reaction'}';
-          content = Transform.scale(
-            scale: 0.55 + pop * 0.55,
-            child: bundled.isNotEmpty
-                ? Image.asset(bundled, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true)
-                : (netUrl.isNotEmpty
-                    ? Image.network(netUrl, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true)
-                    : Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: const TextStyle(fontSize: 80))),
-          );
+          Widget sprite;
+          if (bundled.isNotEmpty) {
+            sprite = Image.asset(bundled, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true);
+          } else if (netUrl.isNotEmpty && (lowNet.endsWith('.json') || lowNet.contains('.json?'))) {
+            sprite = Lottie.network(netUrl, width: 164, height: 164, fit: BoxFit.contain);
+          } else if (netUrl.isNotEmpty) {
+            sprite = Image.network(netUrl, width: 156, height: 156, fit: BoxFit.contain, gaplessPlayback: true);
+          } else {
+            sprite = Text(meta?['fallbackGlyph']?.toString() ?? '😎', style: const TextStyle(fontSize: 80));
+          }
+          content = Transform.scale(scale: 0.55 + pop * 0.55, child: sprite);
         } else if (emojiId.startsWith('holo_toon_')) {
           final spec = resolveHoloToonSpec(emojiId);
           final pop = Curves.easeOutBack.transform((t / 0.22).clamp(0.0, 1.0));
@@ -9793,4 +9883,72 @@ class _CoupleGiantHeartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CoupleGiantHeartPainter old) => old.pulse != pulse || old.color != color;
+}
+
+class _IronMechTransformPainter extends CustomPainter {
+  final double progress;
+
+  _IronMechTransformPainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = progress.clamp(0.0, 1.0);
+    final cx = size.width * 0.44;
+    final cy = size.height * 0.50;
+
+    // 1. Suit-Up Nano Armor Transformation Shockwaves (0.0 .. 0.45)
+    if (t < 0.55) {
+      final ringT = (t / 0.55).clamp(0.0, 1.0);
+      final rad = 28.0 + Curves.easeOutCubic.transform(ringT) * 145.0;
+      canvas.drawCircle(
+        Offset(cx, cy),
+        rad,
+        Paint()
+          ..color = const Color(0xFF00E5FF).withValues(alpha: (1.0 - ringT) * 0.72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4.5 * (1.0 - ringT * 0.6)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.solid, 8),
+      );
+      canvas.drawCircle(
+        Offset(cx, cy),
+        rad * 0.72,
+        Paint()
+          ..color = const Color(0xFFFFD54F).withValues(alpha: (1.0 - ringT) * 0.60)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5,
+      );
+    }
+
+    // 2. Supersonic Plasma Jet Contrails & Gold Reactor Sparks across transparent room stage
+    final trailAlpha = (t < 0.15 ? t / 0.15 : (t > 0.85 ? (1.0 - t) / 0.15 : 1.0)).clamp(0.0, 1.0);
+    final jetPaint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.transparent,
+          const Color(0xFFFF6D00).withValues(alpha: 0.45 * trailAlpha),
+          const Color(0xFF00E5FF).withValues(alpha: 0.82 * trailAlpha),
+        ],
+      ).createShader(Rect.fromLTWH(0, cy - 35, cx, 70))
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 6.0
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
+
+    canvas.drawLine(Offset(10, cy + 28), Offset(cx - 38, cy + 16), jetPaint);
+    canvas.drawLine(Offset(0, cy + 5), Offset(cx - 50, cy - 6), jetPaint..strokeWidth = 3.5);
+
+    // Sparkling reactor energy fragments
+    for (int i = 0; i < 12; i++) {
+      final phase = (t * 2.2 + i * 0.11) % 1.0;
+      final sx = cx - phase * 185 - (i % 3) * 18;
+      final sy = cy + math.sin(i * 1.7 + t * 14) * 34;
+      canvas.drawCircle(
+        Offset(sx, sy),
+        (1.0 - phase) * 3.8 + 1.0,
+        Paint()..color = (i.isEven ? const Color(0xFF00E5FF) : const Color(0xFFFFD54F)).withValues(alpha: (1.0 - phase) * trailAlpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _IronMechTransformPainter old) => old.progress != progress;
 }

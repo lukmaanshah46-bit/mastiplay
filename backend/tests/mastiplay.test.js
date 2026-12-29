@@ -475,12 +475,12 @@ test('PersistenceStore retains registered users & rooms across server restarts a
     const updResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6019&abi=armeabi-v7a`);
     assert.match(updResp.headers.get('cache-control') || '', /no-store/);
     const updJson = await updResp.json();
-    assert.equal(updJson.latestVersionName, '1.0.42');
+    assert.equal(updJson.latestVersionName, '1.0.43');
     assert.equal(updJson.updateAvailable, true);
-    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.42'));
+    assert.ok(updJson.apkDownloadUrl.includes('ver=1.0.43'));
 
-    // Cross-ABI build (e.g. arm32 6044 installed on arm64 device) must NOT loop
-    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6044&abi=arm64-v8a`);
+    // Cross-ABI build (e.g. arm32 6045 installed on arm64 device) must NOT loop
+    const crossAbiResp = await fetch(`${app1.baseUrl}/api/app-update?currentVersionCode=6045&abi=arm64-v8a`);
     const crossAbiJson = await crossAbiResp.json();
     assert.equal(crossAbiJson.updateAvailable, false);
 
@@ -1293,6 +1293,7 @@ test('Low-network voice tuning disables frame compression and replays recent fra
     const brandCfg = await fetch(`${baseUrl}/api/config`).then((r) => r.json());
     assert.equal(brandCfg.themes.some((t) => t.id === 'romantic_rose_hearts' && t.isPaid === false && t.priceCoins === 0), true);
     assert.equal(brandCfg.themes.some((t) => t.id === 'couple_velvet_love' && t.isPaid === false && t.priceCoins === 0), true);
+    assert.equal(brandCfg.entryEffects.some((e) => e.id === 'entry_iron_mech_flight' && e.priceCoins === 0), true);
 
     // Live TV categories: Hindi Music, Punjabi, Sports, Discovery & Dual Audio
     const [tvAll, tvPunj, tvSports, tvDisc, tvDual] = await Promise.all([
